@@ -152,6 +152,13 @@ def chimera_like_ensemble(target, source='2bbn.pdb.gz', models=3):
 # tear the scene + addon registry down or state bleeds between tests)
 # --------------------------------------------------------------------------
 
+# A new scene's timeline. A test that sets its own frame range or step leaves
+# it on the one scene every test shares: a step of 24, left by a render of
+# frames 1, 25 and 49, made the next render of frames 1-3 write frame 1 alone.
+# test_harness_smoke holds these to a scene Blender has just made.
+TIMELINE = {"frame_start": 1, "frame_end": 250, "frame_step": 1, "frame_current": 1}
+
+
 def reset_scene():
     """Delete everything the addon manages, then flush orphan datablocks.
 
@@ -253,6 +260,12 @@ def reset_scene():
         for block in list(blockset):
             if block.users == 0 and (blockset == bpy.data.lights or block.get('pb_scene_lighting')):
                 blockset.remove(block)
+
+    # The start first, as an end set below a leaked start drags the start down.
+    scene.frame_start = TIMELINE["frame_start"]
+    scene.frame_end = TIMELINE["frame_end"]
+    scene.frame_step = TIMELINE["frame_step"]
+    scene.frame_set(TIMELINE["frame_current"])
 
     try:
         bpy.context.view_layer.update()

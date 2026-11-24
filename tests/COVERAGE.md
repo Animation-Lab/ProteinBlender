@@ -1821,6 +1821,11 @@ on a membrane whose typical gap was 0.28 nm.
 - **Reopening a file dropped overflow domain masks** (2026-11-24, surfaced by the `chain_copy` save/load case once the hetero mask took a join slot).
   Past eight masks the protein's Boolean joins chain (`Domain_Boolean_Join` -> `_2` ...); `_rebind_domain_infrastructure` wired the *first* join to the final NOT on reopen, so masks in overflow joins stopped hiding their atoms on the protein object. It now wires the last join.
 
+- **A test's frame range and step leaked into every test after it** (2026-11-24, found running the filament and linker tests together on Blender 5.0 and 5.1).
+  `test_linker_render_animation.py` renders frames 1, 25 and 49 with a frame step of 24, and `helpers.reset_scene` never put the timeline back, so `test_filament_colors.py::test_an_animation_render_draws_the_keyed_color_at_each_frame`, run after it, rendered frames 1-3 as frame 1 alone and failed reading frame 3; the full suite only passed because `filament` sorts before `linker`.
+  `reset_scene` now restores the frame range, step and current frame (`helpers.TIMELINE`), and `harness_contract.assert_clean_scene` flags any left behind.
+  `test_harness_smoke.py::test_reset_restores_the_timeline` holds the reset to a scene Blender has just made and was red with the leaked range, step and frame; `::test_clean_scene_contract_flags_a_leaked_timeline` was red with no complaint.
+
 ## Crash regressions (guard against reintroduction)
 
 - **Split domain after duplicate → delete → crash.** Splitting a domain after
