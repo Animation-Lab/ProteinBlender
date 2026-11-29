@@ -1,38 +1,38 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2026-11-28T07:39:21+00:00",
+  "generated_at": "2026-11-29T07:16:11+00:00",
   "summary": {
     "views": 48,
     "visitors": 25,
-    "clones": 387,
-    "cloners": 132
+    "clones": 375,
+    "cloners": 127
   },
   "all_time": {
-    "views": 1415,
-    "visitors": 714,
-    "clones": 6315,
-    "cloners": 2615,
-    "days_tracked": 256
+    "views": 1416,
+    "visitors": 715,
+    "clones": 6338,
+    "cloners": 2625,
+    "days_tracked": 257
   },
   "current_day": {
+    "date": "2026-11-28",
+    "views": 1,
+    "visitors": 1,
+    "clones": 23,
+    "cloners": 10
+  },
+  "previous_day": {
     "date": "2026-11-27",
     "views": 4,
     "visitors": 3,
     "clones": 24,
     "cloners": 10
   },
-  "previous_day": {
-    "date": "2026-11-26",
-    "views": 14,
-    "visitors": 1,
-    "clones": 33,
-    "cloners": 15
-  },
   "delta_since_previous_day": {
-    "views": -10,
-    "visitors": 2,
-    "clones": -9,
-    "cloners": -5
+    "views": -3,
+    "visitors": -2,
+    "clones": -1,
+    "cloners": 0
   },
   "referrers": [
     {
