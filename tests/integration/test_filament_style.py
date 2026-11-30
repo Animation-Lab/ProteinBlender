@@ -1,6 +1,6 @@
 """A cytoskeleton filament's representation can be changed after it is built.
 
-Reported 2026-11-03 (Dillon's notes): "make it so actin style is updatable
+Requested 2026-11-03: "make it so actin style is updatable
 too". A new filament is drawn as Surface; its row's pencil is the protein
 Visual Set-up dialog, and choosing another style there must restyle every
 subunit - plain copies and copies that carry their own color alike.

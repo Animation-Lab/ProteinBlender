@@ -375,8 +375,8 @@ def verify_hidden_and_point_at_the_filament():
     assert Subunits.__name__ + '_layout' not in data, (
         'the Subunits panel was drawn with its filament unticked')
     capture('subunits-hidden.png')
-    # Dillon, 2026-11-24: "when you select the filament it brings the menu
-    # back". Click it in the viewport, as he does, rather than tick its row.
+    # Requested 2026-11-24: "when you select the filament it brings the menu
+    # back". Click it in the viewport, as a user does, rather than tick its row.
     data['filament_xy'] = filament_xy()
     move(*data['filament_xy'])
     return 'hidden until the filament is selected'
@@ -417,7 +417,7 @@ def inspect_subunits_panel():
     assert 'Cytoskeleton Subunits' in text, 'the Subunits panel was not drawn'
     for label in ('Clear', 'Nothing selected'):
         assert label in text, (label, text[:400])
-    # Dillon, 2026-11-10: picking in the viewport is gone (the color wheel
+    # Requested 2026-11-10: picking in the viewport is gone (the color wheel
     # does the job). The select buttons are all drawn as buttons; that they
     # carry no icon is checked in test_filament_colors.py, since introspect
     # reports no icons.
@@ -426,7 +426,7 @@ def inspect_subunits_panel():
                                     ('Select All', 'None', 'Invert',
                                      'All Alpha Tubulin', 'All Beta Tubulin')):
         assert 'select_subunits' in button.get('operator', ''), button
-    # Dillon, 2026-11-03: "Take strength out but make sure color of individual
+    # Requested 2026-11-03: "Take strength out but make sure color of individual
     # actin (etc.) are keyframable". The color is keyed on its own.
     assert 'pb_subunit_strength' not in text and 'Strength' not in text, (
         'the Subunits panel still draws the Strength slider', text[:600])
@@ -777,7 +777,7 @@ def verify_the_selection_eye_showed_them():
     return f"{len(data['eye_chosen'])} shown again"
 
 
-# The style field under the color field: Dillon, 2026-11-24, "For the
+# The style field under the color field, requested 2026-11-24: "For the
 # filament, you have color, clear and the eye. Can you add style change too
 # for the Cytoskeleton Subunits?"
 
@@ -1005,7 +1005,7 @@ def _drawn_kinds(mol):
 def restyle_from_the_pencil():
     """The filament row's pencil, in a real window: pick Spheres inside it.
 
-    Dillon, 2026-11-03: "make it so actin style is updatable too". The row's
+    Requested 2026-11-03: "make it so actin style is updatable too". The row's
     pencil is the protein Visual Set-up dialog; invoke() seeds it and the
     dropdown's live callback restyles every subunit, painted ones included.
     """

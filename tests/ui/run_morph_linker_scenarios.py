@@ -1,14 +1,14 @@
 """A linker between Morphset chains through Ctrl+Z and Ctrl+Shift+Z, in a window,
 and through Cycle through Conformations.
 
-Janet, 2026-11-03: a linker between the two morphing chains of a ChimeraX
+Reported 2026-11-03: a linker between the two morphing chains of a ChimeraX
 morph. Removing the Morphset gives its chains back to the puppet and moves
 the linker onto them (``tests/integration/test_morph_linker_lifecycle.py``);
 undo and redo only run in a real window, so they are checked here: one Ctrl+Z
 brings the Morphset and the linker on its chains back, one Ctrl+Shift+Z takes
 them away again. Every check reads the alpha carbons Blender draws.
 
-Dillon, 2026-11-24: "Linker animation (on morphset) transposes the pieces":
+Reported 2026-11-24: "Linker animation (on morphset) transposes the pieces":
 import a morph, make a puppet of its Morphset, link its chains, then Cycle
 through Conformations over frames 1-250, and the chains split far apart.
 That is taken here through the dialog, with the chains in Cartoon, then

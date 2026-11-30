@@ -393,7 +393,7 @@ def _group_styles(scene, mid):
 @pytest.mark.integration
 @pytest.mark.parametrize("style", ["surface", "spheres", "sticks", "ball_and_stick"])
 def test_groups_import_in_the_proteins_style(scene, style):
-    """Dillon: "all the styles should be the same on import (surface) rather
+    """Requested: "all the styles should be the same on import (surface) rather
     than some ball and stick etc." """
     mid = H.import_local(FIXTURE, "4bv3", style=style)
     H.scene_manager_module().build_outliner_hierarchy(bpy.context)

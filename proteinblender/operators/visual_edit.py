@@ -229,7 +229,7 @@ class VisualEditMixin:
     vs_color_is_mixed: BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})
 
     # B-factor motion, per item: a protein row sets every chain, a chain or
-    # domain row only its own objects (Janet, 2026-10-30: motion on the
+    # domain row only its own objects (asked for 2026-10-30: motion on the
     # flexible chain, not on the whole complex).
     bfactor_motion: BoolProperty(name='B-factor (Temperature) Motion',
         description='Animate gentle motion weighted by the imported temperature factors',

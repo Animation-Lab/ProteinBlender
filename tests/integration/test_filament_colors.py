@@ -596,7 +596,7 @@ def test_select_all_of_one_tubulin_selects_only_that_tubulin():
 
 # --------------------------------------------------------------------------
 # Hiding a subunit: the eye on its row
-# Reported 2026-11-03 (Dillon's notes): "make it so you can hide individual
+# Requested 2026-11-03: "make it so you can hide individual
 # actin or microtubules". Which copy went is judged against the copies'
 # order up the filament from its pointed end, read off the structure.
 # --------------------------------------------------------------------------
@@ -929,7 +929,7 @@ def test_a_highlight_lights_one_subunit_until_it_is_cleared():
 
 
 def test_picking_subunits_in_the_viewport_is_gone():
-    """Dillon (2026-11-10): "Remove 'Pick in Viewport' ... the colorwheel picker
+    """Requested 2026-11-10: "Remove 'Pick in Viewport' ... the colorwheel picker
     is great". The operator is unregistered, not just undrawn."""
     assert not hasattr(bpy.types, "MOLECULE_PB_OT_pick_subunits")
     assert "pick_subunits" not in dir(bpy.ops.molecule)
@@ -958,7 +958,7 @@ class _DrawnLayout:
 
 
 def test_the_select_buttons_carry_no_checkbox_icons():
-    """Dillon (2026-11-10): the select buttons "should not look like
+    """Requested 2026-11-10: the select buttons "should not look like
     checkboxes". Select All, None, Invert and each tubulin's button are drawn
     with text alone."""
     from proteinblender.panels.subunit_panel import PROTEINBLENDER_PT_subunits
@@ -1099,7 +1099,7 @@ def _select_in_viewport(*objects):
 
 
 def test_clicking_a_filament_in_the_viewport_brings_its_subunits_back():
-    """Dillon (2026-11-24): "Make it so when you select the filament it brings
+    """Requested 2026-11-24: "Make it so when you select the filament it brings
     the menu back". A click on empty space takes the panel away; a click on
     the filament did not bring it back, because a click selects the chain the
     copies are instances of and ticks only that chain's row, never the
@@ -1184,7 +1184,7 @@ def test_changing_the_color_with_nothing_selected_paints_nothing():
 
 
 def test_the_eye_by_the_color_field_hides_every_selected_subunit_and_shows_them_again():
-    """Dillon (2026-11-24): "Add an 'eye' to the filament selection menu
+    """Requested 2026-11-24: "Add an 'eye' to the filament selection menu
     (multiple selected)". Beside the color field that paints the selected
     subunits, one eye hides all of them at once, and shows them again."""
     molecule = _ticked_actin()
@@ -1291,7 +1291,7 @@ def test_the_same_color_again_paints_the_next_subunits():
 
 # --------------------------------------------------------------------------
 # A style for the selected subunits, under their color and eye
-# Dillon, 2026-11-24: "For the filament, you have color, clear and the eye.
+# Requested 2026-11-24: "For the filament, you have color, clear and the eye.
 # Can you add style change too for the Cytoskeleton Subunits?"
 # --------------------------------------------------------------------------
 
@@ -1575,7 +1575,7 @@ def test_the_panel_draws_the_style_field_under_the_color_field():
 
 # --------------------------------------------------------------------------
 # Each row's own color, at its right-hand side
-# Reported 2026-11-03 (Dillon's notes): "make it so the color is on the
+# Requested 2026-11-03: "make it so the color is on the
 # right-hand side where the actin filiment individual pieces are", and "make
 # sure color of individual actin (etc.) are keyframable".
 # --------------------------------------------------------------------------

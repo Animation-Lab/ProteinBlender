@@ -1,6 +1,6 @@
 """Splitting the chain of a filament splits every subunit, not just one.
 
-Janet (2026-10-30): "If you create an actin filament and then edit the chain
+Reported 2026-10-30: "If you create an actin filament and then edit the chain
 (for example, make two chunks) ... my assembly disappeared, and I have just a
 monomer. I guess ideally this would just change every monomer in the filament?"
 
@@ -126,7 +126,7 @@ def test_moving_a_filament_chain_pivot_moves_none_of_its_subunits():
 
 
 def test_the_domain_splitter_cuts_every_subunit_of_a_filament():
-    """Janet's "edit the chain (make two chunks)": the Domain Splitter dialog."""
+    """The reported "edit the chain (make two chunks)": the Domain Splitter dialog."""
     import json
     from proteinblender.core import assembly
 

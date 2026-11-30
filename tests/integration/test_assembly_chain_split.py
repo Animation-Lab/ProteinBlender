@@ -1,6 +1,6 @@
 """Splitting a chain of a deposited assembly cuts every copy of it.
 
-Ann (2026-11-10, Alpha 1.2.5, Blender 5.2.3), on 1STM's complete icosahedral
+Reported 2026-11-10 (Alpha 1.2.5, Blender 5.2.3), on 1STM's complete icosahedral
 assembly: "after I clicked OK, only one copy of Chain B was split; the other
 copies in the assembly were unaffected. The resulting domains also overlap
 each other and don't update when I change the cutting point." And: "once I
@@ -175,7 +175,7 @@ def test_splitting_chain_b_cuts_all_twelve_copies(scene):
 
 
 def test_moving_the_cut_keeps_every_copy_of_both_pieces(scene):
-    """Ann's "don't update when I change the cutting point"."""
+    """The reported "don't update when I change the cutting point"."""
     molecule = _capsid()
     residues = _file_alpha_residues()
     assert _splitter(molecule, [(17, FIRST_CUT), (FIRST_CUT + 1, CHAIN_B_END)]) == {"FINISHED"}
@@ -209,7 +209,7 @@ RED, BLUE = (1.0, 0.0, 0.0, 1.0), (0.0, 0.0, 1.0, 1.0)
 
 @pytest.mark.parametrize("recut", [False, True], ids=["split", "split-and-recut"])
 def test_realizing_a_split_chain_keeps_both_pieces_and_their_colors(scene, recut):
-    """Ann's "only the second domains were kept ... I also lost the colors"."""
+    """The reported "only the second domains were kept ... I also lost the colors"."""
     molecule = _capsid()
     residues = _file_alpha_residues()
     assert _splitter(molecule, [(17, FIRST_CUT), (FIRST_CUT + 1, CHAIN_B_END)]) == {"FINISHED"}
@@ -248,7 +248,7 @@ def test_realizing_a_split_chain_keeps_both_pieces_and_their_colors(scene, recut
     for copy in H.sm().molecules.values():
         assert [(d.start, d.end) for d in _pieces(copy)] == [(17, cut), (cut + 1, CHAIN_B_END)], (
             f"{copy.identifier} does not have both pieces of chain B")
-        # Ann: "the domain split options are only available for the first set
+        # Reported: "the domain split options are only available for the first set
         # of chains". Each copy is a protein of its own, so every chain row is
         # a real chain the Domain Splitter edits, not a chain copy.
         assert not any(getattr(d, "is_copy", False) for d in copy.domains.values()), (
@@ -267,7 +267,7 @@ def _delete(molecule, domain_id):
 
 @pytest.mark.parametrize("built", [False, True], ids=["protein", "assembly"])
 def test_deleting_a_piece_takes_its_atoms_off_the_screen(scene, built):
-    """Ann's "if I deleted the two domains, entire Chain B will be removed from
+    """The reported "if I deleted the two domains, entire Chain B will be removed from
     the list, although they still appear in the viewport".
 
     A deleted domain's atoms fell back to the protein's own object, which
