@@ -1,6 +1,6 @@
 """Regression: linkers on puppets whose chains were split (and pruned).
 
-Reported (Janet, Blender 5.2):
+Reported (Blender 5.2):
   * The endpoint dropdown listed the split parent chain (Chain A / Chain B)
     alongside its domain, which resolves to no residues ("Valid range 1-999")
     and made every linker fail with "Could not find residue".
@@ -154,7 +154,7 @@ def test_endpoint_list_has_no_duplicate_domains(scene, sm):
     happens when selecting the chain cascades to its domain rows) must not list
     each domain twice - and never with duplicate enum identifiers.
 
-    Reported (Janet): the Add Linker dropdown showed "Chain A: Residues 1-51"
+    Reported: the Add Linker dropdown showed "Chain A: Residues 1-51"
     and "Chain A: Residues 52-375" twice each.
     """
     mid = H.import_local("1atn.pdb", "1atn")
