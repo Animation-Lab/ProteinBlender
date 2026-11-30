@@ -249,7 +249,7 @@ def test_a_healthy_start_never_imports_from_the_shared_user_site(tmp_path, monke
     Blender failed with "[WinError 6714] The current transaction context
     associated with the thread is not a valid handle", so ProteinBlender could
     neither load nor repair itself, and Blender's Add-ons list went blank.
-    Her bundled wheels were fine. The add-on had appended the shared Python
+    The bundled wheels were fine. The add-on had appended the shared Python
     user site (%APPDATA%\\Python\\Python313\\site-packages, used by every
     Python 3.13 on the machine), where some other tool had left pyarrow 24.0.0.
     starfile imports pandas, pandas imports pyarrow when it can find it, and
