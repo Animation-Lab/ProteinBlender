@@ -36,7 +36,7 @@ def _sync_to_active_membrane(self, context):
          we genuinely can't tell which one to edit. Stay silent so the
          value still updates the scene panel for the next Build click.
 
-    Tester report (Janet, Windows): "Changing the number for lipid
+    Tester report (Windows): "Changing the number for lipid
     density doesn't seem to work after you build a membrane". Root
     cause: the user had clicked elsewhere after Build, the active
     object was no longer the membrane, and the prop change went
@@ -269,7 +269,7 @@ class MembraneBuilderProperties(PropertyGroup):
     # no live preview, and the object->props sync that fires whenever the
     # active object changes (in-dialog Add Hole / Edit Deformation / Select
     # Hole all change it) replaced the pick with the membrane's stale stored
-    # colour, which OK then re-applied. Tester report (Janet): "changing the
+    # colour, which OK then re-applied. Tester report: "changing the
     # lipid colors can be buggy ... especially the head domains".
     color_head: FloatVectorProperty(
         name="Head Color",

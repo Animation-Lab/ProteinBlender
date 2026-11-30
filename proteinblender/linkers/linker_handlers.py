@@ -304,7 +304,7 @@ def _deferred_linker_rebuild():
     ``linker_load_post_handler`` so the depsgraph has had a chance to
     evaluate world matrices after the file load completed.
 
-    Tester report (Janet, Windows): linker comes back "in a different
+    Tester report (Windows): linker comes back "in a different
     conformation and not attached to proteins after reopening file".
     Root cause: the load_post handler used to run immediately on file
     open, sometimes before the parent puppet's transform was fully

@@ -232,7 +232,7 @@ def test_split_preserves_a_moved_and_rotated_chain(scene, sm):
     """Move + rotate a chain, then split it: the pieces must stay where the
     chain was, not snap back to the imported pose.
 
-    Reported (Janet, Blender 5.2): move and rotate a chain in the Domain Maker,
+    Reported (Blender 5.2): move and rotate a chain in the Domain Maker,
     split it, and it jumps back to its original location. Cause: each split
     piece is a fresh copy of the parent MOLECULE object, so it takes the
     molecule's transform and drops the chain object's move/rotate entirely.

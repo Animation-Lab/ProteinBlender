@@ -1,6 +1,6 @@
 """Guard: fixing an invalid linker by editing re-attaches it to the proteins.
 
-Reported (Blender 5.2, Janet): a linker created with an out-of-range residue
+Reported (Blender 5.2): a linker created with an out-of-range residue
 was "invisible" but still listed; after editing it to a valid residue it became
 visible again but no longer followed the proteins when they were moved.
 
