@@ -452,7 +452,7 @@ def _create_bend_nodes(dna_obj, curve_obj, n_points):
         # User-facing name: "{dna} Bend Node N" (1-based, spaced).
         # The previous "_BendNode00" scheme made it impossible to tell
         # which node was which in the Keyframe Create dialog and the
-        # outliner. Tester report (Janet): "Maybe naming something like
+        # outliner. Tester report: "Maybe naming something like
         # 'bend node 1' or something would be helpful."
         empty = bpy.data.objects.new(
             f"{dna_obj.name} Bend Node {i + 1}", None,
@@ -509,7 +509,7 @@ def _create_bend_nodes(dna_obj, curve_obj, n_points):
     # hidden (the user hid the guide, or a legacy file saved it with the old
     # hide_viewport toggle), so temporarily reveal it and restore its hide
     # state afterward. Without this, changing the node count on a hidden curve
-    # errored and left the bend rig half-rebuilt (tester report, Janet:
+    # errored and left the bend rig half-rebuilt (tester report:
     # "I got an error and the bend curve option no longer appears").
     prev_curve_hide_vp = curve_obj.hide_viewport
     prev_curve_hide_eye = curve_obj.hide_get()
@@ -587,7 +587,7 @@ def bake_evaluated_curve_shape(curve_obj):
     curve's local tangent is preserved (otherwise the handles would point
     at where the point USED to be, kinking the curve).
 
-    Bug fixed (tester report, Janet, Windows): adding a 4th bend node
+    Bug fixed (tester report, Windows): adding a 4th bend node
     after one of the original 3 had been moved made the DNA snap back to
     origin. Root cause: this function silently no-op'd, so the rebuild
     saw a straight curve, resampled it to a straight 4-point curve, and
@@ -1011,7 +1011,7 @@ class PROTEINBLENDER_OT_dna_toggle_bend_curve(Operator):
     target of the DNA's Curve modifier and the anchor for the hook rig;
     ``hide_viewport`` removes it from depsgraph evaluation, which on some
     Blender versions drops the Curve deformation and makes the strand snap
-    back to its object-space rest position (tester report, Janet: "the DNA
+    back to its object-space rest position (tester report: "the DNA
     jumps down so that end is sitting at the origin"). Eye visibility keeps
     the curve fully evaluated, so hiding the guide never moves the strand.
     The curve is already ``hide_render=True`` / ``hide_select=True``, so this
