@@ -1,6 +1,6 @@
 """A puppet's poses carry its filament's bend and its subunit count.
 
-Janet (2026-10-30) animated an actin filament the way she animates proteins:
+Reported 2026-10-30, animating an actin filament the way a protein is animated:
 "I tried making a puppet of the actin filament, then made two poses (straight
 and bent) ... pose didn't record the movement of the bend controller", and
 "I tried making the filament into a puppet and making the changes to monomer
@@ -171,7 +171,7 @@ def test_capture_pose_updates_the_filament_shape_too():
 
 
 def test_keying_a_puppet_after_each_pose_animates_its_filament():
-    """Janet's workflow: apply a pose, key the puppet, at two frames; play it."""
+    """The reported workflow: apply a pose, key the puppet, at two frames; play it."""
     scene = bpy.context.scene
     molecule = _build_actin()
     puppet = _puppet_of(molecule)

@@ -1,7 +1,7 @@
 """B-factor motion can be set on one chain or one domain, not only a protein.
 
-Janet (2026-10-30): she wanted the temperature motion on a flexible chain of
-her complex without the rest of it shaking. The toggle lived on the protein
+Requested 2026-10-30: the temperature motion on a flexible chain of
+a complex without the rest of it shaking. The toggle lived on the protein
 dialog alone and switched every chain at once. It is now in the Visual Set-up
 block of the protein, Edit Chain and Edit Domain dialogs, and each sets only
 the objects its row draws.

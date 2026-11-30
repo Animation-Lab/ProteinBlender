@@ -370,7 +370,7 @@ def _style_tree_name(obj):
 
 
 def invoke_mixed_style_protein_dialog():
-    """Reported 2026-11-03 (Janet, 1STM assembly): restyle one chain, press the
+    """Reported 2026-11-03 (1STM assembly): restyle one chain, press the
     protein row's pencil, and Blender raised ``enum "" not found`` from
     ``load_visual_state`` instead of opening the dialog.
 

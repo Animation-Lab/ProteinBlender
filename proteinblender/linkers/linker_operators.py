@@ -102,7 +102,7 @@ def _build_chain_items_for_puppet(context, puppet_id: str):
             elif member.item_type == 'MORPHSET':
                 # A Morphset joins a puppet whole, but its chains still have to
                 # be linkable one by one: two morphing chains A and B are
-                # exactly what a linker joins (Janet, 2026-11-03).
+                # exactly what a linker joins (reported 2026-11-03).
                 for row in outliner:
                     if row.item_type == 'MORPH_MEMBER' and row.parent_id == member_id:
                         _add(row.item_id, row.name)

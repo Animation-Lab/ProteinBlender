@@ -42,7 +42,7 @@ library pose capture, and two-state animation. See its
 | Sculpt atoms | Detailed feasibility, restraint/worker architecture, preparation and validation plan |
 | Markov-model movement | Viable with state/transition data; distinguish authored weights from measured kinetics |
 | PDB-defined morph menu | Named imported/captured endpoint workflow; PDBs alone do not specify a kinetic model |
-| Brady/MolecularNodes trajectory shortcut | Verified documented topology-plus-trajectory loader and existing vendored code; exact intended video/shortcut remains unidentified |
+| MolecularNodes trajectory shortcut | Verified documented topology-plus-trajectory loader and existing vendored code; exact intended video/shortcut remains unidentified |
 
 ## Suggested demo order
 
@@ -74,6 +74,6 @@ The long test runs emitted Windows environment-variable diagnostics that also re
 
 ## Follow-up boundaries
 
-The first implementation supports multiple independent morphs and multiple regions/chains. An ordered multi-state A→B→C trajectory editor is a separate next milestone. Atom sculpting, molecular simulation, Markov-state import, and a PB trajectory-import UI are researched proposals, not shipped implementations. A specific source for Brady's intended shortcut would allow a more exact comparison.
+The first implementation supports multiple independent morphs and multiple regions/chains. An ordered multi-state A→B→C trajectory editor is a separate next milestone. Atom sculpting, molecular simulation, Markov-state import, and a PB trajectory-import UI are researched proposals, not shipped implementations. A specific source for the intended shortcut would allow a more exact comparison.
 
 Bright Illustration contours depend on surface curvature; they do not exactly match ChimeraX's constant-width depth-buffer silhouettes. Molecular geometry and color are validated through the tested supported materials. Arbitrary custom artist shader graphs remain outside the automatic flat-material conversion.

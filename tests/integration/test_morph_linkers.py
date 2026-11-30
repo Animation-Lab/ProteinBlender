@@ -1,11 +1,11 @@
 """Linkers between chains that are members of a Morphset.
 
-Reported 2026-11-03 (Janet): a ChimeraX morph with chains A and B, both
+Reported 2026-11-03: a ChimeraX morph with chains A and B, both
 changing shape, imported with "States for Morphsets" and made into a
 Morphset. A linker between A and B worked before the Morphset existed and
 could not be made once it did.
 
-Janet's own file (morph.pdb, 15.4 MB) was not available to this suite. The
+The reported file (morph.pdb, 15.4 MB) was not available to this suite. The
 stand-in is the bundled two-chain NMR ensemble 2BBN with its header stripped,
 which is what a ChimeraX morph looks like to the importer: MODEL records and
 atoms, no experiment record, so the import has to be told "States".
@@ -70,7 +70,7 @@ def _import_states(path):
 
 @pytest.fixture
 def morph_ab(scene, tmp_path):
-    """Janet's scene: a two-chain morph made into a keyed Morphset, puppeted."""
+    """The reported scene: a two-chain morph made into a keyed Morphset, puppeted."""
     path = _chimera_like_morph(tmp_path)
     mid = _import_states(path)
     # "States for Morphsets" makes the Morphset of both chains on import.
@@ -220,7 +220,7 @@ def test_a_linker_made_before_the_morph_is_keyed_follows_it_once_keyed(scene, tm
 
 
 def _fresh_morph_with_puppet(scene, tmp_path):
-    """Dillon's path on 2026-11-10: the morph imported with nothing chosen
+    """The path reported 2026-11-10: the morph imported with nothing chosen
     (Detect from file makes its Morphset), puppeted, nothing keyed yet."""
     path = _chimera_like_morph(tmp_path)
     before = set(H.sm().molecules)
@@ -248,7 +248,7 @@ def _fresh_morph_with_puppet(scene, tmp_path):
 
 
 def test_a_linker_on_a_fresh_morphset_ends_on_the_chains_it_names(scene, tmp_path):
-    """Dillon (2026-11-10, Janet's morph.pdb): "Fix the linker in morphs issue
+    """Reported 2026-11-10 (morph.pdb): "Fix the linker in morphs issue
     (linker not the right length), possibly trying to link with a weird state?"
 
     Before the Morphset is keyed, each chain is drawn by a domain object that

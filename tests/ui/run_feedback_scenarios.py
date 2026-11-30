@@ -1,4 +1,4 @@
-"""Exercise Janet's assembly and cycling workflows across real UI event loops."""
+"""Exercise the reported assembly and cycling workflows across real UI event loops."""
 import runpy
 import site
 import sys
