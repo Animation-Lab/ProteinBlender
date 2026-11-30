@@ -233,7 +233,7 @@ def bake_evaluated_curve_shape(curve_obj):
     ``bezier_points``. See ``core.bend_rig.bake_evaluated_curve_shape`` for why
     the obvious evaluated-curve read is a silent no-op.
 
-    Bug this exists for (tester report, Janet, Windows): adding a 4th bend node
+    Bug this exists for (tester report, Windows): adding a 4th bend node
     after one of the original 3 had been moved made the DNA snap back to
     origin, because the rebuild resampled a curve that still described a
     straight line.
@@ -614,7 +614,7 @@ class PROTEINBLENDER_OT_dna_toggle_bend_curve(Operator):
     target of the DNA's Curve modifier and the anchor for the hook rig;
     ``hide_viewport`` removes it from depsgraph evaluation, which on some
     Blender versions drops the Curve deformation and makes the strand snap
-    back to its object-space rest position (tester report, Janet: "the DNA
+    back to its object-space rest position (tester report: "the DNA
     jumps down so that end is sitting at the origin"). Eye visibility keeps
     the curve fully evaluated, so hiding the guide never moves the strand.
     The curve is already ``hide_render=True`` / ``hide_select=True``, so this

@@ -1,6 +1,6 @@
 """A linker between Morphset chains through the rest of the Morphset's life.
 
-Follows ``test_morph_linkers.py`` (Janet, 2026-11-03: a linker between the two
+Follows ``test_morph_linkers.py`` (reported 2026-11-03: a linker between the two
 morphing chains of a ChimeraX morph). Once such a linker exists, the user can
 still remove the Morphset, delete the protein it was made from, or drag one
 of its chains, and the linker has to behave as it does between plain chains:

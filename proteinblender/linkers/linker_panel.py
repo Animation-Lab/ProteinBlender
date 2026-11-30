@@ -116,7 +116,7 @@ class PB2_PT_linkers(Panel):
             # Linkers exist but their puppet is gone (deleted, or an orphan from
             # an older file). Still surface the list below so the user can delete
             # them — otherwise the linker geometry stays in the scene with no way
-            # to remove it (tester report, Janet). New linkers need a puppet.
+            # to remove it (tester report). New linkers need a puppet.
             warn_box = main_box.box()
             warn_box.label(text="No puppets — linker(s) below are orphaned.", icon='ERROR')
             warn_box.label(text="Remove them with the − button, or create a puppet.")

@@ -793,7 +793,7 @@ def _worn_styles(domains):
 @pytest.mark.integration
 def test_protein_pencil_opens_when_its_chains_differ_in_style(scene, sm,
                                                               multi_chain):
-    """Reported 2026-11-03 (Janet, 1STM assembly): restyle some chains, press
+    """Reported 2026-11-03 (1STM assembly): restyle some chains, press
     the protein row's pencil, and Blender raises
     ``enum "" not found in ('spheres', 'cartoon', ...)`` from
     ``load_visual_state`` instead of opening the dialog.

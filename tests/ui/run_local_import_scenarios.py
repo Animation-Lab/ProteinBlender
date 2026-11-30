@@ -77,7 +77,7 @@ def prepare():
     for name in HIDDEN:
         (folder / name).write_text('not a structure\n')
     data['folder'] = folder
-    # A ChimeraX morph (Janet's morph.pdb, 2026-11-10): models and atoms, no
+    # A ChimeraX morph (morph.pdb, reported 2026-11-10): models and atoms, no
     # experiment record, so Detect from file cannot tell what the models are.
     # Kept apart so the multi-select below does not pick it up.
     morphs = folder.parent / 'local-import-morph'
@@ -348,7 +348,7 @@ def remember_before_states():
 
 
 def expect_states_made_a_morphset():
-    """Janet, 2026-11-03, and Dillon, 2026-11-10: a ChimeraX morph imported
+    """Reported 2026-11-03 and 2026-11-10: a ChimeraX morph imported
     with nothing chosen (Detect from file) failed; it now comes in as states
     with its Morphset ready, not one more thing to make by hand."""
     proteins, sets = data['before_states']

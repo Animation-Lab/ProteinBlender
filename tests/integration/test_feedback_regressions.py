@@ -1,4 +1,4 @@
-"""Janet's 1STM assemblies, timeline retiming, and conformation cycling."""
+"""Reported: 1STM assemblies, timeline retiming, and conformation cycling."""
 import json
 
 import bpy

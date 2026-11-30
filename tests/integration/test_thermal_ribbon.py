@@ -1,7 +1,7 @@
 """B-factor motion must not break a ribbon apart.
 
-Janet (2026-10-30): "When I test B factor on 1atn, chain A looks pretty weird
-in ribbon mode, though it looks okay in cartoon mode." Her screenshot shows
+Reported 2026-10-30: "When I test B factor on 1atn, chain A looks pretty weird
+in ribbon mode, though it looks okay in cartoon mode." The screenshot shows
 the actin ribbon as short, blobby tube fragments.
 
 The ribbon decides where the backbone has a real gap by the distance between

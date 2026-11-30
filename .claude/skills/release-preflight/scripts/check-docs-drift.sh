@@ -6,7 +6,7 @@
 # straight to gh-pages therefore survives only until the next publish, and then
 # disappears with no conflict and no warning.
 #
-# This has already cost real work three times (jiwasa's tutorial sections).
+# This has already cost real work three times (hand-written tutorial sections).
 #
 # Exits 1 if unported hand-edits exist, 0 if the branch is clean.
 #

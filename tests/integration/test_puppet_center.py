@@ -1,6 +1,6 @@
 """A new puppet's controller sits at the centre of what the puppet draws.
 
-Reported 2026-11-03 (Janet): import 1STM, build its icosahedral biological
+Reported 2026-11-03: import 1STM, build its icosahedral biological
 assembly, make a puppet from it to move the whole virus, and the controller
 lands "a little off from the centre of the assembly" - above the particle in
 the screenshot rather than in its middle.

@@ -1,12 +1,12 @@
-"""Ann's 1STM assembly in a real window: split, re-cut, color, edit, realize.
+"""A split 1STM assembly in a real window: split, re-cut, color, edit, realize.
 
-Ann (2026-11-10, Alpha 1.2.5, Blender 5.2.3) split chain B of 1STM's complete
+Reported 2026-11-10 (Alpha 1.2.5, Blender 5.2.3): the user split chain B of 1STM's complete
 icosahedral assembly into two domains, moved the cut, colored the pieces,
 pressed the protein row's pencil ("an error message popped up") and realized
 the copies ("the domain split options are only available for the first set of
 chains"). This walks the same path with the real dialogs opened by INVOKE in
 the window: the lane fails on any Python or draw error Blender reports, which
-is what her pop-up was. The headless geometry checks for the same workflow are
+is what that pop-up was. The headless geometry checks for the same workflow are
 ``tests/integration/test_assembly_chain_split.py``.
 """
 import json
@@ -73,7 +73,7 @@ def prepare():
     for domain_id, color in ((first, RED), (second, BLUE)):
         row = next(r for r in rows() if r.item_type == 'DOMAIN' and r.item_id == domain_id)
         row.row_color = color
-    # Janet's half of the report: restyle a chain, then press the protein's pencil.
+    # The other half of the report: restyle a chain, then press the protein's pencil.
     other = next(key for key, d in H.sm().molecules[mid].domains.items()
                  if str(d.chain_id) == 'A')
     assert bpy.ops.proteinblender.rename_domain(

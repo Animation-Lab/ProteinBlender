@@ -11,7 +11,7 @@ def _resync_domain_colors_from_rna(*, log_prefix: str = "") -> int:
     ``domain_color`` RNA property back into the matching ``Color Common``
     node's ``Carbon`` socket.
 
-    Tester report (Janet, Windows): "color of multidomain protein reset
+    Tester report (Windows): "color of multidomain protein reset
     (to green) after saving and reopening file. This appears to happen
     if I don't change the colors of the chains from the default color
     chosen when the protein was built."
