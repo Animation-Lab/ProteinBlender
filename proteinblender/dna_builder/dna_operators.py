@@ -325,7 +325,7 @@ def _draw_shape_section(layout, props, dna_obj):
     # Hide bend curve (viewport-only, never affects renders). Uses a toggle
     # operator that flips the curve's EYE visibility (hide_set), not its
     # depsgraph "disable in viewport" flag — hiding it must never disturb the
-    # Curve modifier / hook rig or the strand jumps (tester report, Janet).
+    # Curve modifier / hook rig or the strand jumps (tester report).
     curve_obj = get_bend_curve(dna_obj)
     if curve_obj is not None:
         shape_box.separator(factor=0.3)
