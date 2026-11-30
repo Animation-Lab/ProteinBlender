@@ -92,8 +92,9 @@ def _rows(scene, mid, item_type):
 
 @pytest.fixture
 def sirt3(scene):
+    """4BV3 with its Ligands and Ions ticked in the protein's pencil."""
     mid = H.import_local(FIXTURE, "4bv3")
-    H.scene_manager_module().build_outliner_hierarchy(bpy.context)
+    H.show_groups(mid, "ligands", "ions")
     return mid
 
 
@@ -194,7 +195,7 @@ def test_every_assembly_copy_carries_its_ions(scene, sm):
     from proteinblender.core import assembly
 
     mid = H.import_local("4ins.pdb", "4ins")
-    H.scene_manager_module().build_outliner_hierarchy(bpy.context)
+    H.show_groups(mid, "ions")
     molecule = sm.molecules[mid]
     ions = _group_object(scene, mid, "Ions")
     assert assembly.build_assembly(molecule, "3")

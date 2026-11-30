@@ -1681,7 +1681,8 @@ def _add_symmetry_item(context, scene, molecule, molecule_id, mol_object,
 
 
 def _add_hetero_rows(scene, context, molecule, molecule_id, depth, selection_states):
-    """Add a protein's Ligands / Ions / Water rows (see core/hetero_groups)."""
+    """Add a row for each of a protein's Ligands / Ions / Water that is ticked in
+    its pencil (see core/hetero_groups)."""
     try:
         from ..core import hetero_groups
         objects = hetero_groups.group_objects(molecule)
@@ -1693,6 +1694,8 @@ def _add_hetero_rows(scene, context, molecule, molecule_id, depth, selection_sta
     protein_name = getattr(molecule, 'name', molecule.identifier)
     for kind in sorted(objects):
         obj = objects[kind]
+        if not hetero_groups.is_shown(obj):
+            continue    # unticked in the protein's pencil
         key, label, _style, _carbon, icon = hetero_groups.KINDS[kind]
         count = counts.get(kind, 0)
         row = scene.outliner_items.add()

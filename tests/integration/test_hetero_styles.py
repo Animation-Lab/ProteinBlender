@@ -108,8 +108,9 @@ def _ion_extent(obj):
 
 @pytest.fixture
 def sirt3(scene):
+    """4BV3 with its Ligands and Ions ticked in the protein's pencil."""
     mid = H.import_local(FIXTURE, "4bv3")
-    H.scene_manager_module().build_outliner_hierarchy(bpy.context)
+    H.show_groups(mid, "ligands", "ions")
     return mid
 
 
@@ -387,7 +388,7 @@ def test_protein_swatch_leaves_the_ligands_their_color(scene, sirt3):
 def _group_styles(scene, mid):
     from proteinblender.core.visual_style import get_object_style
     return {label: get_object_style(bpy.data.objects[_row(scene, mid, label).object_name])
-            for label in ("Ligands", "Ions")}
+            for label in ("Ligands", "Ions", "Water")}
 
 
 @pytest.mark.integration
@@ -396,9 +397,9 @@ def test_groups_import_in_the_proteins_style(scene, style):
     """Requested: "all the styles should be the same on import (surface) rather
     than some ball and stick etc." """
     mid = H.import_local(FIXTURE, "4bv3", style=style)
-    H.scene_manager_module().build_outliner_hierarchy(bpy.context)
-    assert _group_styles(scene, mid) == {"Ligands": style, "Ions": style}
-    for label in ("Ligands", "Ions"):
+    H.show_groups(mid, "ligands", "ions", "water")
+    assert _group_styles(scene, mid) == {"Ligands": style, "Ions": style, "Water": style}
+    for label in ("Ligands", "Ions", "Water"):
         obj = bpy.data.objects[_row(scene, mid, label).object_name]
         assert _drawn_count(obj) > 0, (label, style)
 
@@ -408,8 +409,9 @@ def test_groups_import_in_the_proteins_style(scene, style):
 def test_groups_fall_back_when_the_protein_style_draws_nothing_for_them(scene, style):
     """Cartoon and Ribbon trace a backbone; ligands and ions have none."""
     mid = H.import_local(FIXTURE, "4bv3", style=style)
-    H.scene_manager_module().build_outliner_hierarchy(bpy.context)
-    assert _group_styles(scene, mid) == {"Ligands": "ball_and_stick", "Ions": "spheres"}
+    H.show_groups(mid, "ligands", "ions", "water")
+    assert _group_styles(scene, mid) == {
+        "Ligands": "ball_and_stick", "Ions": "spheres", "Water": "spheres"}
     row = _row(scene, mid, "Ligands")
     assert set(_drawn(bpy.data.objects[row.object_name])[0].tolist()) == _ligand_res_ids()
 

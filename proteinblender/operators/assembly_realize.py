@@ -485,26 +485,21 @@ def _realize_within_the_protein(context, molecule, drawn, groups, world,
         if not kept:
             _hide(protein)
 
-    from ..core.hetero_groups import GROUP_PROP, OWNER_PROP
+    from ..core.hetero_groups import realize_copies
 
     # Ligands, ions and water have no row to copy either: each copy of them
     # becomes a plain object where it was drawn, like the protein's own atoms.
+    # It follows the group's checkbox in the protein's pencil.
     for obj in _hetero_objects(molecule):
-        if obj.name not in drawn or obj.name not in groups:
+        if obj.name not in drawn:
             continue
         extras, kept = _split(drawn[obj.name])
-        for index, move in enumerate(extras):
-            copy = assembly_core.realize_object_copy(
-                obj, groups[obj.name], move.matrix @ world[obj.name],
-                index, move.chain)
-            # A copy is not the protein's own group object.
-            for key in (GROUP_PROP, OWNER_PROP):
-                if key in copy:
-                    del copy[key]
-            result.objects.append(copy)
-            result.copies += 1
-        if not kept:
-            _hide(obj)
+        home = world[obj.name].inverted()
+        copies = realize_copies(
+            obj, [(home @ move.matrix @ world[obj.name], move.chain) for move in extras],
+            replaced=not kept)
+        result.objects.extend(copies)
+        result.copies += len(copies)
 
     context.view_layer.update()
 

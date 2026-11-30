@@ -29,9 +29,10 @@ Each row opens the dialog that suits it:
 
 | Row | Pencil opens | Contains |
 |-----|--------------|----------|
-| Protein | **Edit Protein** | Visual Set-up for the whole molecule |
+| Protein | **Edit Protein** | Visual Set-up for the whole molecule, and which of its ligands, ions and water to show |
 | Chain | **Edit Chain** | chain name, domain layout, and Visual Set-up |
 | Domain | **Edit Domain** | domain name and Visual Set-up |
+| Ligands, Ions or Water | **Edit Ligands / Ions / Water** | color, representation and size |
 
 ## Changing Colors
 
@@ -76,6 +77,24 @@ dropdown reads **Multiple**, and the color swatch shows a neutral grey with a
 note saying so, since a swatch has no way to draw "mixed". Picking a real value
 resolves them all; leaving it alone changes nothing. **Multiple** is only in the
 list while the parts disagree; it is not a style you can choose.
+
+## Ligands, Ions and Water
+
+A protein imports without its ligands, ions and water molecules on screen.
+To show them:
+
+1. Click the **pencil** on the protein's row
+2. Under **Show**, tick **Ligands**, **Ions** or **Water**
+
+The number beside each is how many the structure has, and only the kinds it has are listed.
+Ticking one draws it and adds its row beneath the protein in the Protein Outliner, with a color swatch, a pencil and an eye of its own.
+Its color, representation, size and visibility can be keyframed from **Create Keyframe**.
+Water and ions start in the one color their swatch shows; ions can be colored by element from their pencil instead.
+A ligand is colored by element, and its swatch is the color of its carbons.
+Unticking takes it off the screen and out of the list, and keeps its look and keyframes for when you tick it again.
+
+Water stays where the structure file puts it: it moves with the protein, but not between conformations.
+A protein imported with an earlier version has no water stored, so import it again to show it.
 
 ## B-factor Motion
 

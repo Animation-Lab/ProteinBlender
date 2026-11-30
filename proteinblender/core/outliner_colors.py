@@ -110,7 +110,8 @@ def apply_row_color(item, context):
     elif item.item_type == 'DOMAIN':
         apply_domain_color_direct(scene_manager, item, color)
     elif item.item_type == 'HETERO':
-        # Keeps the group's mode: by element, only its carbons take the color.
+        # Keeps the group's mode: by element, only its carbons take the color
+        # (with no carbons, every atom does).
         from .hetero_groups import set_color
         obj = bpy.data.objects.get(item.object_name) if item.object_name else None
         if obj is not None:
@@ -172,14 +173,18 @@ def _sync_group_swatch(item):
     """A Ligands / Ions / Water swatch shows the one color the group is in.
 
     Read from the group's own nodes: by element that is the carbon color, which
-    the generic reader would not find on a group tree. Call only while
-    suspended.
+    the generic reader would not find on a group tree. By element with no
+    carbon it is in no one color, and the swatch is the "mixed" grey. Call only
+    while suspended.
     """
-    from .hetero_groups import get_color
+    from ..operators.visual_edit import MIXED_COLOR
+    from .hetero_groups import get_color, shows_its_color
     obj = bpy.data.objects.get(item.object_name) if item.object_name else None
     color = get_color(obj) if obj is not None else None
     if color is None:
         return
+    if not shows_its_color(obj):
+        color = MIXED_COLOR
     item.row_palette_json = json.dumps([[round(float(c), 4) for c in color]])
     item.row_domain_count = 1
     if tuple(round(float(c), 4) for c in item.row_color) != tuple(round(float(c), 4) for c in color):

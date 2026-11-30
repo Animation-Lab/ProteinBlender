@@ -277,6 +277,17 @@ def reset_scene():
 # Import helpers
 # --------------------------------------------------------------------------
 
+def show_groups(molecule_id: str, *kinds: str) -> None:
+    """Tick ``ligands`` / ``ions`` / ``water`` in a protein's pencil, as a user
+    does before any of them is drawn or listed."""
+    import bpy
+
+    result = bpy.ops.proteinblender.edit_protein_visuals(
+        "EXEC_DEFAULT", item_id=molecule_id, **{f"show_{kind}": True for kind in kinds})
+    if result != {"FINISHED"}:
+        raise RuntimeError(f"could not show {kinds} of {molecule_id}: {result}")
+
+
 def import_local(filename: str, identifier: str | None = None,
                  style: str | None = "spheres") -> str:
     """Import a bundled local structure (offline). Returns the molecule id.

@@ -1000,8 +1000,10 @@ def build_thermal_morphsets():
 
 def build_ligand_groups():
     """4BV3: ligands and ions on objects of their own, a split chain, and
-    the Ligands row hidden from the outliner eye."""
+    the Ligands row hidden from the outliner eye. A copy of it shows its water
+    and nothing else, so ticked, unticked and water are all saved."""
     mid = H.import_local("4bv3.cif.gz", "4bv3")
+    H.show_groups(mid, "ligands", "ions")
     _build_outliner()
     rows = [it for it in bpy.context.scene.outliner_items
             if it.item_type == "HETERO" and it.parent_id == mid]
@@ -1037,7 +1039,11 @@ def build_ligand_groups():
         'EXEC_DEFAULT', item_id=ligand_row_id, vs_style='sticks') == {"FINISHED"}
     assert bpy.ops.proteinblender.toggle_visibility(item_id=ligand_row_id) == {"FINISHED"}
     assert H.sm().molecules[mid].object.children  # sanity: groups are children
+    other = H.import_local("4bv3.cif.gz", "4bv3_water")
+    H.show_groups(other, "water")
     _build_outliner()
+    assert [r.name for r in bpy.context.scene.outliner_items
+            if r.item_type == "HETERO" and r.parent_id == other] == ["Water (123)"]
 
 
 BUILDERS = {
