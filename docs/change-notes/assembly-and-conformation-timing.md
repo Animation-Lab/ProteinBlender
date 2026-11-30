@@ -1,6 +1,6 @@
 # Assemblies and conformation timing
 
-September 25, 2026. Implements the assembly and Morphset feedback from #mira.
+September 25, 2026. Implements the assembly and Morphset feedback from the team channel.
 
 ## Changes
 

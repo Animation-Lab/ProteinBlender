@@ -1,6 +1,6 @@
 """What a tester sees when ProteinBlender's Python dependencies are broken.
 
-Janet and Rachel lost the alpha after an update went wrong (2026-10-30): the
+Testers lost the alpha after an update went wrong (2026-10-30): the
 ProteinBlender tab was gone and nothing said why. Blender deletes ``bl_info``
 from an extension's module before calling ``register()`` (addon_utils.enable),
 and the missing-dependencies ``register()`` read ``bl_info['name']``, so it
@@ -184,7 +184,7 @@ def _shipped_wheel_names():
 def test_a_windows_repair_never_reinstalls_blenders_numpy(tmp_path, monkeypatch):
     """Blender ships numpy and has it loaded, so a repair must leave it alone.
 
-    Reported 2026-11-09 (Janet, Windows, Blender 5.2): Blender's own extension
+    Reported 2026-11-09 (Windows, Blender 5.2): Blender's own extension
     installer stopped before unpacking the bundled wheels, ProteinBlender's
     repair ran, and it failed with "Error installing 'numpy'": on Windows a
     loaded numpy's DLLs are locked, and replacing it can only break Blender.

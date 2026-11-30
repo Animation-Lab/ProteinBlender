@@ -1,6 +1,6 @@
 """A linker between Morphset chains through Ctrl+Z and Ctrl+Shift+Z, in a window.
 
-Janet, 2026-11-03: a linker between the two morphing chains of a ChimeraX
+Reported 2026-11-03: a linker between the two morphing chains of a ChimeraX
 morph. Removing the Morphset gives its chains back to the puppet and moves
 the linker onto them (``tests/integration/test_morph_linker_lifecycle.py``);
 undo and redo only run in a real window, so they are checked here: one Ctrl+Z

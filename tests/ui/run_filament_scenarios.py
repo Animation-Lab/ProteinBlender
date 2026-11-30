@@ -385,7 +385,7 @@ def inspect_subunits_panel():
     assert 'Cytoskeleton Subunits' in text, 'the Subunits panel was not drawn'
     for label in ('Clear', 'Nothing selected'):
         assert label in text, (label, text[:400])
-    # Dillon, 2026-11-10: picking in the viewport is gone (the color wheel
+    # Requested 2026-11-10: picking in the viewport is gone (the color wheel
     # does the job). The select buttons are all drawn as buttons; that they
     # carry no icon is checked in test_filament_colors.py, since introspect
     # reports no icons.
@@ -394,7 +394,7 @@ def inspect_subunits_panel():
                                     ('Select All', 'None', 'Invert',
                                      'All Alpha Tubulin', 'All Beta Tubulin')):
         assert 'select_subunits' in button.get('operator', ''), button
-    # Dillon, 2026-11-03: "Take strength out but make sure color of individual
+    # Requested 2026-11-03: "Take strength out but make sure color of individual
     # actin (etc.) are keyframable". The color is keyed on its own.
     assert 'pb_subunit_strength' not in text and 'Strength' not in text, (
         'the Subunits panel still draws the Strength slider', text[:600])
@@ -713,7 +713,7 @@ def _drawn_kinds(mol):
 def restyle_from_the_pencil():
     """The filament row's pencil, in a real window: pick Spheres inside it.
 
-    Dillon, 2026-11-03: "make it so actin style is updatable too". The row's
+    Requested 2026-11-03: "make it so actin style is updatable too". The row's
     pencil is the protein Visual Set-up dialog; invoke() seeds it and the
     dropdown's live callback restyles every subunit, painted ones included.
     """

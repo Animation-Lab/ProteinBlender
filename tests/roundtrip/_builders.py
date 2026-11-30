@@ -573,7 +573,7 @@ def build_linkers():
 def build_morph_linkers():
     """A linker between chains A and B of a keyed, two-chain Morphset.
 
-    Janet's scene (2026-11-03): a morph of two chains that both change shape,
+    The scene reported 2026-11-03: a morph of two chains that both change shape,
     imported as states, made into a Morphset, puppeted whole and linked A to
     B. Saved mid-morph with the puppet moved and turned, so the linker on
     reload has to land on the morphing output again, not on the first state.

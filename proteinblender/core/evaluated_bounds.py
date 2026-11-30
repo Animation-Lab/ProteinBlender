@@ -4,7 +4,7 @@
 own evaluated geometry, so it misses everything geometry nodes *instance* from
 that object - every copy of a biological or generated assembly. A puppet made
 from 1STM's icosahedral assembly was centred on the deposited pentamer's box,
-well off the middle of the 12-copy particle (Janet, 2026-11-03).
+well off the middle of the 12-copy particle (reported 2026-11-03).
 
 These bounds walk the evaluated depsgraph instead, so assembly copies, domain
 pivots and every other evaluated transform are included. Points are mapped one

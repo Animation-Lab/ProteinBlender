@@ -97,7 +97,7 @@ def _morph_file(tmp_path, kind):
 @pytest.mark.integration
 @pytest.mark.parametrize("kind", ["pdb", "pdb.gz", "cif"])
 def test_a_morph_imports_as_states_with_its_morphset_untold(tmp_path, scene, sm, kind):
-    """Reported 2026-11-03 (Janet) and 2026-11-10 (Dillon, with her morph.pdb):
+    """Reported 2026-11-03 and 2026-11-10 (morph.pdb):
     a morph saved from ChimeraX failed with "This file has several models and
     does not say what they are" unless States for Morphsets was found and
     chosen first. Detect from file now reads a file whose models say nothing
@@ -151,8 +151,8 @@ def _morphsets_of(scene, molecule):
 
 @pytest.mark.integration
 def test_choosing_states_for_morphsets_makes_the_morphset(tmp_path, scene, sm):
-    """Reported 2026-11-03 (Janet): after importing a morph with "States for
-    Morphsets" she still had to press Create Morphset. The choice now makes
+    """Reported 2026-11-03: after importing a morph with "States for
+    Morphsets" the user still had to press Create Morphset. The choice now makes
     it: one Morphset of every chain, holding every model in the file."""
     from proteinblender.core import model_morphsets as M, morphsets as C
 
@@ -442,7 +442,7 @@ def _heme_only(tmp_path):
 @pytest.mark.parametrize("fixture,name", [("1ubq.pdb", None), ("1atn.cif.gz", "1atn.cif"),
                                           ("morph", None)])
 def test_a_local_structure_is_drawn_as_cartoon(tmp_path, scene, sm, fixture, name):
-    """Dillon (2026-11-10): "Default import PDB (morph.pdb) as cartoon style".
+    """Requested 2026-11-10: "Default import PDB (morph.pdb) as cartoon style".
 
     A downloaded structure comes in as Surface; a local one came in as
     Spheres - every atom a ball - under a model that said Surface.

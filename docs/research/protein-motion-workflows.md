@@ -98,11 +98,11 @@ Model validation should reject negative or nonfinite probabilities, rows that do
 
 ## MolecularNodes trajectory shortcut
 
-Brady Johnston's documented trajectory workflow loads topology and trajectory files through MDAnalysis, updates coordinates on Blender frame changes, and offers subframes and interpolation. It also documents a companion `.MNSession` file needed on reopen. This is a viable route to playback of existing motion data, rather than a way to infer a trajectory from an isolated PDB.[^13]
+MolecularNodes' documented trajectory workflow loads topology and trajectory files through MDAnalysis, updates coordinates on Blender frame changes, and offers subframes and interpolation. It also documents a companion `.MNSession` file needed on reopen. This is a viable route to playback of existing motion data, rather than a way to infer a trajectory from an isolated PDB.[^13]
 
 The repository already vendors `entities/trajectory/ui.py`, `trajectory.py`, and `session.py`, and already declares MDAnalysis as a dependency. The local loader creates an MDAnalysis Universe and a MolecularNodes Trajectory object. Its existing import operator changes the scene frame range, while session code pickles companion state. A PB-facing wrapper should make timing ownership explicit and integrate the object into the PB Outliner.
 
-The exact “shortcut Brady uses” was not identified as a specific video or keystroke. The documented topology-plus-trajectory workflow is verified. If the intended example is a different demonstration, that source would be needed before claiming equivalence.
+The exact “shortcut” referred to was not identified as a specific video or keystroke. The documented topology-plus-trajectory workflow is verified. If the intended example is a different demonstration, that source would be needed before claiming equivalence.
 
 A first import feature should expose topology, trajectory, atom selection, first/last sample, stride, and scene start/end frames. It should report physical trajectory time separately from presentation time. Scrubbing backwards, missing files, renamed paths, and saving/reopening must work. For periodic simulations, wrapping can produce apparent jumps; periodic correction must respect the cell shape and available topology.
 
