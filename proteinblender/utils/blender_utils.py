@@ -295,7 +295,7 @@ def ensure_object_mode() -> None:
 
     This is easy to hit because the add-on itself parks the user in edit mode:
     the membrane builder's Edit Deformation enters Lattice edit mode by design.
-    Reported (Janet) as "I can't seem to download a protein after creating and
+    Reported as "I can't seem to download a protein after creating and
     editing a membrane"; the DNA builder and a second membrane build failed the
     same way. Call this at the top of any operator path that creates objects.
     """
