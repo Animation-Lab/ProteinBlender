@@ -407,11 +407,8 @@ def _on_active_object_changed(*_args):
             return
         # Allow sync if the active obj is the membrane itself, OR a child
         # object (hole, lattice) — resolve to its membrane.
-        target = obj
-        if not obj.get("pb_is_membrane", False):
-            owner = obj.get("pb_membrane_owner")
-            if owner:
-                target = bpy.data.objects.get(owner)
+        from .holes import membrane_of
+        target = membrane_of(obj)
         if target is None:
             return
         sync_props_from_object(scene.membrane_builder_props, target)

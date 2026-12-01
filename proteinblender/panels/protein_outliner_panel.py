@@ -111,8 +111,9 @@ class PROTEINBLENDER_UL_outliner(UIList):
 
         if item.item_type == 'MORPHSET' or (item.item_type in ['PROTEIN', 'PUPPET', 'DNA_RNA'] and not is_reference):
             show_expand = True
-        elif item.item_type in {'CHAIN', 'DOMAIN'}:
+        elif item.item_type in {'CHAIN', 'DOMAIN', 'MEMBRANE'}:
             # Show expand arrow for chains with domains (both original and reference items)
+            # and for membranes with holes
             # This allows collapsing/expanding domains in groups too
             show_expand = item.has_domains or any(
                 r.parent_id == item.item_id for r in context.scene.outliner_items)
@@ -332,6 +333,15 @@ class PROTEINBLENDER_UL_outliner(UIList):
             )
             if delete_op:
                 delete_op.membrane_name = item.object_name
+        elif item.item_type == 'MEMBRANE_HOLE':
+            # Edit pencil - name, radius and Stick to Membrane.
+            from ..membrane_builder.holes import UID_KEY
+            hole = bpy.data.objects.get(item.object_name)
+            edit_op = action("proteinblender.edit_membrane_hole", text="",
+                             icon='GREASEPENCIL', emboss=False)
+            edit_op.hole_uid = hole.get(UID_KEY, "") if hole else ""
+            action("proteinblender.membrane_remove_hole", text="", icon='TRASH',
+                   emboss=False).hole_name = item.object_name
         elif item.item_type == 'MORPHSET':
             action('proteinblender.edit_morphset', text='', icon='GREASEPENCIL',
                    emboss=False).morphset_id = item.item_id
@@ -736,6 +746,8 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
         if row and row.item_type == 'MORPH_MEMBER':
             return ('Hide or show this member across the timeline in the viewport and render. '
                     'Showing it restores the visibility set in keyframes')
+        if row and row.item_type == 'MEMBRANE_HOLE':
+            return 'Hide or show the handle that moves this hole. The hole itself stays open'
         return 'Toggle visibility in the viewport and render'
     
     def execute(self, context):
@@ -881,7 +893,7 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
                 from ..core.hetero_groups import set_visible
                 set_visible(obj, visible, view_layer)
 
-        elif item.item_type in ('DOMAIN', 'MORPHSET'):
+        elif item.item_type in ('DOMAIN', 'MORPHSET', 'MEMBRANE_HOLE'):
             if item.object_name:
                 obj = bpy.data.objects.get(item.object_name)
                 if obj:
@@ -899,8 +911,11 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
             root = bpy.data.objects.get(item.object_name)
             if root:
                 self._set_object_visibility(root, visible, view_layer)
+                from ..membrane_builder.holes import is_surface_guide
                 for child in root.children:
-                    self._set_object_visibility(child, visible, view_layer)
+                    # The surface holes hold on to is never itself on show.
+                    if not is_surface_guide(child):
+                        self._set_object_visibility(child, visible, view_layer)
 
     def _set_object_visibility(self, obj, visible, view_layer):
         """Set both viewport and render visibility on an object."""

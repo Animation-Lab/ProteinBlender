@@ -42,6 +42,7 @@ class ProteinOutlinerItem(PropertyGroup):
             ('PUPPET', 'Puppet', 'Protein Puppet'),
             ('DNA_RNA', 'DNA/RNA', 'DNA or RNA molecule'),
             ('MEMBRANE', 'Membrane', 'Lipid bilayer membrane'),
+            ('MEMBRANE_HOLE', 'Membrane hole', 'A hole in a lipid bilayer membrane'),
             ('SYMMETRY', 'Assembly', 'Generated symmetry or deposited biological assembly'),
             ('MORPHSET', 'Morphset', 'A collection of independently keyframed morphs'),
             ('MORPH_MEMBER', 'Morphset member', 'A chain or domain owned by a Morphset'),

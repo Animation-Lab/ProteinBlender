@@ -55,6 +55,9 @@ python tests/run_ui_tests.py --scenario filament-nodes --blender "<path-to-blend
 # Create New Membrane twice, a different shape each time; a cancelled one; then Edit Membrane resizing one
 python tests/run_ui_tests.py --scenario membrane --blender "<path-to-blender>"
 
+# A hole in a 20 nm vesicle: click Add Hole, drag it round the shell, undo, redo, let go of it and stick it back from its pencil, resize, cancel, remove
+python tests/run_ui_tests.py --scenario membrane-hole --blender "<path-to-blender>"
+
 # A linker between two Morphset chains: remove the Morphset, Ctrl+Z, Ctrl+Shift+Z
 python tests/run_ui_tests.py --scenario morph-linkers --blender "<path-to-blender>"
 

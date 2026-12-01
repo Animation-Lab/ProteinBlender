@@ -125,12 +125,14 @@ def _unregister_object_props() -> None:
 # ---------------------------------------------------------------------------
 
 def iter_ff_emitter_objects() -> Iterable[bpy.types.Object]:
-    """Yield every Blender object whose ``pb_force_field_enabled`` is on
-    and is itself not an FF anchor. Order matches ``bpy.data.objects``
+    """Yield every Blender object in a scene whose ``pb_force_field_enabled``
+    is on and is itself not an FF anchor. Order matches ``bpy.data.objects``
     iteration so slot assignment is deterministic across sessions."""
     seen = set()
     for obj in bpy.data.objects:
-        if not obj.get(_FF_ANCHOR_MARKER, False) and getattr(obj, "pb_force_field_enabled", False):
+        if (not obj.get(_FF_ANCHOR_MARKER, False)
+                and getattr(obj, "pb_force_field_enabled", False)
+                and obj.users_scene):
             seen.add(obj.name)
             yield obj
     for root in bpy.data.objects:
@@ -162,7 +164,7 @@ def membrane_target_objects(root):
             continue
         _molecule, objects = resolve_membrane_target(item_id)
         for obj in objects:
-            if obj is not None and obj.type == 'MESH':
+            if obj is not None and obj.type == 'MESH' and obj.users_scene:
                 found[obj.name] = obj
     return list(found.values())
 
@@ -538,7 +540,7 @@ def apply_to_all_membranes(scene: Optional[bpy.types.Scene] = None) -> None:
 # at the FF emitter's old position until something else dirties the
 # membrane.
 
-_object_count_cache = [-1]
+_object_counts = {}  # by scene: two windows can show two of them
 
 
 def _deferred_ff_reapply():
@@ -564,10 +566,11 @@ def _deferred_membrane_refresh():
         for obj in bpy.data.objects:
             if not obj.get("pb_is_membrane", False):
                 continue
-            for mod in obj.modifiers:
-                if mod.type == "NODES":
-                    mod.show_viewport = False
-                    mod.show_viewport = True
+            mod = _get_gn_modifier(obj)
+            if mod is not None:
+                # Back to what it was: it may be switched off.
+                mod.show_viewport = not mod.show_viewport
+                mod.show_viewport = not mod.show_viewport
             obj.update_tag()
         if bpy.context and bpy.context.view_layer:
             bpy.context.view_layer.update()
@@ -589,10 +592,12 @@ def _on_depsgraph_check(scene, depsgraph):
     try:
         # Deletion path: an FF-emitter or anchor going away leaves stale
         # references in the membrane modifier; schedule a re-apply.
-        count = len(bpy.data.objects)
-        prev = _object_count_cache[0]
-        _object_count_cache[0] = count
-        if 0 <= prev and count != prev:
+        # The scene's count too: a deleted emitter stays in the file for as
+        # long as a membrane's modifier holds it.
+        count = (len(bpy.data.objects), len(scene.objects))
+        prev = _object_counts.get(scene.session_uid)
+        _object_counts[scene.session_uid] = count
+        if prev is not None and count != prev:
             if not bpy.app.timers.is_registered(_deferred_ff_reapply):
                 bpy.app.timers.register(_deferred_ff_reapply,
                                         first_interval=0.0)
@@ -622,7 +627,7 @@ def _on_load_post(_dummy):
     # New file → reset the object-count baseline and re-apply, so the
     # membrane modifiers' FF inputs come up aligned with the actual
     # post-load set of FF-emitting objects.
-    _object_count_cache[0] = -1
+    _object_counts.clear()
     if not bpy.app.timers.is_registered(_deferred_ff_reapply):
         bpy.app.timers.register(_deferred_ff_reapply, first_interval=0.0)
 
