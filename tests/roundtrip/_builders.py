@@ -695,7 +695,7 @@ def build_dna():
 
 
 def build_membrane():
-    """A membrane with a hole and a resized footprint."""
+    """A membrane with a stuck hole, a free one and a resized footprint."""
     created = H.build_membrane(shape="FLAT", width=8.0, height=8.0)
     root = next((bpy.data.objects[n] for n in created
                  if bpy.data.objects.get(n) is not None
@@ -704,9 +704,12 @@ def build_membrane():
 
     H.select_only(root)
     assert bpy.ops.proteinblender.membrane_add_hole() == {'FINISHED'}
-    holes = [c for c in root.children if c.get("pb_is_membrane_hole", False)]
-    assert len(holes) == 1, f"expected one hole, got {len(holes)}"
-    holes[0].location = (1.2, -0.8, 0.0)
+    assert bpy.ops.proteinblender.membrane_add_hole() == {'FINISHED'}
+    stuck, free = [c for c in root.children if c.get("pb_is_membrane_hole", False)]
+    assert stuck.pb_hole_stick
+    stuck.location = (0.2, -0.1, 0.0)
+    free.pb_hole_stick = False
+    free.location = (1.2, -0.8, 0.0)
 
     assert root.data.vertices, "membrane base mesh has no vertices"
 

@@ -55,6 +55,7 @@ You can do this with find/replace:
 - `installation.md` - Installation guide  
 - `import.md` - Import proteins guide
 - `visuals.md` - Visual customization guide
+- `membranes.md` - Membrane holes guide
 - `puppets.md` - Protein puppets guide
 - `poses.md` - Pose management guide
 - `keyframes.md` - Animation guide

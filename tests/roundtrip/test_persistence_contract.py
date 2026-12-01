@@ -253,6 +253,13 @@ def test_every_deferred_load_pass_is_pumped_by_the_verifier():
             "DNA bend orphan sweep, scheduled from depsgraph updates",
         "_deferred_membrane_refresh":
             "membrane modifier refresh scheduled from depsgraph updates",
+        "_deferred_hole_sync":
+            "catches up with membrane holes deleted or duplicated in the "
+            "viewport, scheduled from depsgraph updates; a reopened file is "
+            "caught up by _deferred_reconstruct_on_load, which is pumped",
+        "_deferred_hole_settle":
+            "brings a stuck membrane hole's location to where it was dragged, "
+            "scheduled from depsgraph updates rather than from a load handler",
         "create_workspace_callback":
             "builds the Protein Blender workspace UI; no persisted model state",
         "_finalize_workspace_callback":

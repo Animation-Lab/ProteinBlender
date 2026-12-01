@@ -292,7 +292,8 @@ def get_membrane_holes(mem_obj):
     membrane animation to capture hole movement."""
     if mem_obj is None:
         return []
-    return [c for c in mem_obj.children if c.get("pb_is_membrane_hole", False)]
+    return [c for c in mem_obj.children
+            if c.get("pb_is_membrane_hole", False) and c.users_collection]
 
 
 def get_membrane_lattice(mem_obj):
@@ -1197,8 +1198,11 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
             # captures the whole bilayer.
             if (puppet_item.item_kind == 'MEMBRANE' and puppet_item.use_puppet
                     and controller_obj):
+                from ..membrane_builder.holes import settle as settle_hole
                 holes = get_membrane_holes(controller_obj)
                 for hole in holes:
+                    # Keyed where it is shown, not where the mouse let go.
+                    settle_hole(hole)
                     keyframe_transforms(hole, self.frame_number)
                 n_lattice = keyframe_lattice_deformation(
                     controller_obj, self.frame_number)

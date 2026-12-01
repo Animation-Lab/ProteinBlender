@@ -1528,6 +1528,10 @@ def _deferred_reconstruct_on_load():
             # been reconstructed, so refresh the dependent fields now.
             from ..membrane_builder.force_fields import apply_to_all_membranes
             apply_to_all_membranes(scene)
+            # A file from before holes had rows has none for them. Only now:
+            # building the rows any earlier would find no proteins.
+            from ..membrane_builder.holes import sync_holes
+            sync_holes()
     except Exception as e:
         print(f"[ProteinBlender] reconstruct on load failed: {e}")
     # Re-baseline the deletion detector now the registry matches the file.
@@ -2275,9 +2279,11 @@ def build_outliner_hierarchy(context=None):
 
     # Add membrane items — top-level rows for each ``pb_is_membrane`` root,
     # placed after the molecules so the user gets a single combined list.
-    # Children of the root (lattice, hole controllers, force-field proxies)
-    # are NOT shown in the outliner; the membrane row controls them as a
-    # group via visibility / delete cascading.
+    # Its holes are rows under it. Its other children (lattice, surface guide,
+    # force-field proxies) are NOT shown in the outliner; the membrane row
+    # controls them as a group via visibility / delete cascading.
+    from ..membrane_builder import holes as membrane_holes
+    membrane_holes.prepare_outliner_rows()
     for obj in bpy.data.objects:
         try:
             if not obj.get("pb_is_membrane", False):
@@ -2303,6 +2309,7 @@ def build_outliner_hierarchy(context=None):
         if mem_item.item_id in item_expansion_states:
             mem_item.is_expanded = item_expansion_states[mem_item.item_id]
         mem_item.tooltip = f"Membrane: {obj.name}"
+        membrane_holes.add_outliner_rows(context, obj, mem_item, item_selection_states)
 
     # Puppet rows are authoritative, including Morphsets and explicit domains.
     memberships = {}

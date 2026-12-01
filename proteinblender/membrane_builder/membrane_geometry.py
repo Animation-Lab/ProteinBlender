@@ -20,6 +20,8 @@ import math
 import bpy
 from typing import Tuple, Optional
 
+from . import lipid_flow
+
 
 def _socket_by_type(sockets, name, sock_type):
     """Find a node socket by (name, RNA type), independent of positional index.
@@ -49,7 +51,6 @@ MAX_HOLES = 8
 # membranes silently drop overflow if more than this many proteins have the
 # toggle on (capacity warning surfaced in the UI).
 MAX_PROTEIN_FFS = 8
-
 # Geometry Nodes group / asset names — kept stable so we can find them again
 # across rebuilds.
 GN_TREE_NAME = "ProteinBlender_Membrane_GN"
@@ -355,7 +356,30 @@ TAIL_MATERIAL_NAME = "PB_Membrane_Tail"
 #   v39: force fields use displayed chain/domain bounds in membrane space.
 #        Origins may be edited pivots; empty protein controllers have no body.
 #        Bounds and size now follow the geometry during motion and scaling.
-GN_TREE_VERSION = 39
+#   v40: lipids slide along the surface instead of off it. On a curved membrane
+#        the push was a straight line along the tangent, so a lipid left the
+#        shell by more the further it was pushed (a 0.9 BU hole on a 1 BU
+#        vesicle threw them to 1.45 BU), and a hole big enough to reach every
+#        lipid from the vesicle's center - where a hole used to be created -
+#        had no tangent at all and pushed along rounding noise. The push is now
+#        an arc of the great circle away from the pusher, as long as it takes to
+#        clear the cap the pusher's sphere cuts out of the shell, and every
+#        displaced lipid is then set down on the live (lattice-deformed)
+#        surface and takes its normal there, so it stands upright where it
+#        lands. Structural; rebuilds saved trees.
+#   v41: several holes at once. The combiner averaged the pushers' distances
+#        weighted by exp(-2 distance), and at that softness every hole on the
+#        membrane had a say in every lipid: each held the others' lipids back,
+#        so two holes 1.2 BU apart left lipids standing in both, and eight in a
+#        grid moved 4 lipids out of 4,908. One that reached nothing did it too.
+#        A hole alone set its lipids down on its rim, all in a ring one lipid
+#        wide. Replaced by a flow (see lipid_flow) that is local to each patch,
+#        spreads the lipids out evenly and clears every patch whatever the
+#        others are, and that shrinks the few lipids no flow can move smoothly.
+#        "FF Smoothness" is gone with the combiner. A force field on an object
+#        with no geometry is off; it used to be at the origin. Structural;
+#        rebuilds saved trees.
+GN_TREE_VERSION = 41
 
 
 # ===========================================================================
@@ -459,6 +483,15 @@ def _build_membrane_gn_tree(num_holes: int = 0,
     existing = bpy.data.node_groups.get(GN_TREE_NAME)
     if existing is not None:
         bpy.data.node_groups.remove(existing, do_unlink=True)
+        # And the groups it was made of, outermost first: only those nothing
+        # else uses, such as a tree brought in from another file.
+        while True:
+            spare = [g for g in bpy.data.node_groups
+                     if g.name.startswith(GN_TREE_NAME + " ") and not g.users]
+            if not spare:
+                break
+            for group in spare:
+                bpy.data.node_groups.remove(group)
 
     tree = bpy.data.node_groups.new(GN_TREE_NAME, "GeometryNodeTree")
 
@@ -506,19 +539,6 @@ def _build_membrane_gn_tree(num_holes: int = 0,
                default=0, min_val=0, max_val=2)
     _new_input(tree, "Sphere Radius (nm)", "NodeSocketFloat",
                default=15.0, min_val=1.0, max_val=200.0)
-    # SDF combine smoothness (v25). Smaller = more bulge between close
-    # pushers (the combined "obstacle" reaches further beyond each
-    # individual sphere); larger = closer to hard min (each pusher
-    # carves its own gap with little bridging). The smin bulge extent
-    # for N equal pushers is ln(N)/α below their individual sdf — so
-    # at α=2, four close pushers extend the combined inside region by
-    # ~0.69 BU past each individual boundary, which is what's needed
-    # to make a cluster act as one obstacle to the membrane.
-    # v26: default reduced 5.0 → 2.0 — at 5.0 the bulge between
-    # cluster proteins was too narrow and lipids settled in the gaps.
-    _new_input(tree, "FF Smoothness", "NodeSocketFloat",
-               default=2.0, min_val=0.5, max_val=50.0)
-
     # Hole controllers — up to ``num_holes`` slots. Each has an "Enabled"
     # bool that gates the slot so unassigned slots don't carve a phantom
     # hole at the origin. v23: count is dynamic; tree grows when a
@@ -722,6 +742,98 @@ def _build_membrane_gn_tree(num_holes: int = 0,
     links.new(rest_or_live.outputs[0], rest_mesh.inputs["Position"])
 
     # ------------------------------------------------------------------
+    # 1d. HOLES AND FORCE FIELDS - read once, for both leaflets.
+    #
+    # Because Object Info reads each one live, animating a hole's scale or
+    # location makes the lipids flow in real time (grow the hole → lipids stream
+    # outward; shrink it → the membrane heals closed). A hole empty is a real
+    # sphere, so where it stands off the surface matters: sliding it out of the
+    # membrane shrinks and closes the hole.
+    # ------------------------------------------------------------------
+    # is_curved = (Shape Mode >= 1) - true for sphere / hemisphere, false for a
+    # flat sheet. A sheet is measured in a straight line across its plane, a
+    # shell round its great circles.
+    is_curved = new("ShaderNodeMath", name="IsCurved")
+    is_curved.operation = "GREATER_THAN"
+    is_curved.inputs[1].default_value = 0.5
+    is_curved.location = (-2500, -950)
+    links.new(get_in("Shape Mode"), is_curved.inputs[0])
+    is_bowl = new("ShaderNodeMath", name="IsBowl")
+    is_bowl.operation = "GREATER_THAN"
+    is_bowl.inputs[1].default_value = 1.5
+    is_bowl.location = (-2500, -1120)
+    links.new(get_in("Shape Mode"), is_bowl.inputs[0])
+    # Where a sheet ends, as it lies now.
+    extent = new("GeometryNodeBoundBox", name="Extent")
+    extent.location = (-2300, -950)
+    links.new(capture_deformed.outputs["Geometry"], extent.inputs["Geometry"])
+
+    pushers, pusher_values = [], {}
+    for h in range(1, num_holes + 1):
+        info = new("GeometryNodeObjectInfo", name=f"Hole Object {h}")
+        info.transform_space = "RELATIVE"
+        info.location = (-2700, -1000 - h * 260)
+        links.new(get_in(f"Hole {h}"), info.inputs["Object"])
+        # A hole's radius is its controller's uniform scale.
+        size = new("ShaderNodeSeparateXYZ", name=f"Hole Size {h}")
+        size.location = (-2500, -1000 - h * 260)
+        links.new(info.outputs["Scale"], size.inputs[0])
+        pushers.append((f"Hole {h}", False))
+        pusher_values.update({f"Hole {h} Enabled": get_in(f"Hole {h} Enabled"),
+                              f"Hole {h} Center": info.outputs["Location"],
+                              f"Hole {h} Radius": size.outputs["X"]})
+    for f in range(1, num_ffs + 1):
+        # Read displayed geometry in membrane coordinates, including
+        # point clouds and instances. Object origins can be edited
+        # pivots and are not reliable molecular centers.
+        info = new('GeometryNodeObjectInfo', name=f'FF Bounds Object {f}')
+        info.transform_space = 'RELATIVE'
+        links.new(get_in(f'Protein FF {f}'), info.inputs['Object'])
+        realize = new('GeometryNodeRealizeInstances', name=f'FF Realize {f}')
+        links.new(info.outputs['Geometry'], realize.inputs['Geometry'])
+        bounds = new('GeometryNodeBoundBox', name=f'FF Bounds {f}')
+        links.new(realize.outputs['Geometry'], bounds.inputs['Geometry'])
+        middle = new('ShaderNodeVectorMath', name=f'FF Center Sum {f}')
+        middle.operation = 'ADD'
+        links.new(bounds.outputs['Min'], middle.inputs[0])
+        links.new(bounds.outputs['Max'], middle.inputs[1])
+        center = new('ShaderNodeVectorMath', name=f'FF Center {f}')
+        center.operation = 'SCALE'
+        center.inputs['Scale'].default_value = .5
+        links.new(middle.outputs[0], center.inputs[0])
+        span = new('ShaderNodeVectorMath', name=f'FF Span {f}')
+        span.operation = 'DISTANCE'
+        links.new(bounds.outputs['Min'], span.inputs[0])
+        links.new(bounds.outputs['Max'], span.inputs[1])
+        radius = new('ShaderNodeMath', name=f'FF Radius {f}')
+        radius.operation = 'MULTIPLY_ADD'
+        links.new(span.outputs['Value'], radius.inputs[0])
+        radius.inputs[1].default_value = .5
+        links.new(get_in(f'Protein FF {f} Spacing'), radius.inputs[2])
+        # Nothing has no place: the bounds of no geometry are at the origin.
+        extent_of = new('GeometryNodeAttributeDomainSize', name=f'FF Size {f}')
+        links.new(bounds.outputs['Bounding Box'], extent_of.inputs['Geometry'])
+        present = new('FunctionNodeBooleanMath', name=f'FF Present {f}')
+        present.operation = 'AND'
+        links.new(get_in(f'Protein FF {f} Enabled'), present.inputs[0])
+        links.new(extent_of.outputs['Point Count'], present.inputs[1])
+        for column, node in enumerate((info, realize, bounds, middle, span,
+                                       center, radius, extent_of, present)):
+            node.location = (-2700 + 180 * column,
+                             -1200 - (num_holes + f) * 260)
+        pushers.append((f"Protein FF {f}", True))
+        pusher_values.update({
+            f"Protein FF {f} Enabled": present.outputs[0],
+            f"Protein FF {f} Center": center.outputs[0],
+            f"Protein FF {f} Radius": radius.outputs[0]})
+    make_way = set_down = look = None
+    if pushers:
+        make_way = lipid_flow.build_make_way_group(
+            f"{GN_TREE_NAME} Make Way", pushers)
+        set_down = lipid_flow.build_set_down_group(f"{GN_TREE_NAME} Set Down")
+        look = lipid_flow.build_look_group(f"{GN_TREE_NAME} Look", pushers)
+
+    # ------------------------------------------------------------------
     # 2. Distribute Points on Faces — produces one point per future lipid.
     #    Used twice: once for upper leaflet, once for lower leaflet, with
     #    different seeds so the two leaflets don't perfectly mirror.
@@ -820,7 +932,16 @@ def _build_membrane_gn_tree(num_holes: int = 0,
             """Shim so the rest of the code can use ``normal.outputs[0]``."""
             def __init__(self, sock):
                 self.outputs = [sock]
-        normal = _NormalProxy(capture_n.outputs["captured_normal"])
+        # Through a node of its own, because which normal a lipid uses is only
+        # known further down: where holes or force fields move it, it takes the
+        # normal of the spot it was moved to. (See lipid_flow's set-down group. Not
+        # a reroute: linking one re-makes its sockets under the ones held here.)
+        # To unit length: averaged between the corners of a face it is shorter.
+        lipid_normal = new("ShaderNodeVectorMath",
+                           name=f"LipidNormal {leaflet_index}")
+        lipid_normal.operation = "NORMALIZE"
+        lipid_normal.location = (-1900, y_pos - 350)
+        normal = _NormalProxy(lipid_normal.outputs[0])
         rest_normal = capture_n.outputs["rest_normal"]
 
         # Half thickness (in BU). The shared inset half-thickness sub-graph
@@ -842,10 +963,7 @@ def _build_membrane_gn_tree(num_holes: int = 0,
         links.new(signed_half.outputs[0], offset_vec.inputs["Scale"])
 
         # New position = pos + half_thickness_offset (bob offset is added later in
-        # the same Position vector — Blender's Set Position resets Position to
-        # (0,0,0) when the Position input is left unlinked, so combining
-        # everything into one Position write is the only way to chain it
-        # without losing the half-thickness shift).
+        # the same Position vector).
         new_pos = new("ShaderNodeVectorMath", name=f"PosOffset {leaflet_index}")
         new_pos.operation = "ADD"
         new_pos.location = (-1400, y_pos - 100)
@@ -854,570 +972,64 @@ def _build_membrane_gn_tree(num_holes: int = 0,
 
         # Set Position: writes new_pos. The bob offset is folded into this
         # later (see further down — we re-link Position with new_pos + bob_vec).
-        # Note we feed from capture_n.outputs["Geometry"] (not dist directly)
-        # so the captured normal attribute travels with the points.
+        # Both its inputs are linked below: Geometry once the points have been
+        # pushed aside, Position once bob_vec is known.
         set_pos = new("GeometryNodeSetPosition", name=f"SetPos {leaflet_index}")
         set_pos.location = (-1200, y_pos)
-        links.new(capture_n.outputs["Geometry"], set_pos.inputs["Geometry"])
-        # Position input is *re-linked* below once bob_vec is known.
 
-        # ---- Compute hole redistribution displacement --------------------
-        # Holes do NOT delete lipids — they shove them aside, the way a real
-        # membrane parts around a pore. Every hole and force field is treated
-        # as a sphere pusher, and a lipid is displaced out of the combined
-        # union of those spheres by a single softmax-weighted smooth-min pass
-        # over their signed distance fields (see _compute_sdf_displacement).
-        # For sphere pushers both the SDF and its gradient are analytic, so one
-        # shot lands the lipid on the combined exit surface — no iteration, and
-        # no residual where pushers overlap.
-        #
-        # A hole empty is a real sphere, so its Z position matters (see the
-        # effective-radius block below): sliding it out of the membrane shrinks
-        # and closes the hole.
-        #
-        # Because Object Info reads each empty live, animating a hole's scale or
-        # location makes the lipids flow in real time (grow the hole → lipids
-        # stream outward; shrink it → the membrane heals closed).
-
-        # is_curved = (Shape Mode >= 1) — true for sphere / hemisphere,
-        # false for flat sheet. Used to swap the per-hole distance and
-        # direction computation between "flat XY distance" and
-        # "geodesic-projected tangent-plane distance on a sphere".
-        is_curved_node = new("ShaderNodeMath", name=f"IsCurved L{leaflet_index}")
-        is_curved_node.operation = "GREATER_THAN"
-        is_curved_node.inputs[1].default_value = 0.5
-        is_curved_node.location = (-2000, y_pos - 550)
-        links.new(get_in("Shape Mode"), is_curved_node.inputs[0])
-        is_curved = is_curved_node.outputs[0]
-
-        def _build_pusher(slot_label, enabled_sock, obj_sock,
-                          radius_source, hy, pos_socket, center_sock=None):
-            """Build the per-slot pusher subgraph and return its gated
-            displacement vector socket.
-
-            ``radius_source`` is either:
-              * a Float socket — used directly as the "raw R" (FFs do this,
-                pulling from a per-slot input set by the operator), or
-              * a callable ``(oi_node, hy) -> socket`` that builds a sub-
-                graph and returns the resulting Float socket (holes do
-                this — they derive R from Object Info → Scale.x).
-
-            ``center_sock`` optionally supplies the pusher centre as a plain
-            vector (FFs do this). When given, the Object Info Location is not
-            read at all, which is what keeps a protein force field from
-            depending on its anchor Empty's evaluated transform. Holes leave it
-            None and still read the hole controller's live Object Info, because
-            a hole is genuinely a draggable object and also needs its Scale.
-
-            ``pos_socket`` is the vector socket carrying the current
-            lipid position. For v20's Jacobi iteration, each pass passes
-            a different position socket so the pusher subgraph is rebuilt
-            and re-evaluated against the position the previous iteration
-            left the lipid at.
-            """
-            # Object Info is still needed for holes (Location + Scale). For FFs
-            # the centre arrives as a vector, so build Object Info only when the
-            # radius derivation needs it (the hole callable form).
-            oi = None
-            if center_sock is None or callable(radius_source):
-                oi = new("GeometryNodeObjectInfo",
-                         name=f"OI {slot_label} L{leaflet_index}")
-                oi.transform_space = "RELATIVE"
-                oi.location = (-1750, hy)
-                links.new(obj_sock, oi.inputs["Object"])
-
-            center_out = center_sock if center_sock is not None \
-                else oi.outputs["Location"]
-
-            # sub_vec = point - centre (3D, used by both paths).
-            sub_vec = new("ShaderNodeVectorMath",
-                          name=f"Sub{slot_label} L{leaflet_index}")
-            sub_vec.operation = "SUBTRACT"
-            sub_vec.location = (-1560, hy)
-            links.new(pos_socket, sub_vec.inputs[0])
-            links.new(center_out, sub_vec.inputs[1])
-
-            # ============================================================
-            # FLAT path: pusher is a vertical column, distance/direction in XY
-            # ============================================================
-            flat_xy = new("ShaderNodeVectorMath",
-                          name=f"Flat{slot_label} L{leaflet_index}")
-            flat_xy.operation = "MULTIPLY"
-            flat_xy.inputs[1].default_value = (1.0, 1.0, 0.0)
-            flat_xy.location = (-1380, hy)
-            links.new(sub_vec.outputs[0], flat_xy.inputs[0])
-
-            dist_flat = new("ShaderNodeVectorMath",
-                            name=f"LenFlat{slot_label} L{leaflet_index}")
-            dist_flat.operation = "LENGTH"
-            dist_flat.location = (-1200, hy)
-            links.new(flat_xy.outputs[0], dist_flat.inputs[0])
-
-            dir_flat = new("ShaderNodeVectorMath",
-                           name=f"DirFlat{slot_label} L{leaflet_index}")
-            dir_flat.operation = "NORMALIZE"
-            dir_flat.location = (-1200, hy - 130)
-            links.new(flat_xy.outputs[0], dir_flat.inputs[0])
-
-            # ============================================================
-            # SPHERE path: lipid sits on a sphere centred at the membrane
-            # root's origin. The pusher's "surface projection" is the
-            # point on the sphere in the direction of pusher_location, at
-            # the same radius as the lipid (so a deformed sphere still
-            # picks the right rim). The geodesic distance is approximated
-            # by the length of the projection of (lipid - h_surf) onto
-            # the tangent plane at the lipid — exact for small angles, an
-            # under-estimate of true arc length for large ones.
-            # ============================================================
-            p_len = new("ShaderNodeVectorMath",
-                        name=f"PLen{slot_label} L{leaflet_index}")
-            p_len.operation = "LENGTH"
-            p_len.location = (-1380, hy - 420)
-            links.new(pos_socket, p_len.inputs[0])
-
-            p_norm = new("ShaderNodeVectorMath",
-                         name=f"PNorm{slot_label} L{leaflet_index}")
-            p_norm.operation = "NORMALIZE"
-            p_norm.location = (-1380, hy - 560)
-            links.new(pos_socket, p_norm.inputs[0])
-
-            h_norm = new("ShaderNodeVectorMath",
-                         name=f"HNorm{slot_label} L{leaflet_index}")
-            h_norm.operation = "NORMALIZE"
-            h_norm.location = (-1380, hy - 700)
-            links.new(center_out, h_norm.inputs[0])
-
-            h_surf = new("ShaderNodeVectorMath",
-                         name=f"HSurf{slot_label} L{leaflet_index}")
-            h_surf.operation = "SCALE"
-            h_surf.location = (-1200, hy - 700)
-            links.new(h_norm.outputs[0], h_surf.inputs[0])
-            links.new(p_len.outputs["Value"], h_surf.inputs["Scale"])
-
-            sub_sphere = new("ShaderNodeVectorMath",
-                             name=f"SubSph{slot_label} L{leaflet_index}")
-            sub_sphere.operation = "SUBTRACT"
-            sub_sphere.location = (-1020, hy - 700)
-            links.new(pos_socket, sub_sphere.inputs[0])
-            links.new(h_surf.outputs[0], sub_sphere.inputs[1])
-
-            sub_dot_n = new("ShaderNodeVectorMath",
-                            name=f"SubDotN{slot_label} L{leaflet_index}")
-            sub_dot_n.operation = "DOT_PRODUCT"
-            sub_dot_n.location = (-840, hy - 700)
-            links.new(sub_sphere.outputs[0], sub_dot_n.inputs[0])
-            links.new(p_norm.outputs[0], sub_dot_n.inputs[1])
-
-            radial_part = new("ShaderNodeVectorMath",
-                              name=f"RadPart{slot_label} L{leaflet_index}")
-            radial_part.operation = "SCALE"
-            radial_part.location = (-660, hy - 700)
-            links.new(p_norm.outputs[0], radial_part.inputs[0])
-            links.new(sub_dot_n.outputs["Value"], radial_part.inputs["Scale"])
-
-            tangent_away = new("ShaderNodeVectorMath",
-                               name=f"TanAway{slot_label} L{leaflet_index}")
-            tangent_away.operation = "SUBTRACT"
-            tangent_away.location = (-480, hy - 700)
-            links.new(sub_sphere.outputs[0], tangent_away.inputs[0])
-            links.new(radial_part.outputs[0], tangent_away.inputs[1])
-
-            # Distance is the true 3D Euclidean separation between lipid
-            # and the pusher's centre. The earlier arc-length / projected-
-            # tangent formulas only considered the *angular* position of
-            # the pusher (h_norm) and discarded its radial distance from
-            # the membrane's origin — so a protein near the centre of a
-            # sphere still carved a hole at the surface point in its
-            # direction. Real 3D distance falls off naturally as the
-            # protein moves inward (or outward), and the carving
-            # disappears once it leaves the FF's influence sphere.
-            dist_sphere = new("ShaderNodeVectorMath",
-                              name=f"Dist3D{slot_label} L{leaflet_index}")
-            dist_sphere.operation = "LENGTH"
-            dist_sphere.location = (-300, hy - 540)
-            links.new(sub_vec.outputs[0], dist_sphere.inputs[0])
-
-            # Push direction is still the tangent-plane "away from
-            # pusher" vector — keeps lipids sliding along the shell
-            # rather than off it. Undefined right at the pusher's
-            # tangent-projected centre, but the radial component zeros
-            # the displacement there anyway, so no visible artefact.
-            dir_sphere = new("ShaderNodeVectorMath",
-                             name=f"DirSph{slot_label} L{leaflet_index}")
-            dir_sphere.operation = "NORMALIZE"
-            dir_sphere.location = (-300, hy - 840)
-            links.new(tangent_away.outputs[0], dir_sphere.inputs[0])
-
-            # ============================================================
-            # Switch between flat and sphere paths
-            # ============================================================
-            dist_sw = new("GeometryNodeSwitch",
-                          name=f"DistSw{slot_label} L{leaflet_index}")
-            dist_sw.input_type = "FLOAT"
-            dist_sw.location = (-120, hy)
-            links.new(is_curved, dist_sw.inputs[0])
-            links.new(dist_flat.outputs["Value"], dist_sw.inputs["False"])
-            links.new(dist_sphere.outputs["Value"], dist_sw.inputs["True"])
-
-            dir_sw = new("GeometryNodeSwitch",
-                         name=f"DirSw{slot_label} L{leaflet_index}")
-            dir_sw.input_type = "VECTOR"
-            dir_sw.location = (-120, hy - 140)
-            links.new(is_curved, dir_sw.inputs[0])
-            links.new(dir_flat.outputs[0], dir_sw.inputs["False"])
-            links.new(dir_sphere.outputs[0], dir_sw.inputs["True"])
-
-            # ``dist`` is the FLOAT switch; ``direction`` the VECTOR switch.
-            dist = dist_sw
-            direction = dir_sw
-
-            # Raw radius source: holes pull from Object Info → Scale.X
-            # (via the callable form), FFs pass a Float socket directly.
-            raw_radius_sock = (radius_source(oi, hy)
-                               if callable(radius_source)
-                               else radius_source)
-
-            # ---- Z-aware effective radius (FLAT path only) -------------
-            # Treat the pusher as a real SPHERE of radius R. The disc it
-            # carves in THIS leaflet is the sphere's cross-section at the
-            # leaflet's height: effective radius = sqrt(R² - dz²), where
-            # dz is the vertical gap between the pusher centre and the
-            # leaflet surface. On a curved membrane this trick doesn't
-            # apply — surface isn't horizontal — so the sphere path uses
-            # the plain radius.
-            sub_z = new("ShaderNodeSeparateXYZ",
-                        name=f"SubZ{slot_label} L{leaflet_index}")
-            sub_z.location = (-1380, hy - 170)
-            links.new(sub_vec.outputs[0], sub_z.inputs[0])
-
-            vgap = new("ShaderNodeMath",
-                       name=f"VGap{slot_label} L{leaflet_index}")
-            vgap.operation = "ADD"
-            vgap.location = (-1200, hy - 250)
-            links.new(sub_z.outputs["Z"], vgap.inputs[0])
-            links.new(signed_half.outputs[0], vgap.inputs[1])
-
-            gap_sq = new("ShaderNodeMath",
-                         name=f"GapSq{slot_label} L{leaflet_index}")
-            gap_sq.operation = "MULTIPLY"
-            gap_sq.location = (-1020, hy - 250)
-            links.new(vgap.outputs[0], gap_sq.inputs[0])
-            links.new(vgap.outputs[0], gap_sq.inputs[1])
-
-            r_sq = new("ShaderNodeMath",
-                       name=f"RSq{slot_label} L{leaflet_index}")
-            r_sq.operation = "MULTIPLY"
-            r_sq.location = (-1020, hy - 410)
-            links.new(raw_radius_sock, r_sq.inputs[0])
-            links.new(raw_radius_sock, r_sq.inputs[1])
-
-            eff_sq = new("ShaderNodeMath",
-                         name=f"EffSq{slot_label} L{leaflet_index}")
-            eff_sq.operation = "SUBTRACT"
-            eff_sq.location = (-840, hy - 330)
-            links.new(r_sq.outputs[0], eff_sq.inputs[0])
-            links.new(gap_sq.outputs[0], eff_sq.inputs[1])
-
-            eff_clamp = new("ShaderNodeMath",
-                            name=f"EffClp{slot_label} L{leaflet_index}")
-            eff_clamp.operation = "MAXIMUM"
-            eff_clamp.inputs[1].default_value = 0.0
-            eff_clamp.location = (-660, hy - 330)
-            links.new(eff_sq.outputs[0], eff_clamp.inputs[0])
-
-            eff_r_flat = new("ShaderNodeMath",
-                             name=f"EffRFlat{slot_label} L{leaflet_index}")
-            eff_r_flat.operation = "SQRT"
-            eff_r_flat.location = (-480, hy - 330)
-            links.new(eff_clamp.outputs[0], eff_r_flat.inputs[0])
-
-            r_sw = new("GeometryNodeSwitch",
-                       name=f"REffSw{slot_label} L{leaflet_index}")
-            r_sw.input_type = "FLOAT"
-            r_sw.location = (-300, hy - 330)
-            links.new(is_curved, r_sw.inputs[0])
-            links.new(eff_r_flat.outputs[0], r_sw.inputs["False"])
-            links.new(raw_radius_sock, r_sw.inputs["True"])
-
-            radius = r_sw.outputs[0]
-
-            dist_out = dist.outputs[0]
-            dir_out = direction.outputs[0]
-
-            # v25: return the raw (distance, direction, radius, enabled)
-            # quadruple. The SDF combiner downstream forms its own
-            # weight = enabled · exp(−α(dist − R)) and combines all slots
-            # in a single softmax / log-sum-exp pass, so the per-slot
-            # clamp-to-boundary push, smoothstep falloff, and enabled
-            # gate that used to live here are no longer needed.
-            return dist_out, dir_out, radius, enabled_sock
-
-        def _hole_radius_source(oi_node, hy):
-            """Radius source for hole slots: the object's uniform Scale.X."""
-            scale_sep = new("ShaderNodeSeparateXYZ",
-                            name=f"Scale{oi_node.name} L{leaflet_index}")
-            scale_sep.location = (-1560, hy - 170)
-            links.new(oi_node.outputs["Scale"], scale_sep.inputs[0])
-            return scale_sep.outputs["X"]
-
-        def _compute_sdf_displacement(pos_socket):
-            """Build the SDF-based pusher combiner (v25).
-
-            For each active slot, ``_build_pusher`` already emits the
-            shape-aware distance, away direction, and effective radius;
-            here we form per-slot softmax weights:
-
-                sdf_i = dist_i - radius_i
-                w_i   = enabled_i · exp(−α · sdf_i)
-
-            then combine across slots with softmax-weighted means:
-
-                total      = Σ w_i
-                grad       = Σ w_i · dir_i / total
-                smin_sdf   = Σ w_i · sdf_i / total
-                push_mag   = max(0, −smin_sdf)
-                disp       = grad · push_mag
-
-            This is a single pass; no Jacobi loop. For 1 active slot it
-            collapses to the exact clamp-to-boundary push (w_1 cancels in
-            both weighted-mean divisions; smin_sdf = sdf_1). For ≥2
-            overlapping slots the weighted mean is a smooth soft-minimum
-            that stays bounded by the individual sdfs, so the combined exit
-            surface blends into one boundary WITHOUT ever pushing past the
-            deepest single field (which the old −ln(total)/α form did).
-            """
-            alpha_sock = get_in("FF Smoothness")
-            neg_alpha = new("ShaderNodeMath",
-                            name=f"NegAlpha L{leaflet_index}")
-            neg_alpha.operation = "MULTIPLY"
-            neg_alpha.inputs[1].default_value = -1.0
-            neg_alpha.location = (-2400, y_pos + 350)
-            links.new(alpha_sock, neg_alpha.inputs[0])
-
-            total_w = None
-            weighted_dir = None
-            weighted_sdf = None
-
-            def _add_slot(slot_label, enabled_sock, obj_sock,
-                          radius_source, hy, center_sock=None):
-                nonlocal total_w, weighted_dir, weighted_sdf
-                dist_s, dir_s, radius_s, en_s = _build_pusher(
-                    slot_label, enabled_sock, obj_sock,
-                    radius_source, hy, pos_socket, center_sock=center_sock)
-
-                # sdf_i = dist_i - radius_i
-                sdf = new("ShaderNodeMath",
-                           name=f"Sdf{slot_label} L{leaflet_index}")
-                sdf.operation = "SUBTRACT"
-                sdf.location = (100, hy)
-                links.new(dist_s, sdf.inputs[0])
-                links.new(radius_s, sdf.inputs[1])
-
-                # exponent = -α · sdf
-                expt = new("ShaderNodeMath",
-                            name=f"NegASdf{slot_label} L{leaflet_index}")
-                expt.operation = "MULTIPLY"
-                expt.location = (280, hy)
-                links.new(neg_alpha.outputs[0], expt.inputs[0])
-                links.new(sdf.outputs[0], expt.inputs[1])
-
-                # weight_raw = exp(-α · sdf)
-                wraw = new("ShaderNodeMath",
-                            name=f"Exp{slot_label} L{leaflet_index}")
-                wraw.operation = "EXPONENT"
-                wraw.location = (460, hy)
-                links.new(expt.outputs[0], wraw.inputs[0])
-
-                # w_i = enabled_i · weight_raw (gate)
-                w = new("ShaderNodeMath",
-                         name=f"W{slot_label} L{leaflet_index}")
-                w.operation = "MULTIPLY"
-                w.location = (640, hy)
-                links.new(en_s, w.inputs[0])
-                links.new(wraw.outputs[0], w.inputs[1])
-
-                # contrib = dir_i · w_i (vector, for the weighted_dir sum)
-                contrib = new("ShaderNodeVectorMath",
-                              name=f"Contrib{slot_label} L{leaflet_index}")
-                contrib.operation = "SCALE"
-                contrib.location = (820, hy)
-                links.new(dir_s, contrib.inputs[0])
-                links.new(w.outputs[0], contrib.inputs["Scale"])
-
-                # wsdf_i = w_i · sdf_i (scalar, for the weighted_sdf sum). The
-                # combined penetration is the softmax-weighted MEAN of the
-                # per-slot sdfs (Σ w·sdf / Σ w), NOT log-sum-exp. See the
-                # combiner note below for why: the mean stays within the range
-                # of the individual sdfs, so N overlapping fields can never
-                # manufacture penetration none of them has on its own.
-                wsdf = new("ShaderNodeMath",
-                           name=f"WSdf{slot_label} L{leaflet_index}")
-                wsdf.operation = "MULTIPLY"
-                wsdf.location = (820, hy - 150)
-                links.new(w.outputs[0], wsdf.inputs[0])
-                links.new(sdf.outputs[0], wsdf.inputs[1])
-
-                if total_w is None:
-                    total_w = w.outputs[0]
-                    weighted_dir = contrib.outputs[0]
-                    weighted_sdf = wsdf.outputs[0]
-                    return
-
-                w_acc = new("ShaderNodeMath",
-                             name=f"Wacc{slot_label} L{leaflet_index}")
-                w_acc.operation = "ADD"
-                w_acc.location = (1000, hy)
-                links.new(total_w, w_acc.inputs[0])
-                links.new(w.outputs[0], w_acc.inputs[1])
-                total_w = w_acc.outputs[0]
-
-                d_acc = new("ShaderNodeVectorMath",
-                              name=f"Dacc{slot_label} L{leaflet_index}")
-                d_acc.operation = "ADD"
-                d_acc.location = (1000, hy - 150)
-                links.new(weighted_dir, d_acc.inputs[0])
-                links.new(contrib.outputs[0], d_acc.inputs[1])
-                weighted_dir = d_acc.outputs[0]
-
-                s_acc = new("ShaderNodeMath",
-                            name=f"Sacc{slot_label} L{leaflet_index}")
-                s_acc.operation = "ADD"
-                s_acc.location = (1000, hy - 300)
-                links.new(weighted_sdf, s_acc.inputs[0])
-                links.new(wsdf.outputs[0], s_acc.inputs[1])
-                weighted_sdf = s_acc.outputs[0]
-
-            # ---- Hole slots ----------------------------------------------
-            for h in range(1, num_holes + 1):
-                _add_slot(
-                    slot_label=f"H{h}",
-                    enabled_sock=get_in(f"Hole {h} Enabled"),
-                    obj_sock=get_in(f"Hole {h}"),
-                    radius_source=_hole_radius_source,
-                    hy=y_pos - 600 - h * 260,
-                )
-
-            # ---- Protein force-field slots -------------------------------
-            ff_hy_base = y_pos - 600 - (num_holes + 1) * 260
-            for f in range(1, num_ffs + 1):
-                # Read displayed geometry in membrane coordinates, including
-                # point clouds and instances. Object origins can be edited
-                # pivots and are not reliable molecular centers.
-                info = new('GeometryNodeObjectInfo', name=f'FF Bounds Object {f} L{leaflet_index}')
-                info.transform_space = 'RELATIVE'
-                links.new(get_in(f'Protein FF {f}'), info.inputs['Object'])
-                realize = new('GeometryNodeRealizeInstances', name=f'FF Realize {f} L{leaflet_index}')
-                links.new(info.outputs['Geometry'], realize.inputs['Geometry'])
-                bounds = new('GeometryNodeBoundBox', name=f'FF Bounds {f} L{leaflet_index}')
-                links.new(realize.outputs['Geometry'], bounds.inputs['Geometry'])
-                middle = new('ShaderNodeVectorMath', name=f'FF Center Sum {f} L{leaflet_index}')
-                middle.operation = 'ADD'
-                links.new(bounds.outputs['Min'], middle.inputs[0])
-                links.new(bounds.outputs['Max'], middle.inputs[1])
-                center = new('ShaderNodeVectorMath', name=f'FF Center {f} L{leaflet_index}')
-                center.operation = 'SCALE'
-                center.inputs['Scale'].default_value = .5
-                links.new(middle.outputs[0], center.inputs[0])
-                span = new('ShaderNodeVectorMath', name=f'FF Span {f} L{leaflet_index}')
-                span.operation = 'DISTANCE'
-                links.new(bounds.outputs['Min'], span.inputs[0])
-                links.new(bounds.outputs['Max'], span.inputs[1])
-                radius = new('ShaderNodeMath', name=f'FF Radius {f} L{leaflet_index}')
-                radius.operation = 'MULTIPLY_ADD'
-                links.new(span.outputs['Value'], radius.inputs[0])
-                radius.inputs[1].default_value = .5
-                links.new(get_in(f'Protein FF {f} Spacing'), radius.inputs[2])
-                _add_slot(
-                    slot_label=f"FF{f}",
-                    enabled_sock=get_in(f"Protein FF {f} Enabled"),
-                    obj_sock=get_in(f"Protein FF {f}"),
-                    radius_source=radius.outputs[0],
-                    hy=ff_hy_base - f * 260,
-                    center_sock=center.outputs[0],
-                )
-
-            # ---- Combiner: softmax direction + softmax-weighted-mean sdf --
-            # When the lipid is far outside every pusher, every w_i ≈ 0;
-            # total_w is then near-zero but nonzero floats (no NaN from the
-            # divide), and the weighted-mean sdf below stays ≈ the (positive)
-            # individual sdf, so push_mag clamps to 0 and disp = 0.
-            #
-            # combined_dir = weighted_dir / total_w
-            inv_total = new("ShaderNodeMath",
-                            name=f"InvTotal L{leaflet_index}")
-            inv_total.operation = "DIVIDE"
-            inv_total.inputs[0].default_value = 1.0
-            inv_total.location = (1300, y_pos - 300)
-            links.new(total_w, inv_total.inputs[1])
-
-            combined_dir = new("ShaderNodeVectorMath",
-                                name=f"CombinedDir L{leaflet_index}")
-            combined_dir.operation = "SCALE"
-            combined_dir.location = (1480, y_pos - 300)
-            links.new(weighted_dir, combined_dir.inputs[0])
-            links.new(inv_total.outputs[0], combined_dir.inputs["Scale"])
-
-            # smin_sdf = Σ(w_i · sdf_i) / Σ w_i   — the softmax-weighted MEAN
-            # of the per-slot signed distances (weights w_i = exp(-α·sdf_i)
-            # concentrate on the nearest/deepest field, so this is a smooth
-            # soft-minimum). Crucially it is bounded: min_i sdf_i ≤ smin_sdf ≤
-            # max_i sdf_i, so if every field is out of reach (all sdf_i > 0)
-            # the combined sdf is > 0 and nothing is carved.
-            #
-            # This replaces the previous log-sum-exp form smin_sdf =
-            # -ln(Σ w_i)/α, which is biased BELOW the true minimum by
-            # ln(N)/α: N fields stacked at the same spot, each with weight ≈ 1
-            # (e.g. all Z-attenuated to radius 0 when the protein floats far
-            # above the sheet), summed to total_w ≈ N and produced a phantom
-            # penetration of ln(N)/α (≈ 0.69 BU for N=4 at α=2) - a hole
-            # carved from overlap alone, with no field actually reaching the
-            # membrane. Enabling the force field on a whole protein AND each of
-            # its chains stacks exactly such fields, so the bilayer was bored
-            # through no matter how high the protein was lifted. The weighted
-            # mean cannot exceed the individual sdfs, so that can't happen.
-            smin_sdf = new("ShaderNodeMath",
-                            name=f"SminSdf L{leaflet_index}")
-            smin_sdf.operation = "MULTIPLY"
-            smin_sdf.location = (1660, y_pos - 480)
-            links.new(weighted_sdf, smin_sdf.inputs[0])
-            links.new(inv_total.outputs[0], smin_sdf.inputs[1])
-
-            # push_mag = max(0, -smin_sdf)  (= penetration depth)
-            neg_smin = new("ShaderNodeMath",
-                            name=f"NegSmin L{leaflet_index}")
-            neg_smin.operation = "MULTIPLY"
-            neg_smin.inputs[1].default_value = -1.0
-            neg_smin.location = (1840, y_pos - 480)
-            links.new(smin_sdf.outputs[0], neg_smin.inputs[0])
-
-            push_mag = new("ShaderNodeMath",
-                            name=f"PushMag L{leaflet_index}")
-            push_mag.operation = "MAXIMUM"
-            push_mag.inputs[1].default_value = 0.0
-            push_mag.location = (2020, y_pos - 480)
-            links.new(neg_smin.outputs[0], push_mag.inputs[0])
-
-            # disp = combined_dir · push_mag
-            disp_node = new("ShaderNodeVectorMath",
-                             name=f"SdfDisp L{leaflet_index}")
-            disp_node.operation = "SCALE"
-            disp_node.location = (2200, y_pos - 380)
-            links.new(combined_dir.outputs[0], disp_node.inputs[0])
-            links.new(push_mag.outputs[0], disp_node.inputs["Scale"])
-            return disp_node.outputs[0]
-
-        # ----------------------------------------------------------------
-        # SDF pusher (v25): single softmax-weighted smooth-min pass.
+        # ---- Make way for the holes and force fields ---------------------
+        # See lipid_flow: the points slide along the sheet or the shell.
         # Skipped entirely when no slots are wired (typical fresh Build).
-        # ----------------------------------------------------------------
-        if num_holes + num_ffs == 0:
-            zero_push = new("FunctionNodeInputVector",
-                            name=f"PusherZero {leaflet_index}")
-            zero_push.vector = (0.0, 0.0, 0.0)
-            zero_push.location = (1300, y_pos - 600)
-            pusher_disp = zero_push.outputs[0]
+        if make_way is None:
+            points, facing, lipid_size = (
+                capture_n.outputs["Geometry"],
+                capture_n.outputs["captured_normal"], None)
         else:
-            pusher_disp = _compute_sdf_displacement(pos.outputs[0])
+            way = new("GeometryNodeGroup", name=f"MakeWay {leaflet_index}")
+            way.node_tree = make_way
+            way.location = (-1700, y_pos - 700)
+            links.new(capture_n.outputs["Geometry"], way.inputs["Geometry"])
+            links.new(is_curved.outputs[0], way.inputs["Curved"])
+            links.new(is_bowl.outputs[0], way.inputs["Bowl"])
+            links.new(extent.outputs["Max"], way.inputs["Edge High"])
+            links.new(extent.outputs["Min"], way.inputs["Edge Low"])
+            links.new(capture_n.outputs["captured_normal"], way.inputs["Normal"])
+            links.new(signed_half.outputs[0], way.inputs["Leaflet Offset"])
+            for socket_name, value in pusher_values.items():
+                links.new(value, way.inputs[socket_name])
+            down = new("GeometryNodeGroup", name=f"SetDown {leaflet_index}")
+            down.node_tree = set_down
+            down.location = (-1450, y_pos - 700)
+            links.new(way.outputs["Geometry"], down.inputs["Geometry"])
+            links.new(way.outputs["Start"], down.inputs["Start"])
+            links.new(capture_n.outputs["captured_normal"], down.inputs["Normal"])
+            links.new(capture_deformed.outputs["Geometry"], down.inputs["Surface"])
+            links.new(mesh_pos.outputs[0], down.inputs["Surface Position"])
+            links.new(capture_deformed.outputs["deformed_normal"],
+                      down.inputs["Surface Normal"])
+            seen = new("GeometryNodeGroup", name=f"Look {leaflet_index}")
+            seen.node_tree = look
+            seen.location = (-1450, y_pos - 1000)
+            links.new(way.outputs["Size"], seen.inputs["Size"])
+            links.new(down.outputs["Off"], seen.inputs["Off"])
+            links.new(pos.outputs[0], seen.inputs["Place"])
+            links.new(down.outputs["Normal"], seen.inputs["Normal"])
+            links.new(is_curved.outputs[0], seen.inputs["Curved"])
+            links.new(signed_half.outputs[0], seen.inputs["Leaflet Offset"])
+            for socket_name, value in pusher_values.items():
+                links.new(value, seen.inputs[socket_name])
+            # Where it stands now, before the offset and the jostle move it on.
+            sized = new("GeometryNodeCaptureAttribute", name=f"Sized {leaflet_index}")
+            sized.domain = "POINT"
+            sized.location = (-1250, y_pos - 900)
+            sized.capture_items.new("FLOAT", "size")
+            links.new(down.outputs["Geometry"], sized.inputs["Geometry"])
+            links.new(seen.outputs["Size"], sized.inputs["size"])
+            points, facing, lipid_size = (
+                sized.outputs["Geometry"], down.outputs["Normal"],
+                sized.outputs["size"])
+        links.new(points, set_pos.inputs["Geometry"])
+        links.new(facing, lipid_normal.inputs[0])
 
         # ==================================================================
         # MOSH-PIT MOTION
@@ -1680,13 +1292,6 @@ def _build_membrane_gn_tree(num_holes: int = 0,
         links.new(mosh_a.outputs[0], mosh_offset.inputs[0])
         links.new(swayB_vec.outputs[0], mosh_offset.inputs[1])
 
-        # Total motion offset = mosh jostling + hole redistribution push.
-        motion_sum = new("ShaderNodeVectorMath", name=f"MotionSum {leaflet_index}")
-        motion_sum.operation = "ADD"
-        motion_sum.location = (-1500, y_pos + 200)
-        links.new(mosh_offset.outputs[0], motion_sum.inputs[0])
-        links.new(pusher_disp, motion_sum.inputs[1])
-
         # Fold the motion offset + half-thickness offset into the single
         # SetPos Position write (a chained Set Position would reset position
         # to (0,0,0) because it writes its Position input even when unlinked).
@@ -1694,7 +1299,7 @@ def _build_membrane_gn_tree(num_holes: int = 0,
         final_pos.operation = "ADD"
         final_pos.location = (-1300, y_pos)
         links.new(new_pos.outputs[0], final_pos.inputs[0])
-        links.new(motion_sum.outputs[0], final_pos.inputs[1])
+        links.new(mosh_offset.outputs[0], final_pos.inputs[1])
         links.new(final_pos.outputs[0], set_pos.inputs["Position"])
 
         # Holes redistribute lipids rather than deleting them, so there is no
@@ -1983,7 +1588,9 @@ def _build_membrane_gn_tree(num_holes: int = 0,
         links.new(_socket_by_type(rand_pick.outputs, "Value", "INT"),
                   iop.inputs["Instance Index"])
         links.new(base_rot, iop.inputs["Rotation"])
-        # IoP Scale left at its (1, 1, 1) default — lipid size is fixed.
+        # Every lipid is one size, but for any caught inside a hole.
+        if lipid_size is not None:
+            links.new(lipid_size, iop.inputs["Scale"])
 
         # ---- Per-instance spin about the lipid's long axis ---------------
         # Static random Y-rotation (gated by Random Rotation, so the top view

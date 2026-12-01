@@ -159,6 +159,8 @@ on to that row. Choosing Start, Center or End abandons an open placement.
 Turn **Membrane Force Field** on to make the lipids of any membrane part around
 the item, and set how far they stand off with **Spacing**.
 
+To open a hole with no protein in it, see [Membrane Holes](membranes.html).
+
 ## Tips and Best Practices
 
 ### For Publications

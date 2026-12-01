@@ -68,7 +68,7 @@ def test_every_required_handler_is_installed_exactly_once():
     from proteinblender.handlers import frame_change_handler, load_handlers, selection_sync
     from proteinblender.linkers import linker_handlers
     from proteinblender.dna_builder import dna_props, bender
-    from proteinblender.membrane_builder import force_fields, membrane_props
+    from proteinblender.membrane_builder import force_fields, holes, membrane_props
     from proteinblender.utils import scene_manager
 
     expected = {
@@ -83,6 +83,7 @@ def test_every_required_handler_is_installed_exactly_once():
             bender._load_post_cleanup,
             membrane_props._load_post_handler,
             force_fields._on_load_post,
+            holes._on_hole_load_post,
         ),
         "undo_post": (
             scene_manager.sync_molecule_list_after_undo,
@@ -97,6 +98,7 @@ def test_every_required_handler_is_installed_exactly_once():
             linker_handlers.linker_constraint_and_update_handler,
             bender._on_depsgraph_update,
             force_fields._on_depsgraph_check,
+            holes._on_hole_depsgraph_update,
         ),
         "frame_change_post": (
             frame_change_handler.update_colors_on_frame_change,

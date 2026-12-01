@@ -341,6 +341,8 @@ on a membrane whose typical gap was 0.28 nm.
 | `test_domain_geometry_invariants.py` | invariants spanning the domain mesh-sharing refactor: setting a pivot never moves what is rendered (pixel render) and never writes to mesh data, First/Center/Last land on PDB-derived residues (biotite ground truth), the pivot input matches the raw first-residue coordinate, domains rotate about a fixed origin, rendered coverage stays in-band, and the mesh-sharing assertion. Ground truth is kept independent of the pivot code under test |
 | `test_brownian.py` | `brownian_settings/rebuild/disable/clear_all` (metadata + jitter F-curve keys) |
 | `test_membrane.py` | `build_membrane` (all shapes, a second build beside a first, a cancelled draft, width edited through the dialog), `resize_membrane`, hole `add/select/remove`, `reset_deform`, `delete_membrane`, per-protein force field (through the protein's edit dialog) |
+| `test_membrane_holes.py` | where a hole opens and how big it is on flat, sphere and hemisphere, lipids kept in the bilayer, Stick to Membrane (drag, deform, keyframes, scrubbing, new shape), the hole's outliner row, `edit_membrane_hole`, holes deleted or duplicated in the viewport, Create Keyframe |
+| `test_membrane_many_holes.py` | several holes in one membrane, measured against the sphere each stands for: every patch bare whatever the others are (apart, touching, merged, nested, eight in a grid, crowded on a vesicle), a hole that reaches nothing, lies inside another or is a copy of one changing nothing, the same for a protein's force field beside a hole, no order dependence, a hole in one leaflet or far off leaving the rest alone, lipids spread out instead of heaped on the rim or wrung into a thread, no hole bigger than its controller, no lipid in sight thrown as holes grow, merge, slide, pass or circle each other, come over an edge or close in on an island (and none of them standing in a hole meanwhile), how few may be out of sight, the open edge of a sheet and a bowl, sloping, turned and folded sheets |
 | `test_outliner.py` | `outliner_select` (including that it reaches the viewport when there is no UI area to redraw), `toggle_expand`, `toggle_visibility`, `outliner_item_info`, the protein row's force-field toggle, and chain rows listing their domains in residue order rather than creation order |
 | `test_visual_edit_dialogs.py` | the per-item Visual Set-up dialogs and Edit Pivot mode: color and style reaching every object a protein owns, a call that sets one field leaving the others alone, rename+recolor in one pass, a protein's pivot being one shared point that lands on PDB-derived termini, `item_id` not leaking into the selection, and the Edit Pivot session: the helper starting on the current pivot, the second click applying where it was left without moving the atoms, a protein sharing one hand-placed pivot, a preset abandoning an open session, a second row committing the first, a deleted helper ending the session, and the mode owning the viewport while it is open - the helper the only selectable object, a user's own selection lock left alone, and nothing selected in the viewport or ticked in the outliner once it closes; and what a dialog opens *showing*: the seed read across every object that draws the item (never the molecule object, whose untouched carbon grey is on no screen), grey plus a flag when the parts disagree on color, "Multiple" when they disagree on style, and the real value once they agree |
 | `test_panels.py` | all 8 Panels + 2 UILists registered; `poll()` safety |
@@ -2450,3 +2452,36 @@ The field is part of the form, so OK now does what Download would have done with
   Both new cases were red before the fix with the reported message.
 - `--scenario assembly-from-id` (`tests/ui/run_assembly_import_scenarios.py`): the real dialog through invoke on an empty scene, the property write the Info log recorded, RET to confirm, then the import and the built assembly checked.
   Red before the fix (OK made no request and imported nothing), green after, on Blender 5.2.
+
+- **A hole could not be opened in a small vesicle, and a bigger one threw lipids off it.**
+  Add Hole put the controller at the membrane's origin: on a 20 nm vesicle that is the center, where the default radius (0.39) reaches no lipid (0 of 4,408 moved), and a radius past the shell had no direction to push in, so 2,600 lipids left along rounding noise, up to a full vesicle radius away.
+  A hole placed on the shell pushed its lipids along a straight line, which leaves a sphere (radius 0.9: 240 lipids off the shell, the farthest at 1.445 for a shell of 1.0).
+  Node tree 40 pushes along the surface: round the arc on a curved membrane, to the edge of the cap the controller's sphere cuts, then onto the deformed surface, with the lipid facing that spot's normal.
+  A new hole opens on the surface, facing the viewer and clear of the other holes.
+  `test_membrane_holes.py` measures the drawn lipids against the sphere and against its own copy of the deformed mesh; 20 of its cases are red on node tree 39.
+- **Stick to Membrane** (`membrane_builder/holes.py`): a Shrinkwrap constraint onto a hidden copy of the membrane's surface, since the membrane's own geometry depends on the hole.
+  Dragged, a stuck hole's own location is brought back to where it is shown (`settle_moved_holes`).
+  Doing that whenever the hole's shown place changed made it creep over a membrane with keyed deformation, ending wherever the order of scrubbing put it; `test_scrubbing_a_deforming_membrane_does_not_move_the_hole` was red until it was done only after the hole's own location changed.
+- **Holes are rows under their membrane** in the PB Outliner, with a pencil (name, radius in nm, Stick to Membrane), trash, checkbox and eye.
+  Found on the way and covered by `test_membrane_holes.py`: a hole deleted with X kept its slot, because that slot kept its data alive; a duplicated hole opened nothing; a renamed membrane lost its holes' owner; the tree rebuild did not re-push hole slots.
+  `--scenario membrane-hole` clicks Add Hole in Edit Membrane, drags the hole round the vesicle and past its edge with the mouse, and clicks Stick to Membrane off and on in the hole's pencil.
+
+- **Lipids stood in their holes when a membrane had more than one, and jumped as holes moved.**
+  The pushers were combined by averaging their distances weighted by exp(-2 distance), and at that softness every hole had a say in every lipid of the membrane.
+  Two holes 1.2 BU apart left 47 lipids standing in them, eight in a grid moved 4 lipids of 4,908, two at opposite poles of a vesicle left 326 inside, and a hole of no size or far out of reach still held the others' lipids back.
+  A hole alone set its lipids down on its rim in a ring one lipid wide (0.0002 BU apart where they had stood 0.053).
+  Node tree 41 opens all the patches together in eight steps and lets the lipids flow with them (`membrane_builder/lipid_flow.py`): spread evenly, squeezed out of closing gaps, every patch cleared.
+  The lipids that no placing decided by one frame can move smoothly (under a moving hole's middle, at the seam between two holes) are found by how far three probes round each are torn from it, and shrink meanwhile; nothing in sight goes far in a frame (0.9 BU before, under 0.1 since, for a hole passing another by 0.02 a frame).
+  Each lipid of a sheet measures in its own tangent plane, so a slope does not leave lipids standing in a hole, and what stands in a sphere after it is set down, or past the sheet's open edge, shrinks.
+  Of the 80 cases in `test_membrane_many_holes.py`, 55 are red on node tree 40; the others hold on both, or guard against what drafts of tree 41 got wrong.
+- **A hole in a slot the node tree already had did not open, or did not follow its handle.**
+  Writing a datablock to a geometry-nodes input does not tell the dependency graph about it, and placing a new hole evaluates the scene before its slot is written.
+  On a second membrane's vesicle nothing opened on 5.0 and 5.1 until the frame changed; after a hole was removed, the next one added opened on every version and stayed where it opened while it was moved.
+  `gn_compat.write_modifier_socket` has the relations rebuilt when it puts another datablock in.
+  `test_membrane_holes.py` covers a second membrane, a freed slot and a duplicate into one, `test_membrane_targets.py` a force field into one; the first is red on 5.0 and 5.1 and the second on all three without it.
+- **A deleted protein's gap stayed in the membrane.**
+  Its membrane's modifier holds the object, so it stays in the file, and the handler counted the objects in the file.
+  It counts the scene's as well, and an emitter in no scene emits nothing.
+- **A force field on an object with no geometry opened a gap at the membrane's origin**, where the bounds of nothing are.
+- **Moving a protein with a force field switched on every geometry-nodes modifier of every membrane**, the user's own included.
+  The three are covered in `test_membrane_targets.py`.

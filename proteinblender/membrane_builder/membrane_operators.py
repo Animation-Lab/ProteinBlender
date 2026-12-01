@@ -15,7 +15,7 @@ from typing import Optional
 
 from ..utils import gn_compat
 from . import lipid_assets
-from . import force_fields, force_field_picker
+from . import force_fields, force_field_picker, holes
 from .membrane_geometry import (
     NM_PER_BU,
     MAX_HOLES,
@@ -55,6 +55,18 @@ def _next_hole_name(membrane_name: str) -> str:
         if name not in bpy.data.objects:
             return name
         counter += 1
+
+
+def _membrane_collection(scene: bpy.types.Scene,
+                         root_obj: bpy.types.Object) -> bpy.types.Collection:
+    """The group an existing membrane is in, whatever either is now called.
+
+    Renaming the membrane does not rename its group, so going by name started a
+    second one."""
+    for coll in root_obj.users_collection:
+        if coll.name.endswith("_Group"):
+            return _ensure_membrane_collection(scene, coll.name[:-len("_Group")])
+    return _ensure_membrane_collection(scene, root_obj.name)
 
 
 def _ensure_membrane_collection(scene: bpy.types.Scene,
@@ -107,16 +119,7 @@ def _link_to_coll(coll: bpy.types.Collection, obj: bpy.types.Object) -> None:
 def _get_membrane_root(obj: bpy.types.Object) -> Optional[bpy.types.Object]:
     """Resolve any related object (membrane root, lattice, hole) to the
     membrane root."""
-    if obj is None:
-        return None
-    if obj.get("pb_is_membrane", False):
-        return obj
-    owner = obj.get("pb_membrane_owner")
-    if owner:
-        candidate = bpy.data.objects.get(owner)
-        if candidate is not None and candidate.get("pb_is_membrane", False):
-            return candidate
-    return None
+    return holes.membrane_of(obj)
 
 
 def _get_gn_modifier(obj: bpy.types.Object) -> Optional[bpy.types.Modifier]:
@@ -330,15 +333,9 @@ def reapply_membrane_settings(root_obj: bpy.types.Object) -> None:
                    float(root_obj.get("pb_mem_bob_amplitude", 0.3)))
     _set_mod_input(mod, "Bob Speed",
                    float(root_obj.get("pb_mem_bob_speed", 0.6)))
-    # FF Smoothness (α). Blender preserves modifier input values across
-    # node_group reassignment by socket name, so a v25-built membrane
-    # rebuilding to v26 would keep α=5.0. Push the stored value (or the
-    # current v26 default of 2.0 if absent) so old membranes pick up the
-    # tighter cluster bridging without needing a manual edit.
-    _set_mod_input(mod, "FF Smoothness",
-                   float(root_obj.get("pb_mem_ff_smoothness", 2.0)))
-    # Re-push protein force fields too — a GN tree upgrade clears the new
-    # slots' identifiers along with everything else.
+    # Re-push holes and protein force fields too - a GN tree upgrade clears
+    # the new slots' identifiers along with everything else.
+    _push_holes(root_obj, mod)
     try:
         force_fields.apply_force_fields_to_membrane(root_obj,
                                                     defer_refresh=True)
@@ -370,18 +367,19 @@ def _rebuild_hole_assignments(root_obj: bpy.types.Object,
     # silently dropping the Lipid Collection and every other setting.
     if mod.node_group != tree:
         mod.node_group = tree
-    hole_names = list(_iter_hole_names(root_obj))
-    tree_holes = int(tree.get("pb_active_holes", MAX_HOLES))
-    for slot_i in range(1, tree_holes + 1):
-        if slot_i <= len(hole_names):
-            hole = bpy.data.objects.get(hole_names[slot_i - 1])
-            _set_mod_input(mod, f"Hole {slot_i}", hole)
-            _set_mod_input(mod, f"Hole {slot_i} Enabled", hole is not None)
-        else:
-            _set_mod_input(mod, f"Hole {slot_i}", None)
-            _set_mod_input(mod, f"Hole {slot_i} Enabled", False)
+    _push_holes(root_obj, mod)
     if not defer_refresh:
         _refresh_modifier(mod)
+
+
+def _push_holes(root_obj: bpy.types.Object, mod: bpy.types.Modifier) -> None:
+    """Write the membrane's holes to the slots its tree has, in order."""
+    tree_holes = int(mod.node_group.get("pb_active_holes", MAX_HOLES))
+    assigned = list(_iter_holes(root_obj))
+    for slot_i in range(1, tree_holes + 1):
+        hole = assigned[slot_i - 1] if slot_i <= len(assigned) else None
+        _set_mod_input(mod, f"Hole {slot_i}", hole)
+        _set_mod_input(mod, f"Hole {slot_i} Enabled", hole is not None)
 
 
 def _iter_holes(root_obj: bpy.types.Object):
@@ -394,11 +392,14 @@ def _iter_holes(root_obj: bpy.types.Object):
     the name field in the dialog (the cached ``pb_mem_holes`` string
     would go stale).
 
+    One deleted in the viewport is out of every collection but is still a
+    child: its slot on the membrane is a user, which keeps it in the file.
+
     Old membranes built before ``pb_hole_order`` existed have it
     backfilled from their ``pb_mem_holes`` position on first read.
     """
     children = [c for c in root_obj.children
-                if c.get("pb_is_membrane_hole", False)]
+                if c.get("pb_is_membrane_hole", False) and c.users_collection]
     if not children:
         return
 
@@ -596,6 +597,10 @@ class PROTEINBLENDER_OT_build_membrane(Operator):
         if not self.membrane_root_to_update:
             from .membrane_props import discard_new_membrane_draft
             discard_new_membrane_draft(context.scene.membrane_builder_props)
+        else:
+            # The names in the dialog are the objects' own, so they are
+            # already changed.
+            holes.refresh_outliner(context)
 
     def execute(self, context):
         from ..utils.blender_utils import ensure_object_mode
@@ -618,6 +623,7 @@ class PROTEINBLENDER_OT_build_membrane(Operator):
                             f"Membrane '{self.membrane_root_to_update}' not found.")
                 return {"CANCELLED"}
             apply_props_to_membrane(root, props)
+            holes.refresh_outliner(context)
             shape = str(props.shape)
             if shape == SHAPE_FLAT:
                 msg = f"Updated {root.name}: {props.width:.1f} × {props.height:.1f} nm"
@@ -744,28 +750,30 @@ def _draw_membrane_form(layout, props, *, root=None):
             emboss=False,
         )
         if props.show_holes_section:
-            holes = list(_iter_holes(root))
+            hole_list = list(_iter_holes(root))
             count_row = hole_box.row()
-            count_row.label(text=f"Holes: {len(holes)} / {MAX_HOLES}")
+            count_row.label(text=f"Holes: {len(hole_list)} / {MAX_HOLES}")
             add_row = hole_box.row()
             add_row.scale_y = 1.2
-            add_row.enabled = len(holes) < MAX_HOLES
+            add_row.enabled = len(hole_list) < MAX_HOLES
             add_row.operator(
                 "proteinblender.membrane_add_hole",
                 text="➕ Add Hole",
                 icon="MESH_TORUS",
             )
 
-            if holes:
+            if hole_list:
                 hole_box.separator(factor=0.3)
-                # One row per hole: editable name field + radius slider + delete.
-                # The name field binds directly to the Empty's own name —
-                # renaming here renames the object, which is exactly what
-                # makes keyframes legible in the F-curve editor.
-                for hole in holes:
+                # One row per hole: editable name field, radius, whether it
+                # sticks, delete. The name field binds directly to the Empty's
+                # own name - renaming here renames the object, which is exactly
+                # what makes keyframes legible in the F-curve editor.
+                for hole in hole_list:
                     row = hole_box.row(align=True)
                     row.prop(hole, "name", text="")
-                    row.prop(hole, "scale", index=0, text="r")
+                    row.prop(hole, "pb_hole_radius")
+                    row.prop(hole, "pb_hole_stick", text="", toggle=True,
+                             icon='PINNED' if hole.pb_hole_stick else 'UNPINNED')
                     rem = row.operator(
                         "proteinblender.membrane_remove_hole",
                         text="", icon="X",
@@ -773,11 +781,11 @@ def _draw_membrane_form(layout, props, *, root=None):
                     rem.hole_name = hole.name
                 hole_box.separator(factor=0.3)
                 hole_box.label(
-                    text="Rename to taste — keyframes follow the new name.",
+                    text="The pin keeps a hole on the membrane's surface.",
                     icon="INFO",
                 )
                 hole_box.label(
-                    text="Close dialog to grab a hole in the viewport, then keyframe r or location.",
+                    text="Each hole has its own row in the PB Outliner.",
                     icon="BLANK1",
                 )
 
@@ -874,28 +882,15 @@ class PROTEINBLENDER_OT_add_hole(Operator):
         hole = bpy.data.objects.new(hole_name, None)
         hole.empty_display_type = "SPHERE"
         hole.empty_display_size = 1.0
-        # The hole empty is a real sphere: the hole it carves is the sphere's
-        # cross-section with the membrane, so the default radius must reach
-        # past both leaflets or it wouldn't carve anything. Half the bilayer
-        # thickness (in BU) + a margin guarantees it spans the membrane.
-        half_thick_bu = float(root.get("pb_mem_bilayer_thickness", 5.0)) / (
-            2.0 * NM_PER_BU)
-        hole_radius = half_thick_bu + 0.15
-        hole.scale = (hole_radius, hole_radius, hole_radius)
-        # Position slightly offset from origin so user can grab it easily,
-        # and centred in Z (the bilayer midplane) so it carves both leaflets.
-        offset = 0.1 * len(existing)
-        hole.location = (offset, offset, 0.0)
+        hole.scale = (holes.default_radius(root),) * 3
         hole["pb_membrane_owner"] = root.name
         hole["pb_is_membrane_hole"] = True
         hole["pb_hole_order"] = _next_hole_order(root)
 
-        coll_name = f"{root.name}_Group"
-        coll = bpy.data.collections.get(coll_name)
-        if coll is None:
-            coll = _ensure_membrane_collection(context.scene, root.name)
-        _link_to_coll(coll, hole)
+        _link_to_coll(_membrane_collection(context.scene, root), hole)
         hole.parent = root
+        holes.place_new_hole(context, root, hole)
+        holes.stick(hole)
 
         _resync_hole_cache(root)
         _rebuild_hole_assignments(root)
@@ -905,22 +900,23 @@ class PROTEINBLENDER_OT_add_hole(Operator):
         hole.select_set(True)
         context.view_layer.objects.active = hole
 
+        holes.refresh_outliner(context)
         self.report({"INFO"}, f"Added hole {hole_name}")
         return {"FINISHED"}
 
 
 class PROTEINBLENDER_OT_remove_hole(Operator):
-    """Remove a hole controller from the active membrane"""
+    """Remove this hole; the membrane closes over it"""
 
     bl_idname = "proteinblender.membrane_remove_hole"
     bl_label = "Remove Hole"
     bl_options = {"REGISTER", "UNDO"}
 
-    hole_name: StringProperty()
-
-    @classmethod
-    def poll(cls, context):
-        return _get_membrane_root(context.active_object) is not None
+    hole_name: StringProperty(
+        name="Hole",
+        description="The hole to remove (empty = the active membrane's last)",
+        default="",
+    )
 
     def execute(self, context):
         from ..utils.blender_utils import ensure_object_mode
@@ -930,7 +926,11 @@ class PROTEINBLENDER_OT_remove_hole(Operator):
         # user in Lattice edit mode. See ensure_object_mode.
         ensure_object_mode()
 
-        root = _get_membrane_root(context.active_object)
+        # A named hole says which membrane this is: its row's trash is there
+        # whatever is active.
+        named = bpy.data.objects.get(self.hole_name) if self.hole_name else None
+        root = _get_membrane_root(
+            named if holes.is_hole(named) else context.active_object)
         if root is None:
             return {"CANCELLED"}
 
@@ -963,6 +963,7 @@ class PROTEINBLENDER_OT_remove_hole(Operator):
         except Exception:
             pass
 
+        holes.refresh_outliner(context)
         return {"FINISHED"}
 
 
@@ -1372,8 +1373,8 @@ class PROTEINBLENDER_OT_delete_membrane(Operator):
             self.report({"WARNING"}, "No membrane to delete.")
             return {"CANCELLED"}
 
-        coll_name = f"{root.name}_Group"
-        coll = bpy.data.collections.get(coll_name)
+        coll = next((c for c in root.users_collection
+                     if c.name.endswith("_Group")), None)
 
         # Collect children to delete BEFORE removing root (children list is
         # invalidated otherwise).
