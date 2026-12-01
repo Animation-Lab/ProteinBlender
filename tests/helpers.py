@@ -231,6 +231,16 @@ def reset_scene():
             except Exception:
                 pass
 
+    # Agent setup, its box and the copies of its last run.
+    sim = getattr(scene, "pb_agent_sim", None)
+    if sim is not None:
+        if sim.output is not None:
+            bpy.data.collections.remove(sim.output)
+        sim.agents.clear()
+        for prop in list(sim.bl_rna.properties.keys()):
+            if prop not in ("rna_type", "agents"):
+                sim.property_unset(prop)
+
     for coll_name in ("molecule_list_items", "outliner_items", "pb2_linkers",
                       "pose_library", "chain_selections"):
         coll = getattr(scene, coll_name, None)
