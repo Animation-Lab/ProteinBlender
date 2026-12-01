@@ -1,49 +1,49 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2026-11-30T08:05:39+00:00",
+  "generated_at": "2026-12-01T15:58:00+00:00",
   "summary": {
-    "views": 48,
+    "views": 55,
     "visitors": 25,
-    "clones": 375,
-    "cloners": 127
+    "clones": 471,
+    "cloners": 163
   },
   "all_time": {
-    "views": 1416,
-    "visitors": 715,
-    "clones": 6338,
-    "cloners": 2625,
-    "days_tracked": 257
+    "views": 1425,
+    "visitors": 716,
+    "clones": 6479,
+    "cloners": 2680,
+    "days_tracked": 259
   },
   "current_day": {
-    "date": "2026-11-28",
-    "views": 1,
+    "date": "2026-11-30",
+    "views": 9,
     "visitors": 1,
-    "clones": 23,
-    "cloners": 10
+    "clones": 120,
+    "cloners": 47
   },
   "previous_day": {
-    "date": "2026-11-27",
-    "views": 4,
-    "visitors": 3,
-    "clones": 24,
-    "cloners": 10
+    "date": "2026-11-29",
+    "views": 0,
+    "visitors": 0,
+    "clones": 21,
+    "cloners": 8
   },
   "delta_since_previous_day": {
-    "views": -3,
-    "visitors": -2,
-    "clones": -1,
-    "cloners": 0
+    "views": 9,
+    "visitors": 1,
+    "clones": 99,
+    "cloners": 39
   },
   "referrers": [
     {
       "referrer": "animation-lab.github.io",
-      "count": 16,
+      "count": 15,
       "uniques": 9
     },
     {
       "referrer": "github.com",
-      "count": 3,
-      "uniques": 3
+      "count": 5,
+      "uniques": 4
     },
     {
       "referrer": "Google",
@@ -60,7 +60,7 @@
     {
       "path": "/Animation-Lab/ProteinBlender",
       "title": "Overview",
-      "count": 26,
+      "count": 27,
       "uniques": 20
     },
     {
@@ -82,8 +82,20 @@
       "uniques": 2
     },
     {
+      "path": "/Animation-Lab/ProteinBlender/commits",
+      "title": "/commits",
+      "count": 3,
+      "uniques": 1
+    },
+    {
       "path": "/Animation-Lab/ProteinBlender/blob/alpha-1.2.1/docs/morphsets.md",
       "title": "/blob/alpha-1.2.1/docs/morphsets.md",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "path": "/Animation-Lab/ProteinBlender/blob/main/.claude/agents/blender-python-expert.md",
+      "title": "/blob/main/.claude/agents/blender-python-expert.md",
       "count": 1,
       "uniques": 1
     },
@@ -102,18 +114,6 @@
     {
       "path": "/Animation-Lab/ProteinBlender/issues",
       "title": "/issues",
-      "count": 1,
-      "uniques": 1
-    },
-    {
-      "path": "/Animation-Lab/proteinblender/discussions",
-      "title": "/discussions",
-      "count": 1,
-      "uniques": 1
-    },
-    {
-      "path": "/animation-lab/ProteinBlender",
-      "title": "Overview",
       "count": 1,
       "uniques": 1
     }
