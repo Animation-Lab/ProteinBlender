@@ -715,3 +715,55 @@ def test_a_second_membranes_holes_survive_the_first_growing(scene):
         add_hole(first)
     gaps = np.linalg.norm(lipids(second) - place, axis=1)
     assert gaps.min() > 0.3, 'the other membrane lost its hole'
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize('shape', ('FLAT', 'SPHERE'))
+def test_a_second_membranes_hole_opens_at_once(scene, shape):
+    """The node tree has its slot already, for the first membrane's hole."""
+    add_hole(build('FLAT'))
+    second = build(shape)
+    rest = lipids(second)
+    hole = add_hole(second)
+    gaps = np.linalg.norm(lipids(second) - shown_at(hole), axis=1)
+    assert (np.linalg.norm(rest - shown_at(hole), axis=1) < 0.3).any()
+    assert gaps.min() > 0.3, 'nothing opened'
+
+
+@pytest.mark.integration
+def test_a_hole_in_a_slot_another_left_opens_and_is_followed(scene):
+    root = build('FLAT')
+    first, kept = add_hole(root), add_hole(root)
+    for hole, x in ((first, -1.0), (kept, 1.0)):
+        hole.pb_hole_stick = False
+        hole.location = (x, 0.0, 0.0)
+    H.select_only(first)
+    assert bpy.ops.proteinblender.membrane_remove_hole(
+        hole_name=first.name) == {'FINISHED'}
+    lipids(root)
+    again = add_hole(root)
+    again.pb_hole_stick = False
+    for spot in ((0.0, 1.0, 0.0), (0.0, -1.0, 0.0)):
+        again.location = spot
+        gaps = np.linalg.norm(lipids(root) - spot, axis=1)
+        assert gaps.min() > 0.3, spot
+
+
+@pytest.mark.integration
+def test_a_duplicate_in_a_slot_another_left_opens(scene):
+    from proteinblender.membrane_builder import holes as holes_module
+    root = build('FLAT')
+    first, kept = add_hole(root), add_hole(root)
+    for hole, x in ((first, -1.0), (kept, 1.0)):
+        hole.pb_hole_stick = False
+        hole.location = (x, 0.0, 0.0)
+    assert bpy.ops.proteinblender.membrane_remove_hole(
+        hole_name=first.name) == {'FINISHED'}
+    lipids(root)
+    H.select_only(kept)
+    bpy.ops.object.duplicate()
+    copy = bpy.context.active_object
+    copy.location = (0.0, 1.0, 0.0)
+    holes_module.sync_holes()
+    assert np.linalg.norm(lipids(root) - (0.0, 1.0, 0.0), axis=1).min() > 0.3
+    assert np.linalg.norm(lipids(root) - (1.0, 0.0, 0.0), axis=1).min() > 0.3
