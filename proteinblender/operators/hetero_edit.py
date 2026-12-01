@@ -175,9 +175,17 @@ class PROTEINBLENDER_OT_edit_hetero_group(Operator):
 
         box.separator()
         colors = box.column(align=True)
-        colors.label(text="Carbon Color" if self.vs_by_element else "Color", icon='COLOR')
-        colors.prop(self, "vs_color", text="")
-        colors.prop(self, "vs_by_element")
+        elements = hetero_groups.elements(self._object(context))
+        carbons = hetero_groups.CARBON in elements
+        colors.label(text="Carbon Color" if self.vs_by_element and carbons else "Color",
+                     icon='COLOR')
+        field = colors.row()
+        field.prop(self, "vs_color", text="")
+        # By element with no carbon, nothing is drawn in it.
+        field.enabled = carbons or not self.vs_by_element
+        # One element (water) has nothing to tell apart.
+        if len(elements) > 1 or self.vs_by_element:
+            colors.prop(self, "vs_by_element")
 
         box.separator()
         box.prop(self, "vs_size", slider=True)

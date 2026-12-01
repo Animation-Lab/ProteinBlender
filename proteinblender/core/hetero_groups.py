@@ -13,8 +13,10 @@ chain residues stretched chain A to 122-2124 and pulled every ligand and water
 into whichever domain covered the chain's end.
 
 Instead, each kind gets one object of its own, parented to the protein so it
-moves with it, drawn in a style that suits it, and listed under the protein in
-the PB Outliner with its own eye:
+moves with it and drawn in a style that suits it. All three start off: the
+protein's pencil has a checkbox for each (:func:`set_shown`), and a group that
+is ticked is drawn and listed under the protein in the PB Outliner with its own
+eye:
 
     4BV3
     |- Chain A
@@ -31,6 +33,10 @@ How the atoms are routed:
 * The protein object draws whatever no domain claims. A mask node here feeds
   its domain Boolean join, so it never draws non-polymer atoms either.
 * Each group object draws only atoms of its own kind.
+* Water is not among the protein's atoms: MolecularNodes drops it on import, and
+  conformations, alignment and morphs match the protein's atoms one to one. The
+  Water object draws a mesh of its own holding just the waters
+  (:func:`_water_mesh`).
 
 Files saved before this existed have no ``pb_group`` attribute. A Named
 Attribute node reads a missing attribute as 0 (``POLYMER``), so the gates pass
@@ -39,6 +45,7 @@ everything and those files render exactly as they did.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Dict, List, Optional
 
@@ -51,9 +58,17 @@ ATTRIBUTE = "pb_group"
 
 POLYMER, LIGAND, ION, WATER = 0, 1, 2, 3
 
+CARBON = 6      # atomic number
+
 # Custom properties on a group object.
 GROUP_PROP = "pb_hetero_group"       # "LIGAND" / "ION" / "WATER"
 OWNER_PROP = "pb_hetero_owner"       # the protein's molecule identifier
+# On a plain object Realize Copies made from a group: the group it follows.
+COPY_OF_PROP = "pb_hetero_copy_of"
+# On a group whose realized copies replace it: it is hidden for good.
+REPLACED_PROP = "pb_hetero_replaced"
+# On a group realized while unticked: where its copies go when it is ticked.
+PENDING_PROP = "pb_hetero_pending_copies"
 
 # Node names in the protein's own MolecularNodes tree.
 PARENT_MASK_NODE = "PB_Hetero_Mask"
@@ -429,7 +444,42 @@ def _build_group_tree(tree, kind, material, style_name=None):
     domain_space.ensure_pivot_input(tree)
 
 
-def _create_group_object(wrapper, kind, material):
+def _water_mesh(wrapper) -> Optional[bpy.types.Mesh]:
+    """A mesh of the structure's waters alone, in the protein's own coordinates,
+    or None if it has none."""
+    import biotite.structure as struc
+    from ..utils.molecularnodes.entities.molecule.molecule import _create_object
+
+    array = getattr(wrapper, "working_array", None)
+    if array is None:
+        return None
+    water = struc.filter_solvent(array) & ~polymer_mask(array)
+    if not water.any():
+        return None
+    obj, _frames = _create_object(
+        array=array[water], name=f"{wrapper.molecule.object.name} Water", style=None)
+    mesh = obj.data
+    bpy.data.objects.remove(obj, do_unlink=True)
+    attr = mesh.attributes.new(ATTRIBUTE, 'INT', 'POINT')
+    attr.data.foreach_set("value", np.full(len(mesh.vertices), WATER, dtype=np.int32))
+    # MolecularNodes numbers the chains of whatever atoms it is given, so the
+    # waters' numbers are not the protein's, and an assembly of some chains
+    # would draw another chain's waters.
+    numbers = {name: i for i, name in enumerate(_chain_names(array))}
+    chain = np.array([numbers[c] for c in array.chain_id[water]], dtype=np.int32)
+    mesh.attributes["chain_id"].data.foreach_set("value", chain)
+    return mesh
+
+
+def _chain_names(array) -> List[str]:
+    """Chain ids in the order their numbers run: the protein mesh's, then those
+    of waters that have a chain of their own."""
+    import biotite.structure as struc
+    dry = [str(c) for c in np.unique(array.chain_id[~struc.filter_solvent(array)])]
+    return dry + [str(c) for c in np.unique(array.chain_id) if str(c) not in dry]
+
+
+def _create_group_object(wrapper, kind, material, mesh=None):
     from . import domain_space
 
     parent = wrapper.molecule.object
@@ -439,8 +489,14 @@ def _create_group_object(wrapper, kind, material):
     key, label, _style, _carbon, _icon = KINDS[kind]
 
     # Share the protein's mesh, like a domain does: positions written to the
-    # protein (conformations, morphs) move the ligands with it for free.
+    # protein (conformations, morphs) move the ligands with it for free. Water
+    # brings a mesh of its own.
     obj = parent.copy()
+    if mesh is not None:
+        obj.data = mesh
+        array = getattr(wrapper, "working_array", None)
+        if array is not None:
+            obj["chain_ids"] = _chain_names(array)
     if hasattr(obj, 'pb_conformations'):
         obj.pb_conformations.states.clear()
     for prop in list(obj.keys()):
@@ -460,6 +516,9 @@ def _create_group_object(wrapper, kind, material):
     mod = obj.modifiers.new(name="DomainNodes", type='NODES')
     mod.node_group = tree
     _build_group_tree(tree, kind, material, import_style(wrapper, kind))
+    if kind != LIGAND or not has_carbon(obj):
+        # By element draws nothing in the color its swatch shows.
+        set_color(obj, KINDS[kind][3], element=False)
 
     obj.matrix_world = parent.matrix_world.copy()
     obj.parent = parent
@@ -467,6 +526,122 @@ def _create_group_object(wrapper, kind, material):
     domain_space.copy_pivot(parent, obj)
     obj.select_set(False)
     return obj
+
+
+# ---------------------------------------------------------------------------
+# Shown or not: the checkboxes in the protein's pencil
+#
+# A Switch on the group's own node tree, not the object's hide flags. An
+# object Blender hides is not evaluated, so an assembly built or realized
+# meanwhile would read a stale position off it; the eye's keyframes drive
+# hide_viewport and would bring an unticked group back; and Alt+H would too.
+# Off, the style behind the Switch is never evaluated, so it costs nothing.
+# ---------------------------------------------------------------------------
+
+SHOW_NODE = "PB Group Show"
+
+
+def _show_switch(tree):
+    """The Switch the group's geometry passes through, added if missing."""
+    if tree.nodes.get(SHOW_NODE) is None:
+        node = tree.nodes.new("GeometryNodeSwitch")
+        node.name = SHOW_NODE
+        node.label = "Shown"
+        node.input_type = 'GEOMETRY'
+        # nodes.new() can leave earlier node pointers stale: resolve by name.
+        style = tree.nodes[STYLE_NODE]
+        switch = tree.nodes[SHOW_NODE]
+        switch.location = (style.location.x + 220, style.location.y)
+        switch.inputs["Switch"].default_value = True
+        fed = [link.to_socket for link in style.outputs[0].links]
+        for link in list(style.outputs[0].links):
+            tree.links.remove(link)
+        tree.links.new(style.outputs[0], switch.inputs["True"])
+        for socket in fed:
+            tree.links.new(switch.outputs[0], socket)
+    return tree.nodes[SHOW_NODE]
+
+
+def is_shown(obj) -> bool:
+    """Whether the group is ticked in its protein's pencil."""
+    tree = _tree(obj)
+    switch = tree.nodes.get(SHOW_NODE) if tree is not None else None
+    return switch is None or bool(switch.inputs["Switch"].default_value)
+
+
+def _realized_copies(obj):
+    return [o for o in bpy.data.objects if o.get(COPY_OF_PROP) == obj]
+
+
+def realize_copies(obj, placements, replaced) -> List[bpy.types.Object]:
+    """Stand a plain object at each placement an assembly drew the group at.
+
+    ``placements`` are ``(matrix relative to the group's own, chain or None)``;
+    ``replaced`` says the group itself is not one of them. Unticked, nothing is
+    drawn, so nothing is made until it is ticked. Returns what was made.
+    """
+    obj[PENDING_PROP] = json.dumps(json.loads(obj.get(PENDING_PROP, "[]")) + [
+        [[list(row) for row in matrix], None if chain is None else int(chain)]
+        for matrix, chain in placements])
+    if replaced:
+        obj[REPLACED_PROP] = True
+    made = _make_pending_copies(obj) if is_shown(obj) else []
+    if replaced:
+        obj.hide_render = True      # as Realize hides a replaced chain
+        obj.hide_set(True)
+    return made
+
+
+def _make_pending_copies(obj) -> List[bpy.types.Object]:
+    from mathutils import Matrix
+    from .assembly import realize_object_copy
+
+    pending = json.loads(obj.get(PENDING_PROP, "[]"))
+    if PENDING_PROP in obj:
+        del obj[PENDING_PROP]
+    made = []
+    for index, (matrix, chain) in enumerate(pending):
+        copy = realize_object_copy(
+            obj, _tree(obj), obj.matrix_world @ Matrix(matrix), index, chain)
+        # Placed beside the group under the same parent: a replaced group is
+        # hidden, and Blender leaves a hidden object's world matrix behind.
+        copy.matrix_basis = obj.matrix_basis @ Matrix(matrix)
+        # A copy is not the protein's own group object.
+        for key in (GROUP_PROP, OWNER_PROP, REPLACED_PROP):
+            if key in copy:
+                del copy[key]
+        copy[COPY_OF_PROP] = obj
+        made.append(copy)
+    return made
+
+
+def set_shown(obj, shown) -> None:
+    """Tick or untick a group. Unticked, it keeps its look and its keys."""
+    if shown and PENDING_PROP in obj:
+        for copy in _make_pending_copies(obj):
+            set_visible(copy, True)     # its group may be hidden: replaced
+    for target in [obj, *_realized_copies(obj)]:
+        tree = _tree(target)
+        if tree is None:
+            continue
+        _show_switch(tree).inputs["Switch"].default_value = bool(shown)
+        # Nothing is drawn, so nothing should be box-selected either.
+        target.hide_select = not shown
+        if not shown and target.name in bpy.context.view_layer.objects:
+            target.select_set(False)
+    # Ticking is asking to see it, whatever the eye was left on - unless the
+    # eye is keyed, when the keys decide, or its realized copies stand in for it.
+    if shown and not obj.get(REPLACED_PROP) and not _visibility_is_keyed(obj):
+        set_visible(obj, True)
+
+
+def _visibility_is_keyed(obj) -> bool:
+    from ..utils.animation import get_fcurves_from_action
+    ad = obj.animation_data
+    if not ad or not ad.action:
+        return False
+    return any(fcurve.data_path == "hide_viewport"
+               for fcurve in get_fcurves_from_action(ad.action, ad))
 
 
 # ---------------------------------------------------------------------------
@@ -648,6 +823,28 @@ def _set_color_input(tree):
     return next((s for s in set_color.inputs if s.name == "Color"), None)
 
 
+def elements(obj) -> set:
+    """Atomic numbers of the group's own atoms."""
+    groups = mesh_groups(obj)
+    attr = obj.data.attributes.get("atomic_number") if groups is not None else None
+    if attr is None:
+        return set()
+    values = np.zeros(len(groups), dtype=np.int32)
+    attr.data.foreach_get("value", values)
+    return {int(z) for z in np.unique(values[groups == kind_of(obj)])}
+
+
+def has_carbon(obj) -> bool:
+    """Whether coloring by element draws any atom in the group's own color."""
+    return CARBON in elements(obj)
+
+
+def shows_its_color(obj) -> bool:
+    """Whether the group's color is one it is drawn in. Colored by element it
+    is its carbons' color, and water and most ions have none."""
+    return not by_element(obj) or has_carbon(obj)
+
+
 def by_element(obj) -> bool:
     """True while the group is colored by element (carbon in its own color)."""
     tree = _tree(obj)
@@ -679,7 +876,8 @@ def color_sockets(obj):
         return []
     if by_element(obj):
         node = tree.nodes.get(COLOR_NODE)
-        return [node.inputs["Carbon"]] if node is not None and "Carbon" in node.inputs else []
+        return ([node.inputs["Carbon"]] if node is not None and "Carbon" in node.inputs
+                and has_carbon(obj) else [])
     solid = _solid_node(tree)
     return [solid.inputs[c] for c in ("Red", "Green", "Blue")] if solid is not None else []
 
@@ -690,13 +888,13 @@ def set_color(obj, color, element: Optional[bool] = None) -> bool:
     By element, ``color`` becomes the carbon color and every other element keeps
     its own (nitrogen blue, oxygen red, ...), the usual way to show a ligand.
     Otherwise every atom is drawn in ``color``. ``element=None`` keeps the
-    current mode.
+    current mode, unless by element there is no carbon to take the color.
     """
     tree = _tree(obj)
     if tree is None:
         return False
     if element is None:
-        element = by_element(obj)
+        element = by_element(obj) and has_carbon(obj)
     socket = _set_color_input(tree)
     if socket is None:
         return False
@@ -843,38 +1041,67 @@ def keyed_frames(obj) -> set:
     return frames
 
 
-def create(wrapper) -> List[bpy.types.Object]:
+def create(wrapper, source=None) -> List[bpy.types.Object]:
     """Classify the protein's atoms and give each non-polymer kind its object.
 
     Call after the protein's domain infrastructure exists. Does nothing for a
     structure with no polymer at all (a lone ligand keeps its current look),
-    and nothing for kinds the structure doesn't have.
+    and nothing for kinds the structure doesn't have. New groups start
+    unticked; a copy of the protein ``source`` starts as ``source`` looks.
     """
     groups = write_attribute(wrapper)
     if groups is None or not np.any(groups == POLYMER):
         return []
-    present = [kind for kind in KINDS if np.any(groups == kind)]
-    if not present:
-        return []
-
-    install_parent_mask(wrapper)
     existing = group_objects(wrapper)
+    meshes = {kind: None for kind in KINDS if np.any(groups == kind)}
+    if meshes:
+        install_parent_mask(wrapper)
+    if WATER not in meshes and WATER not in existing:
+        donor = group_objects(source).get(WATER) if source is not None else None
+        water = donor.data if donor is not None else _water_mesh(wrapper)
+        if water is not None:
+            meshes[WATER] = water
+
     material = _parent_material(wrapper)
     created = []
-    for kind in present:
+    for kind, mesh in meshes.items():
         if kind in existing:
             continue
-        obj = _create_group_object(wrapper, kind, material)
+        obj = _create_group_object(wrapper, kind, material, mesh)
         if obj is not None:
+            set_shown(obj, False)
             created.append(obj)
+    if source is not None:
+        _copy_appearance(source, wrapper)
     return created
+
+
+def _copy_appearance(source, target) -> None:
+    """Draw ``target``'s groups as ``source``'s are: ticks, eye and look."""
+    originals = group_objects(source)
+    for kind, obj in group_objects(target).items():
+        original = originals.get(kind)
+        if original is None:
+            continue
+        style = get_style(original)
+        if style is not None:
+            set_style(obj, style)
+        color = get_color(original)
+        if color is not None:
+            set_color(obj, color, element=by_element(original))
+        set_size(obj, get_size(original))
+        set_shown(obj, is_shown(original))
+        set_visible(obj, is_visible(original))
 
 
 def remove(wrapper) -> None:
     """Delete a protein's group objects and their node trees."""
     for obj in group_objects(wrapper).values():
         trees = [m.node_group for m in obj.modifiers if m.type == 'NODES' and m.node_group]
+        mesh = obj.data
         bpy.data.objects.remove(obj, do_unlink=True)
+        if mesh.users == 0:     # Water's own; the others share the protein's
+            bpy.data.meshes.remove(mesh)
         for tree in trees:
             for node in tree.nodes:
                 sub = getattr(node, "node_tree", None)
@@ -887,25 +1114,23 @@ def remove(wrapper) -> None:
 
 
 def counts(wrapper) -> Dict[int, int]:
-    """Number of residues of each non-polymer kind (for outliner labels)."""
-    obj = wrapper.molecule.object if wrapper.molecule else None
-    groups = mesh_groups(obj)
-    if groups is None:
-        return {}
-    attrs = obj.data.attributes
-    n = len(groups)
-    chain = np.zeros(n, dtype=np.int32)
-    res = np.zeros(n, dtype=np.int32)
-    if "chain_id" in attrs:
-        attrs["chain_id"].data.foreach_get("value", chain)
-    if "res_id" in attrs:
-        attrs["res_id"].data.foreach_get("value", res)
-    keys = chain.astype(np.int64) * 10_000_000 + res
+    """Number of residues of each kind the protein has a group for, ticked or
+    not (for the outliner's and the pencil's labels)."""
     result = {}
-    for kind in KINDS:
-        mask = groups == kind
-        if mask.any():
-            result[kind] = int(len(np.unique(keys[mask])))
+    for kind, obj in sorted(group_objects(wrapper).items()):
+        groups = mesh_groups(obj)
+        if groups is None:
+            continue
+        attrs = obj.data.attributes
+        n = len(groups)
+        chain = np.zeros(n, dtype=np.int32)
+        res = np.zeros(n, dtype=np.int32)
+        if "chain_id" in attrs:
+            attrs["chain_id"].data.foreach_get("value", chain)
+        if "res_id" in attrs:
+            attrs["res_id"].data.foreach_get("value", res)
+        keys = chain.astype(np.int64) * 10_000_000 + res
+        result[kind] = int(len(np.unique(keys[groups == kind])))
     return result
 
 

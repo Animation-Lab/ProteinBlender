@@ -375,8 +375,8 @@ def verify_hidden_and_point_at_the_filament():
     assert Subunits.__name__ + '_layout' not in data, (
         'the Subunits panel was drawn with its filament unticked')
     capture('subunits-hidden.png')
-    # Dillon, 2026-11-24: "when you select the filament it brings the menu
-    # back". Click it in the viewport, as he does, rather than tick its row.
+    # Requested 2026-11-24: "when you select the filament it brings the menu
+    # back". Click it in the viewport, as a user does, rather than tick its row.
     data['filament_xy'] = filament_xy()
     move(*data['filament_xy'])
     return 'hidden until the filament is selected'
@@ -777,7 +777,7 @@ def verify_the_selection_eye_showed_them():
     return f"{len(data['eye_chosen'])} shown again"
 
 
-# The style field under the color field: Dillon, 2026-11-24, "For the
+# The style field under the color field, requested 2026-11-24: "For the
 # filament, you have color, clear and the eye. Can you add style change too
 # for the Cytoskeleton Subunits?"
 

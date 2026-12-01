@@ -1099,7 +1099,7 @@ def _select_in_viewport(*objects):
 
 
 def test_clicking_a_filament_in_the_viewport_brings_its_subunits_back():
-    """Dillon (2026-11-24): "Make it so when you select the filament it brings
+    """Requested 2026-11-24: "Make it so when you select the filament it brings
     the menu back". A click on empty space takes the panel away; a click on
     the filament did not bring it back, because a click selects the chain the
     copies are instances of and ticks only that chain's row, never the
@@ -1184,7 +1184,7 @@ def test_changing_the_color_with_nothing_selected_paints_nothing():
 
 
 def test_the_eye_by_the_color_field_hides_every_selected_subunit_and_shows_them_again():
-    """Dillon (2026-11-24): "Add an 'eye' to the filament selection menu
+    """Requested 2026-11-24: "Add an 'eye' to the filament selection menu
     (multiple selected)". Beside the color field that paints the selected
     subunits, one eye hides all of them at once, and shows them again."""
     molecule = _ticked_actin()
@@ -1291,7 +1291,7 @@ def test_the_same_color_again_paints_the_next_subunits():
 
 # --------------------------------------------------------------------------
 # A style for the selected subunits, under their color and eye
-# Dillon, 2026-11-24: "For the filament, you have color, clear and the eye.
+# Requested 2026-11-24: "For the filament, you have color, clear and the eye.
 # Can you add style change too for the Cytoskeleton Subunits?"
 # --------------------------------------------------------------------------
 

@@ -551,10 +551,11 @@ def duplicate_molecule(context, source_molecule, base_name=None):
     context.view_layer.update()
 
     # 15b. The copied tree still masks out its ligands, ions and water, so
-    # the copy needs group objects of its own to draw them.
+    # the copy needs group objects of its own to draw them, showing what the
+    # source's show.
     try:
         from ..core.hetero_groups import create as create_hetero_groups
-        create_hetero_groups(new_molecule)
+        create_hetero_groups(new_molecule, source=source_molecule)
     except Exception:
         import traceback
         traceback.print_exc()

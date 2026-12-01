@@ -340,12 +340,12 @@ def _first_ca(path, chain):
 
 
 def test_cycling_a_linked_morph_keeps_its_chains_where_the_file_puts_them(scene, tmp_path):
-    """Dillon (2026-11-24, Janet's morph.pdb): "Linker animation (on
+    """Reported 2026-11-24 (morph.pdb): "Linker animation (on
     morphset) transposes the pieces": import the morph, make a puppet of its
     Morphset, link its chains, then Cycle through Conformations over frames
     1-250, and the chains split far apart.
 
-    Taken as Dillon takes it, with the Add Linker dialog's defaults (each
+    Taken as reported, with the Add Linker dialog's defaults (each
     chain's first residue, the length raised to the morph's widest gap) and
     the chains left in Cartoon. Ground truth is the file: in every state the
     gap between the two linked alpha carbons Blender draws must be the gap

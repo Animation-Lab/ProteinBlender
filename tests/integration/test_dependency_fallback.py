@@ -245,11 +245,11 @@ STRAY = "pb_stray_user_site_probe"
 def test_a_healthy_start_never_imports_from_the_shared_user_site(tmp_path, monkeypatch):
     """Dependencies Blender already provides must not open the shared user site.
 
-    Reported 2026-11-18 (Janet, Windows, Blender 5.2.3): every file call in
+    Reported 2026-11-18 (Windows, Blender 5.2.3): every file call in
     Blender failed with "[WinError 6714] The current transaction context
     associated with the thread is not a valid handle", so ProteinBlender could
     neither load nor repair itself, and Blender's Add-ons list went blank.
-    Her bundled wheels were fine. The add-on had appended the shared Python
+    The bundled wheels were fine. The add-on had appended the shared Python
     user site (%APPDATA%\\Python\\Python313\\site-packages, used by every
     Python 3.13 on the machine), where some other tool had left pyarrow 24.0.0.
     starfile imports pandas, pandas imports pyarrow when it can find it, and
