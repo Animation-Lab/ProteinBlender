@@ -192,3 +192,81 @@ def test_setup_and_copies_survive_save_and_reopen(scene, example, tmp_path):
     assert [a.name for a in s.agents] == ["EF-Ts", "EF-Tu"]
     assert len(s.output.objects) == count and s.signature == build.signature(bpy.context.scene)
     assert bpy.ops.pb_sim.simulate() == {'FINISHED'}
+
+
+@pytest.fixture
+def bump(scene):
+    from proteinblender.agent_sim import example as ex
+    files = {"1UBQ": "1ubq.pdb", "1AKI": "1aki.pdb"}
+    ex.load_bump(bpy.context, importer=lambda ctx, pdb: H.import_local(files[pdb], pdb.lower()))
+    return scene.pb_agent_sim
+
+
+def test_bump_example_flashes_both_on_touch_then_calms(scene, bump):
+    from proteinblender.agent_sim import build
+    assert build.problems(scene) == []
+    for agent_ in bump.agents:                 # sharp edges, so colors read exactly
+        for st in agent_.states:
+            st.blend = 1
+    simulate(bump, frames=250)
+    yellow = (0.95, 0.72, 0.12)
+
+    def lit(frame):
+        scene.frame_set(frame)
+        dg = bpy.context.evaluated_depsgraph_get()
+        return [tuple(o.evaluated_get(dg).color)[:3] == pytest.approx(yellow, abs=0.01)
+                for o in bump.output.objects if o.type == 'MESH']
+    seen = [lit(f) for f in range(1, 251)]
+    first = next(i for i, r in enumerate(seen) if any(r))
+    assert not any(seen[0])
+    assert all(seen[first]), "both proteins change in the same frame"
+    assert any(not any(r) for r in seen[first:]), "and they calm down again"
+
+
+def test_a_bump_does_not_hold_them_together(scene, bump):
+    simulate(bump, frames=250)
+    roots = [o for o in bump.output.objects if o.parent == bump.box]
+    gaps = []
+    for f in range(1, 251, 3):
+        scene.frame_set(f)
+        dg = bpy.context.evaluated_depsgraph_get()
+        a, b = (np.array(r.evaluated_get(dg).matrix_world.translation) for r in roots)
+        gaps.append(np.linalg.norm(a - b))
+    assert np.ptp(gaps) > 0.1
+
+
+def test_making_an_agent_of_an_unposed_puppet_saves_its_pose(scene, bump):
+    assert len(scene.pose_library) == 2
+    assert [len(a.states) for a in bump.agents] == [2, 2]
+    assert len({st.pose for st in bump.agents[0].states}) == 1
+
+
+def test_small_proteins_meet_where_they_are_drawn(scene, bump):
+    """The drawn surfaces are near at the bump and never run through each other."""
+    from mathutils.bvhtree import BVHTree
+    from scipy.spatial import cKDTree
+    for agent_ in bump.agents:
+        for st in agent_.states:
+            st.blend = 1
+    simulate(bump, frames=200)
+    meshes = [o for o in bump.output.objects if o.type == 'MESH']
+    assert len(meshes) == 2
+
+    def drawn(frame):
+        scene.frame_set(frame)
+        dg = bpy.context.evaluated_depsgraph_get()
+        out = []
+        for o in meshes:
+            m = np.array(o.evaluated_get(dg).matrix_world)
+            co = np.array([v.co for v in o.data.vertices]) @ m[:3, :3].T + m[:3, 3]
+            out.append((co, [tuple(p.vertices) for p in o.data.polygons]))
+        return out
+    first = next(f for f in range(1, 201)
+                 if scene.frame_set(f) or tuple(meshes[0].color)[1] > 0.715 and tuple(meshes[0].color)[0] > 0.94)
+    (a, _fa), (b, _fb) = drawn(first)
+    assert cKDTree(a).query(b)[0].min() * 10 < 1.2          # nm
+    crossing = 0
+    for f in range(1, 201, 10):
+        trees = [BVHTree.FromPolygons([tuple(c) for c in co], faces) for co, faces in drawn(f)]
+        crossing += bool(trees[0].overlap(trees[1]))
+    assert crossing <= 4

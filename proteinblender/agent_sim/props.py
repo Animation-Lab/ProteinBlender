@@ -127,7 +127,7 @@ class PB_SIM_Settings(PropertyGroup):
     ns_per_frame: FloatProperty(name="Motion per Frame (ns)", default=0.5, min=0.01, max=100,
                                 description="Brownian time each frame covers")
     skip_wait: BoolProperty(name="Skip the Wait", default=False,
-                            description="Run the walk unseen until two agents first stick, "
+                            description="Run the walk unseen until two agents first meet, "
                                         "then keep the stretch around it")
     hide_originals: BoolProperty(name="Hide Originals", default=True,
                                  description="Hide the puppets and structures the agents are copied from")

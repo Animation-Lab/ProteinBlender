@@ -62,8 +62,9 @@ class PB_SIM_PT_agents(_Panel, Panel):
         row.operator_menu_enum("pb_sim.add_agent", "puppet", text="Make Agent from Puppet", icon='ADD')
         if not s.agents:
             col = box.box().column()
-            col.label(text="1. Make a puppet and save its poses", icon='INFO')
+            col.label(text="1. Make a puppet", icon='INFO')
             col.label(text="2. Make the puppet an agent", icon='BLANK1')
+            box.operator("pb_sim.bump_example", icon='IMPORT')
             box.operator("pb_sim.example", icon='IMPORT')
             return
         row = box.row()
@@ -88,6 +89,7 @@ class PB_SIM_PT_agents(_Panel, Panel):
         row = box.row()
         row.template_list("PB_SIM_UL_states", "", a, "states", a, "state_index", rows=3)
         col = row.column(align=True)
+        _edit(col, 'ADD_STATE', icon='ADD')
         _edit(col, 'UP', icon='TRIA_UP')
         _edit(col, 'DOWN', icon='TRIA_DOWN')
         _edit(col, 'REMOVE_STATE', icon='REMOVE')

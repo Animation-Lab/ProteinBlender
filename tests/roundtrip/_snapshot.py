@@ -58,6 +58,8 @@ SCENE_PROPS = (
     "outliner_items", "outliner_index", "pb_outliner_menu_index",
     # Poses.
     "pose_library", "active_pose_index",
+    # Agents and simulations.
+    "pb_agent_sim",
     # Linkers.
     "pb2_linkers", "pb2_linkers_index",
     # Feature-package property groups.

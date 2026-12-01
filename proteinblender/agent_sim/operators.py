@@ -36,6 +36,10 @@ def make_agent(scene, puppet):
     agent = s.agents.add()
     agent.uid, agent.name, agent.puppet_id = new_uid(scene), puppet.name, puppet.item_id
     s.agent_index = len(s.agents) - 1
+    if not build.poses_of(scene, agent.puppet_id):
+        # A puppet with no pose yet starts as it stands.
+        bpy.ops.proteinblender.create_pose('EXEC_DEFAULT', pose_name=puppet.name,
+                                           puppet_ids=agent.puppet_id)
     add_states(scene, agent)
     return agent
 
@@ -99,6 +103,7 @@ class PB_SIM_OT_edit(Operator):
         return {'REMOVE_AGENT': "Remove this agent. Its puppet and poses stay",
                 'STATES': "Add a state for each saved pose that has none yet",
                 'REMOVE_STATE': "Remove this state",
+                'ADD_STATE': "Add a state with the same shape, to give another color",
                 'UP': "Move up. The first state is the one agents start in", 'DOWN': "Move down",
                 'ADD_RULE': "Add a transition between two states",
                 'REMOVE_RULE': "Remove this transition",
@@ -121,6 +126,12 @@ class PB_SIM_OT_edit(Operator):
             if not made:
                 self.report({'INFO'}, "Every pose of this puppet is already a state. "
                             "Save more with Create Pose or Pose from Structure")
+        elif act == 'ADD_STATE' and a.states:
+            pose = a.states[min(max(a.state_index, 0), len(a.states) - 1)].pose
+            st = a.states.add()
+            st.uid, st.name, st.pose = new_uid(scene), f"State {len(a.states)}", pose
+            st.color = PALETTE[(len(a.states) - 1) % len(PALETTE)]
+            a.state_index = len(a.states) - 1
         elif act in ('REMOVE_STATE', 'UP', 'DOWN', 'SHOW') and 0 <= a.state_index < len(a.states):
             i = a.state_index
             if act == 'REMOVE_STATE':
@@ -302,6 +313,24 @@ class PB_SIM_OT_clear(Operator):
         return {'FINISHED'}
 
 
+class PB_SIM_OT_bump_example(Operator):
+    bl_idname = "pb_sim.bump_example"
+    bl_label = "Load Bump Example"
+    bl_description = ("Download two small proteins and set them up to change color when they "
+                      "bump into each other")
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from .example import load_bump
+        try:
+            load_bump(context)
+        except Exception as exc:      # a failed download, most likely
+            self.report({'ERROR'}, f"Could not load the example: {exc}")
+            return {'CANCELLED'}
+        self.report({'INFO'}, "Ready: press Simulate, then Play")
+        return {'FINISHED'}
+
+
 class PB_SIM_OT_example(Operator):
     bl_idname = "pb_sim.example"
     bl_label = "Load EF-Tu Example"
@@ -321,7 +350,8 @@ class PB_SIM_OT_example(Operator):
 
 
 CLASSES = (PB_SIM_OT_add_agent, PB_SIM_OT_edit, PB_SIM_OT_pose_from_structure,
-           PB_SIM_OT_sites_from_complex, PB_SIM_OT_simulate, PB_SIM_OT_clear, PB_SIM_OT_example)
+           PB_SIM_OT_sites_from_complex, PB_SIM_OT_simulate, PB_SIM_OT_clear, PB_SIM_OT_bump_example,
+           PB_SIM_OT_example)
 
 
 def register():

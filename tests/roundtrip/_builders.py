@@ -1049,7 +1049,21 @@ def build_ligand_groups():
             if r.item_type == "HETERO" and r.parent_id == other] == ["Water (123)"]
 
 
+def build_agents():
+    """Two agents, their brains and box, and the keyframed copies of a run."""
+    import bpy
+    import helpers as H
+    from proteinblender.agent_sim import example
+    files = {"1UBQ": "1ubq.pdb", "1AKI": "1aki.pdb"}
+    example.load_bump(bpy.context, importer=lambda ctx, pdb: H.import_local(files[pdb], pdb.lower()))
+    s = bpy.context.scene.pb_agent_sim
+    s.skip_wait, s.frames = False, 12
+    assert bpy.ops.pb_sim.simulate() == {'FINISHED'}
+    assert len(s.agents) == 2 and len(s.output.objects) == 4
+
+
 BUILDERS = {
+    "agents": build_agents,
     "puppet_morphsets": build_puppet_morphsets,
     "model_morphsets": build_model_morphsets,
     "morphsets": build_morphsets,
@@ -1084,6 +1098,7 @@ BUILDERS = {
 # test_persistence_contract.py against the add-on's registered feature
 # packages, so adding a subsystem without adding a builder fails the suite.
 BUILDER_SUBSYSTEMS = {
+    "agents": ("agent_sim",),
     "puppet_morphsets": ("core", "operators", "panels"),
     "model_morphsets": ("core", "operators", "panels"),
     "morphsets": ("core", "operators", "panels"),

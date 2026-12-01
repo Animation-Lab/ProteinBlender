@@ -84,3 +84,33 @@ def load(context, importer=_import):
     for a in s.agents:
         a.count = 4
     s.box_nm, s.skip_wait, s.frames = 24, True, 250
+
+
+def load_bump(context, importer=_import):
+    """Two one-piece proteins that flash when they bump and then calm down.
+
+    Everything else is left at the menus' defaults, so building it by hand is short.
+    """
+    from ..utils.scene_manager import build_outliner_hierarchy
+    scene = context.scene
+    for pdb, name in (("1AKI", "Lysozyme"), ("1UBQ", "Ubiquitin")):
+        mol = importer(context, pdb)
+        build_outliner_hierarchy(context)
+        _puppet(scene, [_chain(scene, mol, 'A')], name)
+    s = settings(scene)
+    ids = {p.name: p.item_id for p in build.puppets(scene)}
+    for name, color in (("Lysozyme", (0.16, 0.40, 0.85)), ("Ubiquitin", None)):
+        bpy.ops.pb_sim.add_agent(puppet=ids[name])
+        bpy.ops.pb_sim.edit(action='ADD_STATE')
+        agent = operators.active_agent(scene)
+        agent.states[0].name, agent.states[1].name = "Calm", "Bumped"
+        if color:
+            agent.states[0].color = color
+    lysozyme, ubiquitin = s.agents[0], s.agents[1]
+    # Ubiquitin notices the bump and both change; each calms down on its own.
+    operators.add_rule(scene, lysozyme, "Bumped", "Calm")
+    bump = operators.add_rule(scene, ubiquitin, "Calm", "Bumped", 'MEET', partner=str(lysozyme.uid))
+    bump.partner_to, bump.stick = str(lysozyme.states[1].uid), False
+    operators.add_rule(scene, ubiquitin, "Bumped", "Calm")
+    operators.add_box(scene)
+    s.box_nm, s.skip_wait = 14, True

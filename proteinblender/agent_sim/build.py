@@ -12,6 +12,9 @@ from .props import by_uid, settings
 
 NM_PER_BU = 10.0
 BEADS = 40
+# A small protein gets more and smaller beads, set into its surface, so two of
+# them meet where they are drawn to. It costs little at this size.
+SMALL_NM, SMALL_BEADS = 3.2, 160
 MATERIAL = "PB Agent Color"
 OUTPUT = "Agent Simulation"
 
@@ -245,6 +248,14 @@ def beads_of(points, count=BEADS, rounds=8):
     return centres, float(np.percentile(dist, 80))
 
 
+def _inset(centres, depth):
+    """Move beads on a surface inward, so the beads' tops lie on it."""
+    middle = centres.mean(0)
+    away = centres - middle
+    length = np.linalg.norm(away, axis=1, keepdims=True)
+    return middle + away * np.maximum(0.0, 1 - depth / np.maximum(length, 1e-9))
+
+
 def _verts(mesh):
     co = np.empty(len(mesh.vertices) * 3)
     mesh.vertices.foreach_get('co', co)
@@ -295,9 +306,16 @@ class Shape:
         self.states = list(agent.states)
         self.poses = [pose_entries(pose_named(scene, agent, st.pose), agent.puppet_id)
                       for st in self.states]
-        per = max(6, BEADS // max(1, len(objs)))
+        if not objs:
+            raise ValueError(f"{agent.name}: its puppet has no parts")
+        drawn = np.concatenate([self._to(0, o.name, _verts(m)) for o, m in zip(objs, self.meshes)])
+        reach = np.linalg.norm(drawn - drawn.mean(0), axis=1).max() * NM_PER_BU
+        small = reach < SMALL_NM
+        per = max(6, (SMALL_BEADS if small else BEADS) // len(objs))
         parts = [beads_of(_verts(m), per) for m in self.meshes]
         radius = max(r for _c, r in parts) * NM_PER_BU
+        if small:
+            parts = [(_inset(c, radius / NM_PER_BU), r) for c, r in parts]
         # Every state is drawn about its own middle: the root is the agent's centre.
         mean = [np.concatenate([self._to(st, n, c) for n, (c, _r) in zip(self.names, parts)]).mean(0)
                 for st in range(len(self.states))]
@@ -418,6 +436,16 @@ def show_originals(scene):
             obj.hide_set(hidden)
             obj.hide_render = render
     s.hidden = ""
+    _refresh_outliner()
+
+
+def _refresh_outliner():
+    """The outliner's eyes follow what was just hidden or shown."""
+    from ..utils.scene_manager import ProteinBlenderScene, build_outliner_hierarchy
+    # Just after a file opens, the proteins are not registered yet, and a
+    # rebuild then would drop their rows.
+    if ProteinBlenderScene.get_instance().molecules:
+        build_outliner_hierarchy(bpy.context)
 
 
 def _hide_originals(scene):
@@ -437,6 +465,7 @@ def _hide_originals(scene):
             o.hide_set(True)
             o.hide_render = True
     settings(scene).hidden = json.dumps(saved)
+    _refresh_outliner()
 
 
 def simulate(context):
@@ -543,12 +572,15 @@ def _steps(first, changes, blends, length):
 
 
 def summarize(shapes, result):
-    n = {k: sum(e.kind == k for e in result.events) for k in ('STATE', 'BIND', 'RELEASE')}
-    text = f"{n['STATE']} state changes, {n['BIND']} bindings, {n['RELEASE']} releases"
+    n = {k: sum(e.kind == k for e in result.events) for k in ('STATE', 'BIND', 'RELEASE', 'TOUCH')}
+    if n['TOUCH'] and not n['BIND']:
+        text = f"{n['TOUCH']} bump{'s' * (n['TOUCH'] != 1)}"
+    else:
+        text = f"{n['STATE']} state changes, {n['BIND']} bindings, {n['RELEASE']} releases"
     if result.skipped:
         text += f". Skipped {result.skipped} frames of waiting"
     if not result.found:
-        text += ". Nothing stuck in the wait, so this is the start of the walk"
+        text += ". Nothing met in the wait, so this is the start of the walk"
     return text
 
 

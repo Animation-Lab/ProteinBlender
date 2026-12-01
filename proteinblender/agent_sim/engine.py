@@ -62,7 +62,7 @@ class AgentType:
 @dataclass
 class Event:
     frame: int
-    kind: str                       # "STATE", "BIND" or "RELEASE"
+    kind: str                       # "STATE", "BIND", "TOUCH" (no sticking) or "RELEASE"
     agent: int
     state: int = -1
     partner: int = -1
@@ -268,6 +268,8 @@ class Simulation:
                 if rule.stick:
                     self.partner[i], self.partner[j] = j, i
                     self.events.append(Event(self.frame, "BIND", i, partner=j))
+                else:
+                    self.events.append(Event(self.frame, "TOUCH", i, partner=j))
                 self._enter(i, rule.to_state)
                 if rule.partner_to >= 0:
                     self._enter(j, rule.partner_to)
@@ -319,7 +321,7 @@ class Simulation:
 
     def run(self, frames, skip_wait=False, max_wait=20000, lead=0.35):
         """Simulate ``frames`` frames. With ``skip_wait`` the walk runs unseen
-        until the first binding and the frames kept start shortly before it."""
+        until the first meeting and the frames kept start shortly before it."""
         def snap():
             track.append((self.pos.copy(), self.q.copy(), self.state.copy(),
                           self.partner.copy()))
@@ -330,7 +332,7 @@ class Simulation:
             while bound is None and self.frame < max_wait:
                 self.step()
                 snap()
-                bound = next((e.frame for e in self.events if e.kind == "BIND"), None)
+                bound = next((e.frame for e in self.events if e.kind in ("BIND", "TOUCH")), None)
             found = bound is not None
             start = max(0, bound - int(frames * lead)) if found else 0
         while len(track) < start + frames:
