@@ -67,8 +67,8 @@ def prepare():
         mid = data['mid'] = H.import_local('1stm.cif.gz', '1STM')
         assert bpy.ops.molecule.symmetry_dialog(
             target_id=mid, source='BIOLOGICAL', assembly_id='1') == {'FINISHED'}
-    assert splitter(mid, [(17, 100), (101, 223)]) == {'FINISHED'}
-    assert splitter(mid, [(17, 150), (151, 223)], pieces(mid)) == {'FINISHED'}
+    assert splitter(mid, [(17, 100), (101, 157)]) == {'FINISHED'}
+    assert splitter(mid, [(17, 120), (121, 157)], pieces(mid)) == {'FINISHED'}
     first, second = pieces(mid)
     for domain_id, color in ((first, RED), (second, BLUE)):
         row = next(r for r in rows() if r.item_type == 'DOMAIN' and r.item_id == domain_id)
@@ -82,7 +82,7 @@ def prepare():
         vs_style='surface') == {'FINISHED'}
     bpy.context.view_layer.update()
     shot('assembly-split-prepared.png')
-    return f'{mid}: chain B cut at 150 into {len(pieces(mid))} colored pieces'
+    return f'{mid}: chain B cut at 120 into {len(pieces(mid))} colored pieces'
 
 
 def open_protein_pencil(key):
@@ -116,7 +116,7 @@ def realize():
     for molecule_id in H.sm().molecules:
         spans = [(H.sm().molecules[molecule_id].domains[k].start,
                   H.sm().molecules[molecule_id].domains[k].end) for k in pieces(molecule_id)]
-        assert spans == [(17, 150), (151, 223)], (molecule_id, spans)
+        assert spans == [(17, 120), (121, 157)], (molecule_id, spans)
     shot('assembly-split-realized.png')
     return f'realized: {len(copies)} new proteins, each with both pieces of chain B'
 
