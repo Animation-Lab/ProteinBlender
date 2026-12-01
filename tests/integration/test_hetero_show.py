@@ -1,8 +1,8 @@
-"""Ligands, ions and water start hidden; the protein's pencil shows them.
+"""The protein's pencil has a checkbox for its ligands, its ions and its water.
 
-Requested 2026-11-29: "when you click the 'edit' icon there is a checkbox for show
-ligands, show ions, show water ... That way the person has a path to do so but
-it does not pollute their viewer by default", and "start all 3 unticked".
+Ligands start ticked, so that a structure's drugs and cofactors are there to be
+seen; ions and water start unticked, so that they do not crowd the view.
+What a ligand can do on its own is in ``test_ligands.py``.
 
 Ground truth is the structure files' own text (residue names, numbers and
 coordinates) against what Blender draws, never the add-on's own counts.
@@ -105,15 +105,27 @@ def sirt3(scene):
     return mid
 
 
+@pytest.fixture
+def bare(sirt3):
+    """4BV3 with its ligands unticked too: the protein alone."""
+    _show(sirt3, ligands=False)
+    return sirt3
+
+
+def _names(mid, label):
+    return H.hetero_object_names(mid, label)
+
+
 @pytest.mark.integration
-def test_import_shows_only_the_protein(sirt3):
-    assert _labels(sirt3) == []
-    assert _drawn_ids() == _polymer_res_ids()
+def test_import_shows_the_protein_and_its_ligands(sirt3):
+    assert _labels(sirt3) == ["Ligands"]
+    assert _drawn_ids() == _polymer_res_ids() | _file_res_ids(LIGAND_NAMES)
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("kind", ["ligands", "ions", "water"])
-def test_each_tick_shows_its_own_kind(sirt3, kind):
+def test_each_tick_shows_its_own_kind(bare, kind):
+    sirt3 = bare
     expected = _file_res_ids(NAMES[kind])
     assert expected     # sanity: the file has some
 
@@ -122,7 +134,7 @@ def test_each_tick_shows_its_own_kind(sirt3, kind):
     assert _labels(sirt3) == [LABELS[kind]]
     row = _rows(sirt3)[0]
     assert row.name == f"{LABELS[kind]} ({len(expected)})"
-    assert _drawn_ids([row.object_name]) == expected
+    assert _drawn_ids(_names(sirt3, LABELS[kind])) == expected
     assert _drawn_ids() == _polymer_res_ids() | expected
 
 
@@ -195,7 +207,8 @@ def test_water_stays_out_of_the_protein_atoms(sirt3):
 
 
 @pytest.mark.integration
-def test_unticking_hides_the_group_and_keeps_its_look(sirt3):
+def test_unticking_hides_the_group_and_keeps_its_look(bare):
+    sirt3 = bare
     _show(sirt3, water=True)
     row_id = _row(sirt3, "Water").item_id
     assert bpy.ops.proteinblender.edit_hetero_group(
@@ -240,18 +253,15 @@ def test_the_protein_eye_does_not_bring_back_what_is_unticked(sirt3):
 @pytest.mark.integration
 def test_unticked_stays_hidden_through_its_visibility_keys(sirt3):
     scene = bpy.context.scene
-    _show(sirt3, ligands=True)
-    row = _row(sirt3, "Ligands")
-    name = row.object_name
+    names = _names(sirt3, "Ligands")
     for frame, visible in ((1, True), (10, False), (20, True)):
         scene.frame_set(frame)
-        obj = bpy.data.objects[name]
-        if (not obj.hide_viewport) != visible:
-            bpy.ops.proteinblender.toggle_visibility(item_id=_row(sirt3, "Ligands").item_id)
         row = _row(sirt3, "Ligands")
+        if (not bpy.data.objects[names[0]].hide_viewport) != visible:
+            bpy.ops.proteinblender.toggle_visibility(item_id=row.item_id)
         assert bpy.ops.proteinblender.create_keyframe(
             'EXEC_DEFAULT', frame_number=frame, hetero_items=[{
-                "item_id": row.item_id, "name": row.name, "object_name": name,
+                "item_id": row.item_id, "name": row.name, "object_name": row.object_name,
                 "use_group": True, "keyframe_visibility": True,
                 "keyframe_color": False, "keyframe_size": False}]) == {"FINISHED"}
     expected = _file_res_ids(LIGAND_NAMES)
@@ -259,19 +269,20 @@ def test_unticked_stays_hidden_through_its_visibility_keys(sirt3):
     _show(sirt3, ligands=False)
     for frame in (1, 10, 20):
         scene.frame_set(frame)
-        assert _drawn_ids([name]) == set(), frame
+        assert _drawn_ids(names) == set(), frame
 
     _show(sirt3, ligands=True)      # at frame 20, keyed visible
-    assert _drawn_ids([name]) == expected
+    assert _drawn_ids(names) == expected
     for frame, drawn in ((1, expected), (10, set()), (20, expected)):
         scene.frame_set(frame)
-        assert _drawn_ids([name]) == drawn, frame
-        assert bpy.data.objects[name].hide_render == (not drawn), frame
+        assert _drawn_ids(names) == drawn, frame
+        assert all(bpy.data.objects[n].hide_render == (not drawn) for n in names), frame
 
 
 @pytest.mark.integration
-def test_a_tick_between_hidden_keys_follows_the_keys(sirt3):
+def test_a_tick_between_hidden_keys_follows_the_keys(bare):
     """Ticked while its keys say hidden, the group is listed but not drawn."""
+    sirt3 = bare
     scene = bpy.context.scene
     _show(sirt3, ions=True)
     row = _row(sirt3, "Ions")
@@ -645,9 +656,9 @@ def _assert_drawn_in(name, color):
 @pytest.mark.parametrize("label, kind", [("Water", "water"), ("Ions", "ions")])
 @pytest.mark.parametrize("style", ["surface", "spheres", "sticks", "ball_and_stick", "cartoon"])
 def test_the_swatch_is_the_color_drawn(scene, style, label, kind):
-    """Reported: "it's not the color that it shows in the PB Outliner. And when I
-    try to change it in the PB outliner, it does not change". Water and 4BV3's
-    ions have no carbon, the only element a by-element swatch colors."""
+    """Water and 4BV3's ions have no carbon, the only element a by-element swatch
+    colors, so their swatch showed a color nothing was drawn in, and a pick in it
+    changed nothing."""
     mid = H.import_local(FIXTURE, "4bv3", style=style)
     _show(mid, **{kind: True})
     name = _row(mid, label).object_name
@@ -689,13 +700,12 @@ def test_ions_can_still_be_colored_by_element(sirt3):
 
 @pytest.mark.integration
 def test_a_ligand_swatch_still_colors_only_its_carbons(sirt3):
-    _show(sirt3, ligands=True)
-    name = _row(sirt3, "Ligands").object_name
-    before = {tuple(c) for c in _drawn_colors(name)}
+    names = _names(sirt3, "Ligands")
+    before = {tuple(c) for name in names for c in _drawn_colors(name)}
     _row(sirt3, "Ligands").row_color = (1.0, 0.0, 1.0, 1.0)
-    after = {tuple(c) for c in _drawn_colors(name)}
+    after = {tuple(c) for name in names for c in _drawn_colors(name)}
     assert (1.0, 0.0, 1.0) in after
-    # 4BV3's ligands also hold N, O and P (NAD) and S and Cl (OCZ).
+    # 4BV3's ligands also hold N, O and P (NAD) and Cl (OCZ).
     assert len(before & after) >= 3, (before, after)
 
 

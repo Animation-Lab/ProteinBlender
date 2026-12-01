@@ -39,7 +39,20 @@ def _ligand_res_ids():
     return found
 
 
-def _drawn(obj):
+def _ligands(mid):
+    """The objects of the Ligands row: one for each ligand."""
+    return [bpy.data.objects[name] for name in H.hetero_object_names(mid, "Ligands")]
+
+
+def _drawn(objects):
+    """Per drawn vertex of these objects: res_id, atomic_number, RGBA, position."""
+    if not isinstance(objects, list):
+        objects = [objects]
+    parts = [_drawn_one(obj) for obj in objects]
+    return tuple(np.concatenate(column) for column in zip(*parts))
+
+
+def _drawn_one(obj):
     """Per drawn vertex of *obj*: res_id, atomic_number, RGBA, position.
 
     Ball and Stick stores its color per face corner, Spheres per point, so a
@@ -149,7 +162,7 @@ def _key(row, frame, **channels):
 @pytest.mark.integration
 def test_ligands_can_be_drawn_as_sticks(scene, sirt3):
     row = _row(scene, sirt3, "Ligands")
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _ligands(sirt3)
     before = len(_drawn(ligands)[0])
 
     assert _edit(row, vs_style='sticks') == {'FINISHED'}
@@ -176,7 +189,7 @@ def test_styles_offered_suit_each_group(scene, sirt3):
 @pytest.mark.integration
 def test_color_by_element_recolors_only_the_carbons(scene, sirt3):
     row = _row(scene, sirt3, "Ligands")
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _ligands(sirt3)
     assert _edit(row, vs_color=GREEN, vs_by_element=True) == {'FINISHED'}
 
     _res, atomic, color, _pos = _drawn(ligands)
@@ -190,7 +203,7 @@ def test_color_by_element_recolors_only_the_carbons(scene, sirt3):
 @pytest.mark.integration
 def test_solid_color_paints_every_atom(scene, sirt3):
     row = _row(scene, sirt3, "Ligands")
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _ligands(sirt3)
     assert _edit(row, vs_color=GREEN, vs_by_element=False) == {'FINISHED'}
     _res, _atomic, color, _pos = _drawn(ligands)
     assert len(color) and np.allclose(color[:, :3], GREEN[:3], atol=1e-3)
@@ -209,7 +222,7 @@ def test_size_scales_the_ion_spheres(scene, sirt3):
 def test_size_survives_a_style_change(scene, sirt3):
     """A size set on ball and stick still applies after switching to spheres."""
     row = _row(scene, sirt3, "Ligands")
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _ligands(sirt3)
     assert _edit(row, vs_style='spheres') == {'FINISHED'}
     one = np.ptp(_drawn(ligands)[3], axis=0)
     assert _edit(row, vs_size=1.5) == {'FINISHED'}
@@ -227,7 +240,7 @@ def test_size_survives_a_style_change(scene, sirt3):
 def test_visibility_can_be_keyframed(scene, sirt3):
     from proteinblender.panels.protein_outliner_panel import PROTEINBLENDER_UL_outliner as UL
     row = _row(scene, sirt3, "Ligands")
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _ligands(sirt3)
     item_id = row.item_id
 
     scene.frame_set(1)
@@ -242,7 +255,7 @@ def test_visibility_can_be_keyframed(scene, sirt3):
         scene.frame_set(frame)
         drawn = len(_drawn(ligands)[0]) > 0
         assert drawn == shown, frame
-        assert ligands.hide_render == (not shown), frame
+        assert all(obj.hide_render == (not shown) for obj in ligands), frame
         assert UL._get_item_visibility(bpy.context, _row(scene, sirt3, "Ligands")) == shown
 
     # Scrubbing back keeps working after the playhead visited the hidden key.
@@ -253,7 +266,7 @@ def test_visibility_can_be_keyframed(scene, sirt3):
 @pytest.mark.integration
 def test_color_can_be_keyframed(scene, sirt3):
     row = _row(scene, sirt3, "Ligands")
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _ligands(sirt3)
 
     scene.frame_set(1)
     assert _edit(row, vs_color=GREEN, vs_by_element=True) == {'FINISHED'}
@@ -297,7 +310,7 @@ def test_size_can_be_keyframed(scene, sirt3):
 def test_keyframes_show_in_the_list_and_can_be_deleted(scene, sirt3):
     from proteinblender.operators.keyframe_operators import get_keyframe_frames
     row = _row(scene, sirt3, "Ligands")
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _ligands(sirt3)
 
     scene.frame_set(1)
     assert _edit(row, vs_color=GREEN, vs_by_element=True) == {'FINISHED'}
@@ -324,7 +337,7 @@ def test_keyframes_show_in_the_list_and_can_be_deleted(scene, sirt3):
 
 def _carbon_color(obj):
     _res, atomic, color, _pos = _drawn(obj)
-    assert (atomic == CARBON).any(), f"{obj.name} draws no carbons"
+    assert (atomic == CARBON).any(), f"{obj} draws no carbons"
     return color[atomic == CARBON, :3].mean(axis=0)
 
 
@@ -335,14 +348,14 @@ def test_group_rows_have_a_swatch_showing_their_drawn_color(scene, sirt3):
         row = _row(scene, sirt3, label)
         assert row_has_swatch(row), label
     row = _row(scene, sirt3, "Ligands")
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _ligands(sirt3)
     assert np.allclose(tuple(row.row_color)[:3], _carbon_color(ligands), atol=2e-3)
 
 
 @pytest.mark.integration
 def test_picking_the_swatch_recolors_the_group(scene, sirt3):
     row = _row(scene, sirt3, "Ligands")
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _ligands(sirt3)
     _res, atomic, before, _pos = _drawn(ligands)
 
     row.row_color = BLUE
@@ -373,7 +386,7 @@ def test_swatch_follows_a_pencil_edit(scene, sirt3):
 @pytest.mark.integration
 def test_protein_swatch_leaves_the_ligands_their_color(scene, sirt3):
     row = _row(scene, sirt3, "Ligands")
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _ligands(sirt3)
     before = _carbon_color(ligands)
     protein = next(it for it in scene.outliner_items if it.item_id == sirt3)
     protein.row_color = BLUE
@@ -387,21 +400,24 @@ def test_protein_swatch_leaves_the_ligands_their_color(scene, sirt3):
 
 def _group_styles(scene, mid):
     from proteinblender.core.visual_style import get_object_style
-    return {label: get_object_style(bpy.data.objects[_row(scene, mid, label).object_name])
-            for label in ("Ligands", "Ions", "Water")}
+    found = {}
+    for label in ("Ligands", "Ions", "Water"):
+        styles = {get_object_style(bpy.data.objects[name])
+                  for name in H.hetero_object_names(mid, label)}
+        found[label], = styles      # every ligand in the one style
+    return found
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("style", ["surface", "spheres", "sticks", "ball_and_stick"])
 def test_groups_import_in_the_proteins_style(scene, style):
-    """Requested: "all the styles should be the same on import (surface) rather
-    than some ball and stick etc." """
+    """A protein imported as Surface has surface ligands, ions and water."""
     mid = H.import_local(FIXTURE, "4bv3", style=style)
     H.show_groups(mid, "ligands", "ions", "water")
     assert _group_styles(scene, mid) == {"Ligands": style, "Ions": style, "Water": style}
     for label in ("Ligands", "Ions", "Water"):
-        obj = bpy.data.objects[_row(scene, mid, label).object_name]
-        assert _drawn_count(obj) > 0, (label, style)
+        for name in H.hetero_object_names(mid, label):
+            assert _drawn_count(bpy.data.objects[name]) > 0, (name, style)
 
 
 @pytest.mark.integration
@@ -412,8 +428,7 @@ def test_groups_fall_back_when_the_protein_style_draws_nothing_for_them(scene, s
     H.show_groups(mid, "ligands", "ions", "water")
     assert _group_styles(scene, mid) == {
         "Ligands": "ball_and_stick", "Ions": "spheres", "Water": "spheres"}
-    row = _row(scene, mid, "Ligands")
-    assert set(_drawn(bpy.data.objects[row.object_name])[0].tolist()) == _ligand_res_ids()
+    assert set(_drawn(_ligands(mid))[0].tolist()) == _ligand_res_ids()
 
 
 def _drawn_count(obj):

@@ -150,6 +150,8 @@ def build_generated_symmetry(molecule, settings: dict):
         source_molecule, targets = resolve_target(source_id)
         if source_molecule != molecule or not targets:
             return failed("The symmetry source no longer exists")
+        from ..core.hetero_groups import ligands_on
+        targets = [*targets, *(ligand for obj in targets for ligand in ligands_on(obj))]
 
     # The same kind of build on the same objects is re-placed where it
     # stands: nothing is torn down, so a value dragged in the dialog keeps

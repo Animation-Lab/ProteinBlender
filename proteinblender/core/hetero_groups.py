@@ -12,17 +12,22 @@ ligands 1392-1400 and its waters 2001-2124, all in chain A). Counting those as
 chain residues stretched chain A to 122-2124 and pulled every ligand and water
 into whichever domain covered the chain's end.
 
-Instead, each kind gets one object of its own, parented to the protein so it
-moves with it and drawn in a style that suits it. All three start off: the
-protein's pencil has a checkbox for each (:func:`set_shown`), and a group that
-is ticked is drawn and listed under the protein in the PB Outliner with its own
-eye:
+Instead, every ligand gets an object of its own, and the ions and the water one
+object each, drawn in a style that suits them. Each ligand is parented to its
+chain's object (:func:`follow_chains`), so it moves, hides, is copied and is
+deleted with the chain; the ions and the water are parented to the protein. The
+protein's pencil has a checkbox for each kind
+(:func:`set_shown`): ligands start ticked, ions and water do not. A kind that is
+ticked is drawn and listed under the protein in the PB Outliner, with its own
+eye; its ligands are listed one by one beneath theirs:
 
     4BV3
     |- Chain A
-    |- Ligands    (ball and stick)
-    |- Ions       (spheres)
-    '- Water      (spheres, small)
+    |- Ligands (2)       (no object of its own: acts on them all)
+    |  |- ligand: NAD    (ball and stick)
+    |  '- ligand: APR
+    |- Ions              (spheres)
+    '- Water             (spheres, small)
 
 How the atoms are routed:
 
@@ -32,7 +37,9 @@ How the atoms are routed:
   (:func:`add_polymer_gate`, used by ``MoleculeWrapper._setup_domain_network``).
 * The protein object draws whatever no domain claims. A mask node here feeds
   its domain Boolean join, so it never draws non-polymer atoms either.
-* Each group object draws only atoms of its own kind.
+* Every ligand atom also gets ``pb_ligand``, the number of the ligand it belongs
+  to (:func:`ligands_of`); each ligand's object draws the atoms of its number,
+  and the ions' and water's objects the atoms of their kind.
 * Water is not among the protein's atoms: MolecularNodes drops it on import, and
   conformations, alignment and morphs match the protein's atoms one to one. The
   Water object draws a mesh of its own holding just the waters
@@ -40,13 +47,16 @@ How the atoms are routed:
 
 Files saved before this existed have no ``pb_group`` attribute. A Named
 Attribute node reads a missing attribute as 0 (``POLYMER``), so the gates pass
-everything and those files render exactly as they did.
+everything and those files render exactly as they did. Files saved while a
+protein's ligands were one object keep that object, without ``pb_ligand``.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
+from dataclasses import dataclass
 from typing import Dict, List, Optional
 
 import bpy
@@ -55,6 +65,7 @@ import numpy as np
 logger = logging.getLogger(__name__)
 
 ATTRIBUTE = "pb_group"
+LIGAND_ATTRIBUTE = "pb_ligand"      # 1, 2, ... for each ligand's atoms, else 0
 
 POLYMER, LIGAND, ION, WATER = 0, 1, 2, 3
 
@@ -63,6 +74,14 @@ CARBON = 6      # atomic number
 # Custom properties on a group object.
 GROUP_PROP = "pb_hetero_group"       # "LIGAND" / "ION" / "WATER"
 OWNER_PROP = "pb_hetero_owner"       # the protein's molecule identifier
+# Custom properties on one ligand's object.
+LIGAND_PROP = "pb_ligand"            # its number in LIGAND_ATTRIBUTE
+COPY_PROP = "pb_ligand_copy"         # 1, 2, ... on those a copied chain brought
+HOME_PROP = "pb_ligand_home"         # the chain it follows (_chain_key)
+NAME_PROP = "pb_ligand_name"         # its outliner name, "ligand: NAD"
+INFO_PROP = "pb_ligand_info"         # what it is and where, for its tooltip
+ELEMENTS_PROP = "pb_ligand_elements"  # its atomic numbers, which every redrawn
+                                      # swatch needs and the whole mesh holds
 # On a plain object Realize Copies made from a group: the group it follows.
 COPY_OF_PROP = "pb_hetero_copy_of"
 # On a group whose realized copies replace it: it is hidden for good.
@@ -88,6 +107,9 @@ KINDS = {
     WATER:  ("WATER", "Water", "Style Spheres", (0.35, 0.65, 1.00, 1.0), 'MOD_FLUIDSIM'),
 }
 KIND_BY_KEY = {spec[0]: kind for kind, spec in KINDS.items()}
+
+# How a ligand's name starts in the outliner.
+NAME_PREFIX = "ligand: "
 
 # Water drawn at full van der Waals size buries the protein under a shell of
 # spheres; a crystal's waters read better as small beads.
@@ -173,28 +195,224 @@ def _classify_from_mesh(mesh) -> Optional[np.ndarray]:
     return groups
 
 
+@dataclass
+class Ligand:
+    """One ligand of a structure: what it is called and the atoms it is."""
+
+    number: int             # its value in LIGAND_ATTRIBUTE
+    name: str               # unique in its protein: "ligand: HEM A 142"
+    info: str               # its full chemical name and its place, for a tooltip
+    atoms: np.ndarray       # indices into the mesh
+    copy: int = 0           # its COPY_PROP
+
+
+def _linked_residues(array, groups, residue_of, edges):
+    """Pairs of ligand residues that are one molecule.
+
+    A glycan is a chain of sugar residues, and naming each sugar a ligand would
+    let the middle of one be deleted. Two residues are one ligand when the file
+    bonds them. An mmCIF's bonds between residues are not read, so sugars are
+    also joined where a carbon and an oxygen of two of them are a bond apart.
+    Bonds to a metal do not join: the CO on a heme is a ligand of its own.
+    """
+    import biotite.structure as struc
+
+    organic = np.isin(np.char.upper(array.element.astype(str)),
+                      ("C", "N", "O", "S", "P", "SE", "B"))
+    usable = (groups == LIGAND) & organic
+    pairs = set()
+    if len(edges):
+        ends = edges[usable[edges].all(axis=1)]
+        pairs.update(map(tuple, residue_of[ends]))
+
+    sugar = np.flatnonzero(usable & struc.filter_carbohydrates(array))
+    if len(sugar) and len(np.unique(residue_of[sugar])) > 1:
+        cells = struc.CellList(array[sugar], cell_size=2.0)
+        close = cells.get_atoms(array.coord[sugar], radius=_GLYCOSIDIC[1])
+        element = np.char.upper(array.element.astype(str))
+        for i, row in enumerate(close):
+            a = sugar[i]
+            for b in sugar[row[row >= 0]]:
+                if (residue_of[a] != residue_of[b]
+                        and {element[a], element[b]} == {"C", "O"}
+                        and np.linalg.norm(array.coord[a] - array.coord[b]) >= _GLYCOSIDIC[0]):
+                    pairs.add((residue_of[a], residue_of[b]))
+    return [(int(a), int(b)) for a, b in pairs if a != b]
+
+
+# A C-O single bond between two sugars, in Angstrom, with room for an imprecise
+# model and none for two atoms that merely touch.
+_GLYCOSIDIC = (1.2, 1.65)
+
+
+def _full_name(code) -> str:
+    """The chemical component's full name, or an empty string."""
+    try:
+        import biotite.structure.info as info
+        return str(info.full_name(code) or "")
+    except Exception:
+        return ""
+
+
+def _place(chain, number, insertion) -> str:
+    return " ".join(part for part in (chain, f"{number}{insertion}") if part)
+
+
+def ligands_of(array, groups, edges=()) -> List[Ligand]:
+    """The ligands among ``array``'s atoms, in file order.
+
+    One per residue, or per chain of linked residues (:func:`_linked_residues`).
+    Each is named for its residue code in the file, with its chain and residue
+    number where the same code occurs again.
+    """
+    import biotite.structure as struc
+
+    if not np.any(groups == LIGAND):
+        return []
+    starts = struc.get_residue_starts(array)
+    sizes = np.diff(np.append(starts, len(array)))
+    residue_of = np.repeat(np.arange(len(starts)), sizes)
+
+    # Residue numbers are in file order, so the lowest of a ligand stands for it.
+    residues = [int(r) for r in np.unique(residue_of[groups == LIGAND])]
+    head = {r: r for r in residues}
+
+    def find(r):
+        while head[r] != r:
+            r = head[r]
+        return r
+
+    edges = np.asarray(edges, dtype=np.int64).reshape(-1, 2)
+    for a, b in _linked_residues(array, groups, residue_of, edges):
+        a, b = find(a), find(b)
+        head[max(a, b)] = min(a, b)
+    members: Dict[int, List[int]] = {}
+    for r in residues:
+        members.setdefault(find(r), []).append(r)
+
+    labels, places = [], []
+    for parts in members.values():
+        codes = [str(array.res_name[starts[r]]) for r in parts]
+        label = "-".join(codes[:_LONGEST_CHAIN])
+        if len(codes) > _LONGEST_CHAIN:
+            label += f" +{len(codes) - _LONGEST_CHAIN}"
+        labels.append(label)
+        places.append([_place(str(array.chain_id[starts[r]]), int(array.res_id[starts[r]]),
+                              str(array.ins_code[starts[r]]).strip()) for r in parts])
+
+    found, names = [], set()
+    for number, (parts, label, place) in enumerate(
+            zip(members.values(), labels, places), start=1):
+        name = NAME_PREFIX + label
+        if labels.count(label) > 1:
+            name = f"{name} {place[0]}"
+        name = unique_name(name, names)
+        names.add(name)
+        info = []
+        for r in parts:
+            code = str(array.res_name[starts[r]])
+            full = _full_name(code)
+            where = f"Chain {array.chain_id[starts[r]]}, residue {array.res_id[starts[r]]}" \
+                f"{str(array.ins_code[starts[r]]).strip()}"
+            info.append(" - ".join(part for part in (code, full, where) if part))
+        found.append(Ligand(number, name, "\n".join(info),
+                            np.flatnonzero(np.isin(residue_of, parts) & (groups == LIGAND))))
+    return found
+
+
+# Sugars of a glycan written out in its name; the rest are counted.
+_LONGEST_CHAIN = 4
+
+
+def unique_name(name, taken) -> str:
+    """``name``, or ``name (2)``, ... if it is one of ``taken``."""
+    candidate, count = name, 1
+    while candidate in taken:
+        count += 1
+        candidate = f"{name} ({count})"
+    return candidate
+
+
+def _ligands_from_mesh(obj, groups) -> List[Ligand]:
+    """Fallback for :func:`ligands_of` without an atom array: one per residue,
+    named for its place, as the mesh does not keep residue codes."""
+    attrs = obj.data.attributes
+    if "chain_id" not in attrs or "res_id" not in attrs:
+        return []
+    chain = np.zeros(len(groups), dtype=np.int32)
+    res = np.zeros(len(groups), dtype=np.int32)
+    attrs["chain_id"].data.foreach_get("value", chain)
+    attrs["res_id"].data.foreach_get("value", res)
+    letters = [str(c) for c in obj.get("chain_ids", ())]
+    found = []
+    atoms = np.flatnonzero(groups == LIGAND)
+    places = list(dict.fromkeys(zip(chain[atoms].tolist(), res[atoms].tolist())))
+    for number, (c, r) in enumerate(places, start=1):
+        letter = letters[c] if 0 <= c < len(letters) else str(c)
+        found.append(Ligand(
+            number, f"{NAME_PREFIX}{letter} {r}", f"Chain {letter}, residue {r}",
+            np.flatnonzero((groups == LIGAND) & (chain == c) & (res == r))))
+    return found
+
+
+def _mesh_array(wrapper):
+    """The wrapper's atom array, atom for atom as its mesh has them, or None."""
+    array = getattr(wrapper, "working_array", None)
+    n = len(wrapper.molecule.object.data.vertices)
+    if array is None or len(array) == n:
+        return array
+    # MolecularNodes drops solvent on import by default, so the mesh can be the
+    # array minus its waters.
+    try:
+        import biotite.structure as struc
+        dry = array[~struc.filter_solvent(array)]
+        return dry if len(dry) == n else None
+    except Exception:
+        return None
+
+
+def write_ligands(wrapper, groups) -> List[Ligand]:
+    """Find the molecule's ligands and number their atoms on its mesh."""
+    obj = wrapper.molecule.object
+    mesh = obj.data
+    array = _mesh_array(wrapper)
+    if array is not None:
+        edges = np.zeros(len(mesh.edges) * 2, dtype=np.int32)
+        mesh.edges.foreach_get("vertices", edges)
+        found = ligands_of(array, groups, edges.reshape(-1, 2))
+    else:
+        found = _ligands_from_mesh(obj, groups)
+    if not found:
+        return []
+    numbers = np.zeros(len(mesh.vertices), dtype=np.int32)
+    for ligand in found:
+        numbers[ligand.atoms] = ligand.number
+    _write_ints(mesh, LIGAND_ATTRIBUTE, numbers)
+    return found
+
+
+def _write_ints(mesh, name, values) -> None:
+    attr = mesh.attributes.get(name)
+    if attr is not None and (attr.data_type != 'INT' or attr.domain != 'POINT'):
+        mesh.attributes.remove(attr)
+        attr = None
+    if attr is None:
+        attr = mesh.attributes.new(name, 'INT', 'POINT')
+    attr.data.foreach_set("value", values.astype(np.int32))
+    mesh.update()
+
+
 def write_attribute(wrapper) -> Optional[np.ndarray]:
     """Classify the molecule's atoms and store them as ``pb_group`` on its mesh."""
     obj = wrapper.molecule.object
     if obj is None or obj.type != 'MESH':
         return None
     mesh = obj.data
-    n = len(mesh.vertices)
 
     groups = None
-    array = getattr(wrapper, "working_array", None)
+    array = _mesh_array(wrapper)
     if array is not None:
-        if len(array) != n:
-            # MolecularNodes drops solvent on import by default, so the mesh
-            # can be the array minus its waters.
-            try:
-                import biotite.structure as struc
-                dry = array[~struc.filter_solvent(array)]
-                array = dry if len(dry) == n else None
-            except Exception:
-                array = None
-        if array is not None:
-            groups = classify(array)
+        groups = classify(array)
     if groups is None:
         groups = _classify_from_mesh(mesh)
     if groups is None:
@@ -208,21 +426,15 @@ def write_attribute(wrapper) -> Optional[np.ndarray]:
         if attr is not None:
             mesh.attributes.remove(attr)
         return groups
-    if attr is not None and (attr.data_type != 'INT' or attr.domain != 'POINT'):
-        mesh.attributes.remove(attr)
-        attr = None
-    if attr is None:
-        attr = mesh.attributes.new(ATTRIBUTE, 'INT', 'POINT')
-    attr.data.foreach_set("value", groups.astype(np.int32))
-    mesh.update()
+    _write_ints(mesh, ATTRIBUTE, groups)
     return groups
 
 
-def mesh_groups(obj) -> Optional[np.ndarray]:
+def mesh_groups(obj, attribute=ATTRIBUTE) -> Optional[np.ndarray]:
     """The ``pb_group`` values stored on *obj*'s mesh, or None if it has none."""
     if obj is None or obj.type != 'MESH':
         return None
-    attr = obj.data.attributes.get(ATTRIBUTE)
+    attr = obj.data.attributes.get(attribute)
     if attr is None:
         return None
     values = np.zeros(len(obj.data.vertices), dtype=np.int32)
@@ -230,18 +442,27 @@ def mesh_groups(obj) -> Optional[np.ndarray]:
     return values
 
 
+def own_atoms(obj) -> Optional[np.ndarray]:
+    """Which of its mesh's atoms a group object draws, as a boolean mask."""
+    number = obj.get(LIGAND_PROP) if obj is not None else None
+    attribute, value = ((ATTRIBUTE, kind_of(obj)) if number is None
+                        else (LIGAND_ATTRIBUTE, int(number)))
+    values = mesh_groups(obj, attribute)
+    return None if values is None else values == value
+
+
 # ---------------------------------------------------------------------------
 # Node helpers
 # ---------------------------------------------------------------------------
 
-def _named_int(tree, name):
+def _named_int(tree, name, attribute=ATTRIBUTE):
     node = tree.nodes.get(name)
     if node is None:
         node = tree.nodes.new("GeometryNodeInputNamedAttribute")
         node.name = name
     node = tree.nodes[name]
     node.data_type = 'INT'
-    node.inputs["Name"].default_value = ATTRIBUTE
+    node.inputs["Name"].default_value = attribute
     return node
 
 
@@ -355,17 +576,312 @@ def install_parent_mask(wrapper) -> bool:
 # Group objects
 # ---------------------------------------------------------------------------
 
-def group_objects(wrapper) -> Dict[int, bpy.types.Object]:
-    """The existing group objects of a protein, keyed by kind."""
+def group_objects(wrapper) -> Dict[int, List[bpy.types.Object]]:
+    """The existing group objects of a protein by kind: its ligands, one object
+    each in file order, and its one ions and one water object."""
     parent = wrapper.molecule.object if wrapper.molecule else None
-    found = {}
+    found: Dict[int, List[bpy.types.Object]] = {}
     if parent is None:
         return found
-    for child in parent.children:
-        key = child.get(GROUP_PROP)
-        if key in KIND_BY_KEY and child.get(OWNER_PROP, wrapper.identifier) == wrapper.identifier:
-            found[KIND_BY_KEY[key]] = child
+    holders = {parent.name, *(domain.object.name for _id, domain in _domains(wrapper))}
+    for obj in bpy.data.objects:
+        key = obj.get(GROUP_PROP)
+        if (key in KIND_BY_KEY and obj.parent is not None and obj.parent.name in holders
+                and obj.get(OWNER_PROP, wrapper.identifier) == wrapper.identifier
+                and obj.users_collection):    # else deleted in the viewport
+            found.setdefault(KIND_BY_KEY[key], []).append(obj)
+    for objects in found.values():
+        objects.sort(key=lambda obj: (int(obj.get(LIGAND_PROP, 0)), int(obj.get(COPY_PROP, 0))))
     return found
+
+
+def all_objects(wrapper) -> List[bpy.types.Object]:
+    """Every ligand, ion and water object of a protein."""
+    return [obj for objects in group_objects(wrapper).values() for obj in objects]
+
+
+def is_ligand(obj) -> bool:
+    """Whether ``obj`` is one ligand, not a group of atoms."""
+    return kind_of(obj) == LIGAND and LIGAND_PROP in obj
+
+
+def ligand_name(obj) -> str:
+    return str(obj.get(NAME_PROP) or obj.name)
+
+
+def row_objects(row) -> List[bpy.types.Object]:
+    """What an outliner row of ligands, ions or water stands for: one object, or
+    every ligand of its protein for the Ligands row."""
+    if row is None or row.item_type != 'HETERO':
+        return []
+    if row.object_name:
+        obj = bpy.data.objects.get(row.object_name)
+        return [obj] if obj is not None else []
+    from ..utils.scene_manager import ProteinBlenderScene
+    wrapper = ProteinBlenderScene.get_instance().molecules.get(row.parent_id)
+    return group_objects(wrapper).get(LIGAND, []) if wrapper is not None else []
+
+
+# ---------------------------------------------------------------------------
+# Whose it is
+#
+# A ligand is parented to the object of its chain, or of the piece of it the
+# ligand touches most while the chain is split into domains. What moves there,
+# by hand, by keys, by a puppet or by a pose, carries the ligand with it.
+# ---------------------------------------------------------------------------
+
+#: How near a chain's atom is for a ligand to touch it, in Angstrom.
+_CONTACT = 4.5
+
+
+def _domains(wrapper):
+    """[(id, domain)] of the domains that have an object in a scene."""
+    found = []
+    for domain_id, domain in getattr(wrapper, "domains", {}).items():
+        try:
+            if domain.object is not None and domain.object.users_collection:
+                found.append((domain_id, domain))
+        except ReferenceError:
+            continue
+    return found
+
+
+def _chain_key(domain_id, domain) -> str:
+    """What every piece of one chain, or of one copy of it, has in common."""
+    if not getattr(domain, "is_copy", False):
+        return str(domain.chain_id)
+    return f"{domain.chain_id}|{getattr(domain, 'copy_group_id', '') or domain_id}"
+
+
+def ligands_on(obj) -> List[bpy.types.Object]:
+    """The ligands that follow a chain's or a domain's object."""
+    return [child for child in obj.children if is_ligand(child)]
+
+
+def home_domain(wrapper, obj):
+    """The domain a ligand follows, or None."""
+    if not is_ligand(obj) or obj.parent is None:
+        return None
+    return next((domain for _id, domain in _domains(wrapper) if domain.object == obj.parent), None)
+
+
+def _attach(obj, parent) -> None:
+    """Parent ``obj`` to another object where it stands.
+
+    The difference goes into the parent inverse: its own transform may be keyed,
+    and a hidden object's world matrix is not kept up.
+    """
+    from mathutils import Matrix
+    from .model_morphsets import world_matrix
+
+    frame = (world_matrix(obj.parent) @ obj.matrix_parent_inverse
+             if obj.parent is not None else Matrix.Identity(4))
+    obj.parent = parent
+    obj.matrix_parent_inverse = world_matrix(parent).inverted() @ frame
+
+
+class _Polymer:
+    """The atoms of a protein's chains, as its ligands find those they touch.
+
+    One for all the ligands of a protein: a structure can have hundreds.
+    """
+
+    def __init__(self, wrapper, obj):
+        from scipy.spatial import cKDTree
+
+        self._wrapper, mesh = wrapper, obj.data
+        n = len(mesh.vertices)
+        co = np.zeros(n * 3, dtype=np.float32)
+        mesh.vertices.foreach_get("co", co)
+        self._co = co.reshape(-1, 3)
+        chain, residue = np.zeros(n, dtype=np.int32), np.zeros(n, dtype=np.int32)
+        for name, values in (("chain_id", chain), ("res_id", residue)):
+            if name in mesh.attributes:
+                mesh.attributes[name].data.foreach_get("value", values)
+        groups = mesh_groups(obj)
+        atoms = np.flatnonzero(groups == POLYMER) if groups is not None else np.zeros(0, int)
+        self._chain, self._residue = chain[atoms], residue[atoms]
+        self._chains = [str(c) for c in obj.get("chain_ids", [])]
+        self._places = self._co[atoms]
+        self._tree = cKDTree(self._places) if len(atoms) else None
+
+    def _of(self, domain, atoms):
+        """Which of ``atoms`` are the domain's."""
+        name = self._wrapper._resolve_chain_socket_name(domain.chain_id)
+        if name not in self._chains:
+            return np.zeros(len(atoms), dtype=bool)
+        return ((self._chain[atoms] == self._chains.index(name))
+                & (self._residue[atoms] >= domain.start) & (self._residue[atoms] <= domain.end))
+
+    def touched_most(self, obj, domains):
+        """The one of ``domains`` with the most atoms near a ligand's, or the nearest."""
+        from scipy.spatial import cKDTree
+        from .assembly import WORLD_SCALE
+
+        own = own_atoms(obj)
+        if self._tree is None or own is None or not own.any():
+            return domains[0]
+        ligand = self._co[own]
+        near = self._tree.query_ball_point(ligand, _CONTACT * WORLD_SCALE)
+        near = np.unique(np.concatenate([np.asarray(atoms, dtype=int) for atoms in near]))
+        counts = [int(self._of(domain, near).sum()) for domain in domains]
+        if max(counts):
+            return domains[counts.index(max(counts))]
+        distance, _ = cKDTree(ligand).query(self._places)
+        everything = np.arange(len(self._places))
+        return min(domains, key=lambda domain: distance[self._of(domain, everything)].min(
+            initial=np.inf))
+
+
+def _home_key(obj, chains, wrapper, polymer):
+    """The chain an imported ligand follows: the one the file puts it in or, for
+    sugars in a chain of their own, the one it touches most."""
+    from .assembly import _chain_of_ligand
+
+    own = _chain_of_ligand(obj)
+    originals = {key: pieces for key, pieces in chains.items() if "|" not in key}
+    for key, pieces in originals.items():
+        if own is not None and wrapper._resolve_chain_socket_name(pieces[0].chain_id) == own:
+            return key
+    everything = [piece for pieces in originals.values() for piece in pieces]
+    if not everything:
+        return None
+    return str(polymer().touched_most(obj, everything).chain_id)
+
+
+def follow_chains(wrapper) -> None:
+    """Parent each ligand to its chain, where it stands.
+
+    After anything that makes, deletes or re-ranges a chain's domains.
+    """
+    ligands = [obj for obj in group_objects(wrapper).get(LIGAND, []) if is_ligand(obj)]
+    if not ligands:
+        return
+    chains = {}
+    for domain_id, domain in _domains(wrapper):
+        chains.setdefault(_chain_key(domain_id, domain), []).append(domain)
+    made = []
+
+    def polymer():
+        if not made:
+            made.append(_Polymer(wrapper, ligands[0]))
+        return made[0]
+
+    for obj in ligands:
+        key = obj.get(HOME_PROP)
+        if key is None:
+            key = _home_key(obj, chains, wrapper, polymer)
+        if key not in chains:
+            home = wrapper.molecule.object
+        else:
+            obj[HOME_PROP] = key
+            pieces = chains[key]
+            home = (pieces[0] if len(pieces) == 1
+                    else polymer().touched_most(obj, pieces)).object
+        if obj.parent != home:
+            _attach(obj, home)
+
+
+def release_ligands(wrapper, obj) -> None:
+    """Hand a domain object's ligands to the protein, before that object goes.
+    :func:`follow_chains` gives them to the domains that replace it."""
+    for ligand in ligands_on(obj):
+        _attach(ligand, wrapper.molecule.object)
+
+
+def part_with(wrapper, domain_id) -> None:
+    """Before the user's deletion of a domain: its ligands go to what is left of
+    its chain, and with the last of the chain they are deleted."""
+    pieces = dict(_domains(wrapper))
+    domain = pieces.pop(domain_id, None)
+    if domain is None:
+        return
+    key = _chain_key(domain_id, domain)
+    if any(_chain_key(other, piece) == key for other, piece in pieces.items()):
+        release_ligands(wrapper, domain.object)
+        return
+    for ligand in ligands_on(domain.object):
+        delete_ligand(ligand)
+
+
+def copy_ligands(wrapper, source, domain_id) -> None:
+    """Give a copy of the domain ``source`` copies of the ligands that follow it.
+
+    Both domains turn about the same atoms, so what places a ligand on the one
+    places its copy on the other.
+    """
+    from .assembly import realize_object_copy
+
+    domain = wrapper.domains[domain_id]
+    for ligand in ligands_on(source.object):
+        ligands = group_objects(wrapper).get(LIGAND, [])
+        name = ligand_name(ligand)
+        if ligand.get(COPY_PROP):
+            name = re.sub(r" \(\d+\)$", "", name)
+        copy = realize_object_copy(ligand, _tree(ligand), ligand.matrix_world, 0)
+        _tree(copy).animation_data_clear()
+        copy[COPY_PROP] = 1 + max(int(o.get(COPY_PROP, 0)) for o in ligands
+                                  if o[LIGAND_PROP] == ligand[LIGAND_PROP])
+        copy[NAME_PROP] = unique_name(name, {ligand_name(o) for o in ligands})
+        copy[HOME_PROP] = _chain_key(domain_id, domain)
+        copy.name = f"{wrapper.molecule.object.name} {copy[NAME_PROP]}"
+        _tree(copy).name = f"{copy.name}_nodes"
+        copy.parent = domain.object
+        copy.matrix_parent_inverse = ligand.matrix_parent_inverse.copy()
+        copy.matrix_basis = ligand.matrix_basis.copy()
+        set_visible(copy, is_visible(ligand))
+        copy.select_set(False)
+
+
+def counterparts(source, target):
+    """[(ligand of ``source``, the same of ``target``)], of two proteins or of
+    the objects of a domain and its copy."""
+    if isinstance(source, bpy.types.Object):
+        mine = {obj[LIGAND_PROP]: obj for obj in ligands_on(target)}
+        return [(obj, mine[obj[LIGAND_PROP]]) for obj in ligands_on(source)
+                if obj[LIGAND_PROP] in mine]
+    mine = {_identity(obj): obj for obj in group_objects(target).get(LIGAND, [])}
+    return [(obj, mine[_identity(obj)]) for obj in group_objects(source).get(LIGAND, [])
+            if _identity(obj) in mine]
+
+
+def stand(pairs, places) -> None:
+    """Put the second ligand of each pair at the first's of ``places``: world
+    matrices by the first's name."""
+    from .model_morphsets import world_matrix
+
+    for original, obj in pairs:
+        if original.name in places:
+            frame = world_matrix(obj.parent) @ obj.matrix_parent_inverse
+            obj.matrix_basis = frame.inverted() @ places[original.name]
+
+
+def _identity(obj):
+    """What a ligand and its counterpart in a copy of the protein have in common."""
+    return obj.get(LIGAND_PROP), obj.get(COPY_PROP, 0)
+
+
+def settle_orphans(wrappers) -> bool:
+    """Look after the ligands whose chain's object was deleted in the viewport:
+    they go with their chain, or to what is left of it. ``wrappers`` by
+    identifier. Returns whether there were any."""
+    orphans = [obj for obj in bpy.data.objects
+               if is_ligand(obj) and HOME_PROP in obj and obj.get(OWNER_PROP) in wrappers
+               and obj.users_collection
+               and (obj.parent is None or not obj.parent.users_collection)]
+    by_owner = {}
+    for obj in orphans:
+        by_owner.setdefault(obj[OWNER_PROP], []).append(obj)
+    for owner, ligands in by_owner.items():
+        wrapper = wrappers[owner]
+        homes = {_chain_key(domain_id, domain) for domain_id, domain in _domains(wrapper)}
+        for obj in ligands:
+            if obj[HOME_PROP] in homes:
+                _attach(obj, wrapper.molecule.object)
+            else:
+                delete_ligand(obj)
+        follow_chains(wrapper)
+    return bool(orphans)
 
 
 def _parent_material(wrapper):
@@ -378,7 +894,12 @@ def _parent_material(wrapper):
     return None
 
 
-def _build_group_tree(tree, kind, material, style_name=None):
+#: Keeps a ligand's atoms and drops the rest of the protein's, so that what is
+#: drawn costs what one ligand costs.
+KEEP_NODE = "PB Group Keep"
+
+
+def _build_group_tree(tree, kind, material, style_name=None, ligand=None):
     from ..utils.molecularnodes.blender import nodes
     from . import domain_space
 
@@ -408,8 +929,16 @@ def _build_group_tree(tree, kind, material, style_name=None):
     style = nodes.add_custom(tree, style_name, location=[100, 0])
     style.name = "PB Group Style"
 
-    _named_int(tree, "PB Group Attr")
-    _compare_int(tree, "PB Group Select", 'EQUAL', kind)
+    if ligand is None:
+        _named_int(tree, "PB Group Attr")
+        _compare_int(tree, "PB Group Select", 'EQUAL', kind)
+    else:
+        _named_int(tree, "PB Group Attr", LIGAND_ATTRIBUTE)
+        _compare_int(tree, "PB Group Select", 'EQUAL', ligand)
+        keep = tree.nodes.new("GeometryNodeSeparateGeometry")
+        keep.name = KEEP_NODE
+        keep.domain = 'POINT'
+        keep.location = (-600, 0)
 
     # Re-resolve everything by name now that all nodes exist.
     group_in = nodes.get_input(tree)
@@ -423,7 +952,13 @@ def _build_group_tree(tree, kind, material, style_name=None):
     select.location = (-80, -260)
 
     link = tree.links.new
-    link(group_in.outputs["Atoms"], set_color.inputs["Atoms"])
+    keep = tree.nodes.get(KEEP_NODE)
+    if keep is None:
+        link(group_in.outputs["Atoms"], set_color.inputs["Atoms"])
+    else:
+        link(group_in.outputs["Atoms"], keep.inputs["Geometry"])
+        link(select.outputs["Result"], keep.inputs["Selection"])
+        link(keep.outputs["Selection"], set_color.inputs["Atoms"])
     link(color.outputs["Color"], set_color.inputs["Color"])
     link(set_color.outputs["Atoms"], style.inputs["Atoms"])
     link(_attribute_socket(attr), _int_compare_input(select))
@@ -479,7 +1014,12 @@ def _chain_names(array) -> List[str]:
     return dry + [str(c) for c in np.unique(array.chain_id) if str(c) not in dry]
 
 
-def _create_group_object(wrapper, kind, material, mesh=None):
+def _create_group_object(wrapper, kind, material, mesh=None, ligand=None, like=None):
+    """An object drawing the protein's atoms of ``kind``, or one ``ligand``.
+
+    ``like`` is another ligand's object, whose node tree is copied: a structure
+    can have hundreds of ligands, and building a tree takes far longer.
+    """
     from . import domain_space
 
     parent = wrapper.molecule.object
@@ -499,23 +1039,42 @@ def _create_group_object(wrapper, kind, material, mesh=None):
             obj["chain_ids"] = _chain_names(array)
     if hasattr(obj, 'pb_conformations'):
         obj.pb_conformations.states.clear()
+    # It follows the protein as its child. Moved by the protein's own animation
+    # and constraints as well, it would move twice as far.
+    obj.animation_data_clear()
+    obj.constraints.clear()
     for prop in list(obj.keys()):
         if prop.startswith("pb_") and prop not in (GROUP_PROP, OWNER_PROP):
             del obj[prop]
-    obj.name = f"{parent.name} {label}"
+    obj.name = f"{parent.name} {ligand.name if ligand is not None else label}"
     obj[GROUP_PROP] = key
     obj[OWNER_PROP] = wrapper.identifier
+    if ligand is not None:
+        obj[LIGAND_PROP] = ligand.number
+        if ligand.copy:
+            obj[COPY_PROP] = ligand.copy
+        obj[NAME_PROP] = ligand.name
+        obj[INFO_PROP] = ligand.info
+        obj[ELEMENTS_PROP] = sorted(elements(obj))
 
     collection = parent.users_collection[0] if parent.users_collection else bpy.context.scene.collection
     collection.objects.link(obj)
 
     for mod in list(obj.modifiers):
         obj.modifiers.remove(mod)
-    tree = parent_mod.node_group.copy()
+    tree = (_tree(like) if like is not None else parent_mod.node_group).copy()
     tree.name = f"{obj.name}_nodes"
     mod = obj.modifiers.new(name="DomainNodes", type='NODES')
     mod.node_group = tree
-    _build_group_tree(tree, kind, material, import_style(wrapper, kind))
+    if like is not None:
+        _compare_int(tree, "PB Group Select", 'EQUAL', ligand.number)
+    else:
+        _build_group_tree(tree, kind, material, import_style(wrapper, kind),
+                          ligand.number if ligand is not None else None)
+        if ligand is not None:
+            # Its ligands' trees share the one color group; the color itself
+            # is each tree's own.
+            tree.nodes[COLOR_NODE].node_tree.name = f"Color Common_{parent.name} {label}"
     if kind != LIGAND or not has_carbon(obj):
         # By element draws nothing in the color its swatch shows.
         set_color(obj, KINDS[kind][3], element=False)
@@ -524,6 +1083,12 @@ def _create_group_object(wrapper, kind, material, mesh=None):
     obj.parent = parent
     obj.matrix_parent_inverse = parent.matrix_world.inverted()
     domain_space.copy_pivot(parent, obj)
+    if ligand is not None:
+        # Each turns about its own middle, not its protein's.
+        co = np.zeros(len(obj.data.vertices) * 3, dtype=np.float32)
+        obj.data.vertices.foreach_get("co", co)
+        center = co.reshape(-1, 3)[ligand.atoms].mean(axis=0)
+        domain_space.set_pivot_world(obj, domain_space.local_to_world(obj, center))
     obj.select_set(False)
     return obj
 
@@ -563,7 +1128,7 @@ def _show_switch(tree):
 
 
 def is_shown(obj) -> bool:
-    """Whether the group is ticked in its protein's pencil."""
+    """Whether the group's kind is ticked in its protein's pencil."""
     tree = _tree(obj)
     switch = tree.nodes.get(SHOW_NODE) if tree is not None else None
     return switch is None or bool(switch.inputs["Switch"].default_value)
@@ -825,13 +1390,15 @@ def _set_color_input(tree):
 
 def elements(obj) -> set:
     """Atomic numbers of the group's own atoms."""
-    groups = mesh_groups(obj)
-    attr = obj.data.attributes.get("atomic_number") if groups is not None else None
+    if ELEMENTS_PROP in obj:
+        return set(obj[ELEMENTS_PROP])
+    own = own_atoms(obj)
+    attr = obj.data.attributes.get("atomic_number") if own is not None else None
     if attr is None:
         return set()
-    values = np.zeros(len(groups), dtype=np.int32)
+    values = np.zeros(len(own), dtype=np.int32)
     attr.data.foreach_get("value", values)
-    return {int(z) for z in np.unique(values[groups == kind_of(obj)])}
+    return {int(z) for z in np.unique(values[own])}
 
 
 def has_carbon(obj) -> bool:
@@ -843,6 +1410,11 @@ def shows_its_color(obj) -> bool:
     """Whether the group's color is one it is drawn in. Colored by element it
     is its carbons' color, and water and most ions have none."""
     return not by_element(obj) or has_carbon(obj)
+
+
+def swatch_color(obj):
+    """The color a swatch shows for a group, or None if it is drawn in no one."""
+    return get_color(obj) if shows_its_color(obj) else None
 
 
 def by_element(obj) -> bool:
@@ -1041,97 +1613,192 @@ def keyed_frames(obj) -> set:
     return frames
 
 
-def create(wrapper, source=None) -> List[bpy.types.Object]:
-    """Classify the protein's atoms and give each non-polymer kind its object.
+def create(wrapper, source=None, domains=None) -> List[bpy.types.Object]:
+    """Classify the protein's atoms and give each ligand, the ions and the water
+    an object.
 
     Call after the protein's domain infrastructure exists. Does nothing for a
     structure with no polymer at all (a lone ligand keeps its current look),
-    and nothing for kinds the structure doesn't have. New groups start
-    unticked; a copy of the protein ``source`` starts as ``source`` looks.
+    and nothing for kinds the structure doesn't have. Ligands start ticked, ions
+    and water do not; a copy of the protein ``source`` starts as ``source``
+    looks, with the ligands it still has, each on the copy of its chain:
+    ``domains`` gives the copy's domain id for each of the source's.
     """
-    groups = write_attribute(wrapper)
+    # A copy's mesh carries the source's classes. Once the file was reopened the
+    # atoms it was classified from are gone, and there is no polymer to find.
+    groups = mesh_groups(wrapper.molecule.object) if source is not None else None
+    if groups is None:
+        groups = write_attribute(wrapper)
     if groups is None or not np.any(groups == POLYMER):
         return []
     existing = group_objects(wrapper)
-    meshes = {kind: None for kind in KINDS if np.any(groups == kind)}
-    if meshes:
+    originals = group_objects(source) if source is not None else {}
+    present = {kind for kind in KINDS if np.any(groups == kind)}
+    if present:
         install_parent_mask(wrapper)
-    if WATER not in meshes and WATER not in existing:
-        donor = group_objects(source).get(WATER) if source is not None else None
-        water = donor.data if donor is not None else _water_mesh(wrapper)
-        if water is not None:
-            meshes[WATER] = water
-
     material = _parent_material(wrapper)
     created = []
-    for kind, mesh in meshes.items():
-        if kind in existing:
-            continue
-        obj = _create_group_object(wrapper, kind, material, mesh)
+
+    def add(kind, **kwargs):
+        obj = _create_group_object(wrapper, kind, material, **kwargs)
         if obj is not None:
-            set_shown(obj, False)
+            set_shown(obj, kind == LIGAND)
             created.append(obj)
+        return obj
+
+    if LIGAND in present and LIGAND not in existing:
+        first = None
+        for ligand in _ligands_to_make(wrapper, groups, source, originals.get(LIGAND, [])):
+            obj = add(LIGAND, ligand=ligand, like=first)
+            first = first or obj
+    if ION in present and ION not in existing:
+        add(ION)
+    if WATER not in existing:
+        donor = originals.get(WATER)
+        water = donor[0].data if donor else _water_mesh(wrapper)
+        if water is not None or WATER in present:
+            add(WATER, mesh=water)
+
     if source is not None:
-        _copy_appearance(source, wrapper)
+        _copy_appearance(source, wrapper, domains or {})
+    follow_chains(wrapper)
     return created
 
 
-def _copy_appearance(source, target) -> None:
-    """Draw ``target``'s groups as ``source``'s are: ticks, eye and look."""
-    originals = group_objects(source)
-    for kind, obj in group_objects(target).items():
-        original = originals.get(kind)
-        if original is None:
+def _ligands_to_make(wrapper, groups, source, originals):
+    """The ligands a protein gets an object for; None is one for them all."""
+    if source is None:
+        return write_ligands(wrapper, groups)
+    # A copy: its mesh was copied with the source's numbers on it, and whatever
+    # was renamed or deleted there is renamed or gone here.
+    made = []
+    for obj in originals:
+        own = own_atoms(obj)
+        if not is_ligand(obj):
+            made.append(None)
+        elif own is not None:
+            made.append(Ligand(int(obj[LIGAND_PROP]), ligand_name(obj),
+                               str(obj.get(INFO_PROP, "")), np.flatnonzero(own),
+                               int(obj.get(COPY_PROP, 0))))
+    return made
+
+
+def _copy_appearance(source, target, domains) -> None:
+    """Draw ``target``'s groups as ``source``'s are: ticks, eye, look, place."""
+    from . import domain_space
+
+    held = {domain.object.name: domain_id for domain_id, domain in _domains(source)}
+    originals = {(kind, _identity(obj)): obj
+                 for kind, objects in group_objects(source).items() for obj in objects}
+    for kind, objects in group_objects(target).items():
+        for obj in objects:
+            original = originals.get((kind, _identity(obj)))
+            if original is None:
+                continue
+            style = get_style(original)
+            if style is not None:
+                set_style(obj, style)
+            color = get_color(original)
+            if color is not None:
+                set_color(obj, color, element=by_element(original))
+            set_size(obj, get_size(original))
+            if is_ligand(original):
+                domain_space.copy_pivot(original, obj)
+                home = domains.get(held.get(original.parent.name))
+                if home in target.domains and target.domains[home].object is not None:
+                    # Placed against its chain's copy as it is against the chain.
+                    obj.parent = target.domains[home].object
+                    obj[HOME_PROP] = _chain_key(home, target.domains[home])
+                obj.matrix_parent_inverse = original.matrix_parent_inverse.copy()
+                obj.matrix_basis = original.matrix_basis.copy()
+            set_shown(obj, is_shown(original))
+            set_visible(obj, is_visible(original))
+
+
+def _delete_object(obj) -> None:
+    """Remove a group object with its node tree and whatever it alone used."""
+    from . import assembly
+
+    assembly.forget_object(obj)
+    trees = [m.node_group for m in obj.modifiers if m.type == 'NODES' and m.node_group]
+    mesh = obj.data
+    bpy.data.objects.remove(obj, do_unlink=True)
+    if mesh.users == 0:     # Water's own; the others share the protein's
+        bpy.data.meshes.remove(mesh)
+    for tree in trees:
+        if tree.users:
             continue
-        style = get_style(original)
-        if style is not None:
-            set_style(obj, style)
-        color = get_color(original)
-        if color is not None:
-            set_color(obj, color, element=by_element(original))
-        set_size(obj, get_size(original))
-        set_shown(obj, is_shown(original))
-        set_visible(obj, is_visible(original))
+        subs = [n.node_tree for n in tree.nodes if getattr(n, "node_tree", None) is not None
+                and n.node_tree.name.startswith("Color Common_")]
+        bpy.data.node_groups.remove(tree)
+        for sub in subs:
+            if sub.users == 0:
+                bpy.data.node_groups.remove(sub)
+
+
+def delete_ligand(obj) -> bool:
+    """Delete one ligand, with the copies Realize Copies made of it."""
+    if not is_ligand(obj):
+        return False
+    for copy in _realized_copies(obj):
+        _delete_object(copy)
+    _delete_object(obj)
+    return True
+
+
+def rename(wrapper, obj, name) -> str:
+    """Call a ligand ``name``, or ``name (2)`` if another of its protein's is
+    called that. An empty name changes nothing. Returns what it is called."""
+    name = " ".join(name.split())
+    if not name or name == ligand_name(obj):
+        return ligand_name(obj)
+    others = {ligand_name(o) for o in group_objects(wrapper).get(LIGAND, []) if o != obj}
+    obj[NAME_PROP] = unique_name(name, others)
+    obj.name = f"{wrapper.molecule.object.name} {obj[NAME_PROP]}"
+    return obj[NAME_PROP]
 
 
 def remove(wrapper) -> None:
     """Delete a protein's group objects and their node trees."""
-    for obj in group_objects(wrapper).values():
-        trees = [m.node_group for m in obj.modifiers if m.type == 'NODES' and m.node_group]
-        mesh = obj.data
-        bpy.data.objects.remove(obj, do_unlink=True)
-        if mesh.users == 0:     # Water's own; the others share the protein's
-            bpy.data.meshes.remove(mesh)
-        for tree in trees:
-            for node in tree.nodes:
-                sub = getattr(node, "node_tree", None)
-                if sub is not None and sub.name.startswith("Color Common_") and sub.users <= 1:
-                    tree.nodes.remove(node)
-                    bpy.data.node_groups.remove(sub)
-                    break
-            if tree.users == 0:
-                bpy.data.node_groups.remove(tree)
+    for obj in all_objects(wrapper):
+        _delete_object(obj)
 
 
 def counts(wrapper) -> Dict[int, int]:
-    """Number of residues of each kind the protein has a group for, ticked or
-    not (for the outliner's and the pencil's labels)."""
+    """How many of each kind the protein has, ticked or not (for the outliner's
+    and the pencil's labels): its ligands, and its ion and water residues."""
     result = {}
-    for kind, obj in sorted(group_objects(wrapper).items()):
-        groups = mesh_groups(obj)
-        if groups is None:
+    for kind, objects in sorted(group_objects(wrapper).items()):
+        if is_ligand(objects[0]):
+            result[kind] = len(objects)
             continue
-        attrs = obj.data.attributes
-        n = len(groups)
-        chain = np.zeros(n, dtype=np.int32)
-        res = np.zeros(n, dtype=np.int32)
+        own = own_atoms(objects[0])
+        if own is None:
+            continue
+        attrs = objects[0].data.attributes
+        chain = np.zeros(len(own), dtype=np.int32)
+        res = np.zeros(len(own), dtype=np.int32)
         if "chain_id" in attrs:
             attrs["chain_id"].data.foreach_get("value", chain)
         if "res_id" in attrs:
             attrs["res_id"].data.foreach_get("value", res)
         keys = chain.astype(np.int64) * 10_000_000 + res
-        result[kind] = int(len(np.unique(keys[groups == kind])))
+        result[kind] = int(len(np.unique(keys[own])))
     return result
+
+
+def chain_index(obj) -> Optional[int]:
+    """The one chain a ligand's atoms are of, as its mesh numbers chains, or
+    None if it has several or is no ligand."""
+    if not is_ligand(obj) or "chain_id" not in obj.data.attributes:
+        return None
+    own = own_atoms(obj)
+    if own is None or not own.any():
+        return None
+    chain = np.zeros(len(own), dtype=np.int32)
+    obj.data.attributes["chain_id"].data.foreach_get("value", chain)
+    found = np.unique(chain[own])
+    return int(found[0]) if len(found) == 1 else None
 
 
 def polymer_chain_ids(obj) -> Optional[set]:

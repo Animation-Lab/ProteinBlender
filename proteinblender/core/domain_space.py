@@ -279,7 +279,9 @@ def set_pivot_world(obj, world_pos) -> bool:
     if not set_pivot_local(obj, new_pivot):
         return False
 
-    children = [(child, child.matrix_world.copy()) for child in obj.children]
+    # Worked out, not read: Blender keeps no world matrix of a hidden child.
+    from .model_morphsets import world_matrix
+    children = [(child, world_matrix(child)) for child in obj.children]
 
     matrix.translation = target
     obj.matrix_world = matrix

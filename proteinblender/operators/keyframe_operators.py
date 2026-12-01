@@ -234,29 +234,43 @@ def get_keyframe_targets(context):
         seen.add(obj.name)
         targets.append((_protein_label(scene, molecule), obj, 'FILAMENT',
                         molecule.identifier))
-    for label, obj, item_id in _hetero_targets(scene):
-        if obj.name not in seen:
-            seen.add(obj.name)
-            targets.append((label, obj, 'HETERO', item_id))
+    for label, objects, item_id in _hetero_targets(scene):
+        for obj in objects:
+            # A ligand has a row of its own besides the Ligands row.
+            if len(objects) == 1 and obj.name not in seen:
+                seen.add(obj.name)
+                targets.append((label, obj, 'HETERO', item_id))
     for morph in morphsets.morphs(scene):
         targets.append((morph.name, morph, 'MORPHSET', morph[morphsets.MORPH]))
     return targets
 
 
 def _hetero_targets(scene):
-    """``[(label, object, item_id)]`` for every Ligands / Ions / Water row,
-    labelled like "4BV3 Ligands"."""
-    names = {item.item_id: item.name for item in scene.outliner_items}
+    """``[(label, objects, item_id)]`` for every ligand, ion and water row: one
+    object each, but for the Ligands row, whose objects are its ligands.
+
+    Labelled like "4BV3 Ligands"; a ligand's is its name, as it is listed beneath.
+    """
+    from ..core.hetero_groups import row_objects
+    rows = {item.item_id: item for item in scene.outliner_items}
     found = []
     for item in scene.outliner_items:
-        if item.item_type != 'HETERO' or not item.object_name:
+        objects = row_objects(item)
+        if not objects:
             continue
-        obj = bpy.data.objects.get(item.object_name)
-        if obj is None:
-            continue
-        group = item.name.split(" (")[0]
-        found.append((f"{names.get(item.parent_id, '')} {group}".strip(), obj, item.item_id))
+        parent = rows.get(item.parent_id)
+        if parent is not None and parent.item_type == 'HETERO':
+            label = item.name
+        else:
+            label = f"{parent.name if parent else ''} {item.name.split(' (')[0]}".strip()
+        found.append((label, objects, item.item_id))
     return found
+
+
+def _ligands_folder_id(item_id, rows):
+    """The Ligands row a ligand's row is listed beneath, or ''."""
+    parent = item_id.rpartition("_")[0]
+    return parent if parent in rows else ""
 
 
 def _protein_label(scene, molecule):
@@ -620,7 +634,7 @@ class PuppetKeyframeSettings(PropertyGroup):
 
 
 class PBHeteroKeyframeRow(PropertyGroup):
-    """One Ligands / Ions / Water group in Create Keyframe.
+    """One ligand, all of a protein's, its ions or its water in Create Keyframe.
 
     A collection of its own rather than more columns on
     :class:`PuppetKeyframeSettings`: Blender requires every field of a row
@@ -641,6 +655,16 @@ class PBHeteroKeyframeRow(PropertyGroup):
         name="Color", default=True, description="Keyframe their color")
     keyframe_size: BoolProperty(
         name="Size", default=True, description="Keyframe the size of their atoms and bonds")
+
+
+class PBLigandsKeyframeFolder(PropertyGroup):
+    """Whether a protein's ligands are listed one by one in Create Keyframe.
+
+    Apart from :class:`PBHeteroKeyframeRow`, which scripts pass whole.
+    """
+    item_id: StringProperty(name="Row")
+    is_open: BoolProperty(name="Each Ligand", default=False,
+                          description="List each ligand, to keyframe it on its own")
 
 
 class PROTEINBLENDER_OT_create_keyframe(Operator):
@@ -666,6 +690,7 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
 
     morph_items: CollectionProperty(type=PBMorphKeyframeRow)
     hetero_items: CollectionProperty(type=PBHeteroKeyframeRow)
+    hetero_folders: CollectionProperty(type=PBLigandsKeyframeFolder)
 
     puppet_items: CollectionProperty(
         type=PuppetKeyframeSettings,
@@ -834,9 +859,14 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
             fil_item.brownian_enabled = False
 
         self.hetero_items.clear()
-        for label, obj, item_id in _hetero_targets(scene):
+        self.hetero_folders.clear()
+        for label, objects, item_id in _hetero_targets(scene):
             row = self.hetero_items.add()
-            row.item_id, row.name, row.object_name = item_id, label, obj.name
+            row.item_id, row.name = item_id, label
+            if next(r.has_domains for r in scene.outliner_items if r.item_id == item_id):
+                self.hetero_folders.add().item_id = item_id
+            else:
+                row.object_name = objects[0].name
 
         populate_keyframe_rows(self, context)
         self._morph_frame = self.frame_number
@@ -905,10 +935,23 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
         if self.hetero_items:
             layout.label(text='Ligands, Ions & Water', icon='PHYSICS')
             group_box = layout.box()
+            folders = {folder.item_id: folder for folder in self.hetero_folders}
+            rows = {item.item_id: item for item in self.hetero_items}
             for item in self.hetero_items:
+                folder = folders.get(_ligands_folder_id(item.item_id, rows))
+                if folder is not None and not folder.is_open:
+                    continue
                 row = group_box.row(align=False)
+                if folder is not None:
+                    # Keyed with the rest of them while Ligands is ticked.
+                    row.enabled = not rows[folder.item_id].use_group
+                    row.label(text='', icon='BLANK1')
                 row.prop(item, 'use_group', text='')
                 row.label(text=item.name)
+                if item.item_id in folders:
+                    row.prop(folders[item.item_id], 'is_open', text='', emboss=False,
+                             icon='TRIA_DOWN' if folders[item.item_id].is_open
+                             else 'TRIA_RIGHT')
                 channels = row.row(align=True)
                 channels.enabled = item.use_group
                 channels.prop(item, 'keyframe_visibility', text='', icon='HIDE_OFF')
@@ -917,10 +960,11 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
 
         # Puppet rows
         has_morphsets = bool(morphsets.sets(context.scene))
-        box = layout.box() if self.puppet_items or not has_morphsets else layout
+        nothing = not self.puppet_items and not has_morphsets and not self.hetero_items
+        box = layout.box() if self.puppet_items or nothing else layout
 
         if not self.puppet_items:
-            if not has_morphsets and not self.hetero_items:
+            if nothing:
                 box.label(text="Nothing to keyframe", icon='INFO')
                 box.label(text="Create a Morphset, puppet, DNA/RNA strand, membrane or filament first")
         else:
@@ -1352,22 +1396,26 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
         # Ligands / Ions / Water: each channel keyed, or cleared when unticked.
         if selected_groups:
             from ..core import hetero_groups
+            done = set()
             for item in selected_groups:
-                obj = bpy.data.objects.get(item.object_name)
-                if obj is None:
-                    continue
-                hetero_groups.delete_keyframes(
-                    obj, self.frame_number,
-                    visibility=not item.keyframe_visibility,
-                    color=not item.keyframe_color,
-                    size=not item.keyframe_size)
-                if hetero_groups.keyframe(
+                # Ligands comes before its ligands, so it speaks for them.
+                objects = [o for o in _hetero_row_objects(item) if o.name not in done]
+                keyed = 0
+                for obj in objects:
+                    done.add(obj.name)
+                    hetero_groups.delete_keyframes(
+                        obj, self.frame_number,
+                        visibility=not item.keyframe_visibility,
+                        color=not item.keyframe_color,
+                        size=not item.keyframe_size)
+                    keyed += bool(hetero_groups.keyframe(
                         obj, self.frame_number,
                         visibility=item.keyframe_visibility,
                         color=item.keyframe_color,
-                        size=item.keyframe_size):
+                        size=item.keyframe_size))
+                if keyed:
                     keyframed_puppets.append(item.name)
-                    total_keyframed += 1
+                    total_keyframed += keyed
 
         # Restore original frame
         if original_frame != self.frame_number:
@@ -1385,13 +1433,20 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
         return {'FINISHED'}
 
 
+def _hetero_row_objects(item):
+    """The objects one of the dialog's ligand, ion or water rows keys."""
+    from ..core.hetero_groups import row_objects
+    if item.object_name:
+        obj = bpy.data.objects.get(item.object_name)
+        return [obj] if obj is not None else []
+    return row_objects(next((row for row in bpy.context.scene.outliner_items
+                             if row.item_id == item.item_id), None))
+
+
 def _hetero_datablocks(rows):
     """The objects and node trees a group key is written to."""
     found = []
-    for item in rows:
-        obj = bpy.data.objects.get(item.object_name)
-        if obj is None:
-            continue
+    for obj in (obj for item in rows for obj in _hetero_row_objects(item)):
         found.append(obj)
         mod = obj.modifiers.get("DomainNodes")
         if mod is not None and mod.node_group is not None:

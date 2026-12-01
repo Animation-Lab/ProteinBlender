@@ -1002,9 +1002,10 @@ def build_thermal_morphsets():
 
 
 def build_ligand_groups():
-    """4BV3: ligands and ions on objects of their own, a split chain, and
-    the Ligands row hidden from the outliner eye. A copy of it shows its water
-    and nothing else, so ticked, unticked and water are all saved."""
+    """4BV3: each ligand and the ions on objects of their own, a split chain, and
+    the ligands hidden from the outliner eye but for one, which is renamed, moved
+    and colored; another is deleted. A copy of it shows its water and nothing
+    else, so ticked, unticked and water are all saved."""
     mid = H.import_local("4bv3.cif.gz", "4bv3")
     H.show_groups(mid, "ligands", "ions")
     _build_outliner()
@@ -1041,9 +1042,28 @@ def build_ligand_groups():
     assert bpy.ops.proteinblender.edit_hetero_group(
         'EXEC_DEFAULT', item_id=ligand_row_id, vs_style='sticks') == {"FINISHED"}
     assert bpy.ops.proteinblender.toggle_visibility(item_id=ligand_row_id) == {"FINISHED"}
-    assert H.sm().molecules[mid].object.children  # sanity: groups are children
+
+    def ligand(name):
+        return next(r for r in bpy.context.scene.outliner_items
+                    if r.parent_id == ligand_row_id and r.name == name)
+    assert bpy.ops.proteinblender.delete_ligand(
+        'EXEC_DEFAULT', item_id=ligand("ligand: APR").item_id) == {"FINISHED"}
+    assert bpy.ops.proteinblender.edit_hetero_group(
+        'EXEC_DEFAULT', item_id=ligand("ligand: OCZ").item_id, new_name="EX-527",
+        vs_color=(0.1, 0.2, 0.9, 1.0), vs_by_element=False) == {"FINISHED"}
+    kept = ligand("EX-527")
+    assert bpy.ops.proteinblender.toggle_visibility(item_id=kept.item_id) == {"FINISHED"}
+    bpy.data.objects[kept.object_name].location.x += 0.4
+    # Every ligand follows the piece of the chain it is parented to.
+    pieces = [d.object for d in H.sm().molecules[mid].domains.values()]
+    assert len(pieces) == 2
+    assert sum(len([c for c in p.children if "pb_ligand" in c]) for p in pieces) == 4
+    for index, piece in enumerate(pieces):
+        piece.location.y += 0.3 + index
     other = H.import_local("4bv3.cif.gz", "4bv3_water")
     H.show_groups(other, "water")
+    assert bpy.ops.proteinblender.edit_protein_visuals(
+        'EXEC_DEFAULT', item_id=other, show_ligands=False) == {"FINISHED"}
     _build_outliner()
     assert [r.name for r in bpy.context.scene.outliner_items
             if r.item_type == "HETERO" and r.parent_id == other] == ["Water (123)"]

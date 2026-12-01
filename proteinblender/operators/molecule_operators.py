@@ -296,19 +296,21 @@ def _copy_identifier(scene_manager, source_molecule, base_name=None):
     return f"{stem}{counter}"
 
 
-def _list_copy(context, source_identifier, new_identifier, new_object):
+def _list_copy(context, source_identifier, molecule):
     """Give a copy its own row in the molecule list, carrying the chain names.
 
     The row is where a chain renamed in the PB Outliner keeps its name; a copy
     without one shows "Chain A" whatever its source was called, and has
-    nowhere to keep a rename of its own.
+    nowhere to keep a rename of its own. It is also all of a protein that a
+    saved file keeps: its chains and its domains are read back from it.
     """
     items = context.scene.molecule_list_items
-    item = next((it for it in items if it.identifier == new_identifier), None)
+    item = next((it for it in items if it.identifier == molecule.identifier), None)
     if item is None:
         item = items.add()
-        item.identifier = new_identifier
-        item.object_ptr = new_object
+    item.sync_from_wrapper(molecule)
+    # The domains were made before they had a row to be kept in.
+    molecule._mirror_domains_to_property_group()
     source = next((it for it in items if it.identifier == source_identifier), None)
     if source is not None and source.chain_custom_names:
         item.chain_custom_names = source.chain_custom_names
@@ -392,6 +394,7 @@ def duplicate_molecule(context, source_molecule, base_name=None):
     # 4. Create new MoleculeWrapper
     # We need to create a Molecule object first
     from ..utils.molecularnodes.entities.molecule.molecule import Molecule
+    from ..core.model_morphsets import world_matrix
     from ..core.molecule_wrapper import MoleculeWrapper
 
     # Create a minimal Molecule object wrapping the new protein
@@ -464,6 +467,10 @@ def duplicate_molecule(context, source_molecule, base_name=None):
             domain_data['end'],
             domain_data['name'],
             auto_fill_chain=False,
+            # Parented as its source is. Left to find a parent, a chain copy
+            # became a child of the chain it copies and moved twice as far.
+            parent_domain_id=domain_mapping.get(source_domain.parent_domain_id,
+                                                "NO_AUTO_PARENT"),
         )
 
         # _create_domain_with_params may return a list of domain IDs; take the first one
@@ -528,11 +535,28 @@ def duplicate_molecule(context, source_molecule, base_name=None):
         if hasattr(source_domain, 'copy_number'):
             new_domain.copy_number = source_domain.copy_number
         if hasattr(source_domain, 'original_domain_id'):
-            new_domain.original_domain_id = source_domain.original_domain_id
+            new_domain.original_domain_id = domain_mapping.get(
+                source_domain.original_domain_id, source_domain.original_domain_id)
+        # The pieces of one chain copy stay one chain copy.
+        new_domain.copy_group_name = getattr(source_domain, 'copy_group_name', '') or ''
+        group_id = getattr(source_domain, 'copy_group_id', '') or ''
+        new_domain.copy_group_id = group_id and f"{new_identifier}_{group_id}"
 
         print(f"    ✓ Copied domain '{source_domain.name}' -> '{new_domain_id}'")
 
     # 13. Force scene update to ensure all objects are properly initialized
+    context.view_layer.update()
+
+    # A source turned in quaternions, or carried by a puppet, is not placed by
+    # the transforms copied above: the copy stands where it stands all the same.
+    for source_domain_id, new_domain_id in domain_mapping.items():
+        before = source_molecule.domains[source_domain_id].object
+        after = new_molecule.domains[new_domain_id].object
+        place = world_matrix(before)
+        if max(abs(a - b) for row, other in zip(place, world_matrix(after))
+               for a, b in zip(row, other)) > 1e-5:
+            after.matrix_basis = (world_matrix(after.parent)
+                                  @ after.matrix_parent_inverse).inverted() @ place
     context.view_layer.update()
 
     # 14. Final verification - protein should still be at source location
@@ -555,14 +579,14 @@ def duplicate_molecule(context, source_molecule, base_name=None):
     # source's show.
     try:
         from ..core.hetero_groups import create as create_hetero_groups
-        create_hetero_groups(new_molecule, source=source_molecule)
+        create_hetero_groups(new_molecule, source=source_molecule, domains=domain_mapping)
     except Exception:
         import traceback
         traceback.print_exc()
 
     # 16. Add to scene manager (directly to molecules dict since MoleculeManager doesn't have add_molecule)
     scene_manager.molecules[new_identifier] = new_molecule
-    _list_copy(context, base_id, new_identifier, new_protein_obj)
+    _list_copy(context, base_id, new_molecule)
 
     # 17. Rebuild outliner to show the new protein
     build_outliner_hierarchy(context)

@@ -62,6 +62,16 @@ def show_as(molecule, style: str) -> None:
         domain.style = style
 
 
+def hide_ligands(context, molecule) -> None:
+    """Untick a molecule's ligands in its pencil."""
+    from ..core import hetero_groups
+    from ..utils.scene_manager import build_outliner_hierarchy
+
+    for obj in hetero_groups.group_objects(molecule).get(hetero_groups.LIGAND, ()):
+        hetero_groups.set_shown(obj, False)
+    build_outliner_hierarchy(context)
+
+
 def name_chains(context, molecule, preset) -> None:
     """Call the unit's chains what they are: "Alpha Tubulin", not "Chain A".
 
@@ -111,6 +121,8 @@ def build_filament(context, preset, length: float):
     filament_presets.mark(molecule, preset)
     name_chains(context, molecule, preset)
     show_as(molecule, FILAMENT_STYLE)
+    # Inside the surface, where nothing of them would show.
+    hide_ligands(context, molecule)
 
     # Every setting the Assembly dialog has, so that it can reopen on this
     # filament as it would on one it built itself.

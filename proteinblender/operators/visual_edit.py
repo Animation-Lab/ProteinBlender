@@ -639,12 +639,12 @@ class PROTEINBLENDER_OT_edit_protein_visuals(VisualEditMixin, Operator):
         groups = self._groups(context)
         changed = False
         for field, kind in _SHOW_FIELDS:
-            obj = groups.get(kind)
-            if obj is None or (fields is not None and field not in fields):
+            if fields is not None and field not in fields:
                 continue
-            if hetero_groups.is_shown(obj) != getattr(self, field):
-                hetero_groups.set_shown(obj, getattr(self, field))
-                changed = True
+            for obj in groups.get(kind, ()):
+                if hetero_groups.is_shown(obj) != getattr(self, field):
+                    hetero_groups.set_shown(obj, getattr(self, field))
+                    changed = True
         if changed:
             build_outliner_hierarchy(context)
             self._after_visual_edit(context)
@@ -656,8 +656,8 @@ class PROTEINBLENDER_OT_edit_protein_visuals(VisualEditMixin, Operator):
                                   if molecule is not None else {})
         with _Suspend():
             for field, kind in _SHOW_FIELDS:
-                obj = groups.get(kind)
-                setattr(self, field, obj is not None and hetero_groups.is_shown(obj))
+                setattr(self, field,
+                        any(hetero_groups.is_shown(obj) for obj in groups.get(kind, ())))
         VisualEditMixin.load_visual_state(self, context)
 
     def visual_snapshot(self):

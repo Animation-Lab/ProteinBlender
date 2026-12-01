@@ -794,10 +794,13 @@ def scene_snapshot(include_registry=True):
     # layer). A two-chain Morphset's sources carry their own pivot offsets, so
     # their stale cache reopened with a zero translation while location,
     # rotation, scale, parent and parent inverse all matched.
+    #
+    # And for a ligand hidden by its eye, which has a pivot of its own.
     view_layer = bpy.context.view_layer
     hidden_displays = [obj for obj in scene.objects
                        if (obj.get('pb_morphset_output')
-                           or 'pb_morphset_visibility' in obj)
+                           or 'pb_morphset_visibility' in obj
+                           or 'pb_ligand' in obj)
                        and obj.hide_viewport]
     layer_hidden = [obj for obj in hidden_displays
                     if obj.name in view_layer.objects and obj.hide_get()]

@@ -543,3 +543,40 @@ def test_split_domain_default_name_includes_chain_and_residues(scene, sm, multi_
     # And none fall back to the bare residue-only form.
     assert not any(n.startswith("Residues ") for n in names), \
         f"a domain row still uses the residue-only name: {sorted(names)}"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("how", ["split", "copy_chain", "copy_protein"])
+def test_a_domain_made_of_an_animated_protein_moves_with_it_once(multi_chain, scene, sm, how):
+    """A domain follows the protein as its child. Carrying the protein's keys as
+    well, it left its place and went twice as far."""
+    mid = multi_chain
+    mol = sm.molecules[mid]
+    for frame, x in ((1, 0.0), (20, 2.0)):
+        mol.object.location.x = x
+        mol.object.keyframe_insert("location", frame=frame)
+    scene.frame_set(1)
+    bpy.context.view_layer.update()
+
+    def centers(molecule):
+        bpy.context.view_layer.update()
+        return {did: H.evaluated_atom_positions([d.object]).mean(axis=0)
+                for did, d in molecule.domains.items()}
+
+    whole = H.evaluated_atom_positions([d.object for d in mol.domains.values()])
+    start = {k: whole.min(axis=0) if k == "low" else whole.max(axis=0) for k in ("low", "high")}
+    if how == "split":
+        H.split_domain_from_outliner(mid, "A", 1, 70)
+    elif how == "copy_chain":
+        assert mol.copy_chain("A")
+    else:
+        before = set(sm.molecules)
+        assert bpy.ops.molecule.duplicate_protein(molecule_id=mid) == {'FINISHED'}
+        mol = sm.molecules[(set(sm.molecules) - before).pop()]
+    scene.frame_set(1)
+    first = centers(mol)
+    for place in first.values():
+        assert (place > start["low"] - 1e-3).all() and (place < start["high"] + 1e-3).all()
+    scene.frame_set(20)
+    for did, place in centers(mol).items():
+        assert tuple(place - first[did]) == pytest.approx((2.0, 0.0, 0.0), abs=2e-3), did

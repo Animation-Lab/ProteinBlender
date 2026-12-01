@@ -277,9 +277,20 @@ def reset_scene():
 # Import helpers
 # --------------------------------------------------------------------------
 
+def hetero_object_names(molecule_id: str, label: str) -> list[str]:
+    """The objects behind a protein's Ligands, Ions or Water row: one for the
+    ions or the water, and one for each ligand listed beneath Ligands."""
+    import bpy
+
+    rows = [r for r in bpy.context.scene.outliner_items if r.item_type == "HETERO"]
+    row = next(r for r in rows if r.parent_id == molecule_id and r.name.startswith(label))
+    return [r.object_name for r in rows
+            if r.object_name and (r == row or r.parent_id == row.item_id)]
+
+
 def show_groups(molecule_id: str, *kinds: str) -> None:
     """Tick ``ligands`` / ``ions`` / ``water`` in a protein's pencil, as a user
-    does before any of them is drawn or listed."""
+    does before ions or water are drawn or listed."""
     import bpy
 
     result = bpy.ops.proteinblender.edit_protein_visuals(

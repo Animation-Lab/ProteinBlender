@@ -86,6 +86,7 @@ from .visual_edit import (
 from .hetero_edit import CLASSES as HETERO_EDIT_CLASSES
 from .keyframe_operators import (
     PBHeteroKeyframeRow,
+    PBLigandsKeyframeFolder,
     PuppetKeyframeSettings,  # Must be imported and registered before operators that use it
     PROTEINBLENDER_OT_create_keyframe,
     PROTEINBLENDER_OT_keyframe_select_all_puppets,
@@ -112,6 +113,7 @@ CLASSES = (
     # PropertyGroups must be registered before operators that use them
     PuppetKeyframeSettings,
     PBHeteroKeyframeRow,
+    PBLigandsKeyframeFolder,
     # Operators
     MOLECULE_PB_OT_delete,
     MOLECULE_PB_OT_delete_chain,

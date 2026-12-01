@@ -1,11 +1,11 @@
 """Ligands, ions and water stay out of chains and domains.
 
-Reported on 4BV3 (SIRT3 with NAD and EX-527): the import showed chain A as
-122-2124, "over 2000 residues" for a 270-residue protein. The file numbers the
-protein 122-391, its ligands and ions 1392-1400 and its waters 2001-2124, all
-in author chain A, and the chain range was taken over every residue in the
-chain. The default domain inherited 122-2124, and splitting the chain dragged
-every ligand into whichever domain covered the end.
+4BV3 (SIRT3 with NAD and EX-527) used to import with chain A as 122-2124, for a
+270-residue protein. The file numbers the protein 122-391, its ligands and ions
+1392-1400 and its waters 2001-2124, all in author chain A, and the chain range
+was taken over every residue in the chain. The default domain inherited
+122-2124, and splitting the chain dragged every ligand into whichever domain
+covered the end.
 
 Now a chain is its polymer residues only, domains only ever draw polymer atoms,
 and the ligands and ions get objects of their own, listed under the protein.
@@ -98,9 +98,8 @@ def sirt3(scene):
     return mid
 
 
-def _group_object(scene, mid, label):
-    row = next(it for it in _rows(scene, mid, "HETERO") if it.name.startswith(label))
-    return bpy.data.objects[row.object_name]
+def _group_objects(mid, label):
+    return [bpy.data.objects[name] for name in H.hetero_object_names(mid, label)]
 
 
 @pytest.mark.integration
@@ -125,17 +124,19 @@ def test_domains_draw_only_amino_acids(scene, sm, sirt3):
 
 
 @pytest.mark.integration
-def test_ligands_and_ions_are_children_of_the_protein(scene, sm, sirt3):
+def test_ligands_are_children_of_their_chain_and_ions_of_the_protein(scene, sm, sirt3):
     rows = _rows(scene, sirt3, "HETERO")
     assert [r.name.split(" (")[0] for r in rows] == ["Ligands", "Ions"]
 
     protein = sm.molecules[sirt3].object
-    ligands = _group_object(scene, sirt3, "Ligands")
-    ions = _group_object(scene, sirt3, "Ions")
-    assert ligands.parent == protein and ions.parent == protein
+    chain, = (d.object for d in sm.molecules[sirt3].domains.values())
+    ligands = _group_objects(sirt3, "Ligands")
+    ions = _group_objects(sirt3, "Ions")
+    assert all(obj.parent == chain for obj in ligands)
+    assert all(obj.parent == protein for obj in ions)
 
-    assert _drawn_res_ids([ligands]) == _res_ids_of(LIGAND_NAMES)
-    assert _drawn_res_ids([ions]) == _res_ids_of(ION_NAMES)
+    assert _drawn_res_ids(ligands) == _res_ids_of(LIGAND_NAMES)
+    assert _drawn_res_ids(ions) == _res_ids_of(ION_NAMES)
 
 
 @pytest.mark.integration
@@ -147,24 +148,25 @@ def test_splitting_the_chain_leaves_ligands_alone(scene, sm, sirt3):
 
     drawn = _drawn_res_ids([d.object for d in molecule.domains.values()])
     assert drawn == _polymer_res_ids()
-    assert _drawn_res_ids([_group_object(scene, sirt3, "Ligands")]) == _res_ids_of(LIGAND_NAMES)
+    assert _drawn_res_ids(_group_objects(sirt3, "Ligands")) == _res_ids_of(LIGAND_NAMES)
 
 
 @pytest.mark.integration
 def test_ligand_eye_hides_only_the_ligands(scene, sm, sirt3):
     H.scene_manager_module().build_outliner_hierarchy(bpy.context)
     row = next(it for it in _rows(scene, sirt3, "HETERO") if it.name.startswith("Ligands"))
-    ligands = bpy.data.objects[row.object_name]
+    ligands = _group_objects(sirt3, "Ligands")
     assert bpy.ops.proteinblender.toggle_visibility(item_id=row.item_id) == {"FINISHED"}
-    assert ligands.hide_get()
+    assert len(ligands) == 5 and all(obj.hide_get() for obj in ligands)
     assert not sm.molecules[sirt3].object.hide_get()
     assert all(not d.object.hide_get() for d in sm.molecules[sirt3].domains.values())
 
 
 @pytest.mark.integration
 def test_delete_protein_removes_its_ligand_objects(scene, sm, sirt3):
-    names = [it.object_name for it in _rows(scene, sirt3, "HETERO")]
-    assert names
+    names = [name for label in ("Ligands", "Ions")
+             for name in H.hetero_object_names(sirt3, label)]
+    assert len(names) == 6
     assert bpy.ops.molecule.delete(molecule_id=sirt3) == {"FINISHED"}
     assert not any(bpy.data.objects.get(n) for n in names)
 
@@ -177,9 +179,10 @@ def test_duplicate_protein_gets_its_own_ligands(scene, sm, sirt3):
     H.scene_manager_module().build_outliner_hierarchy(bpy.context)
     rows = _rows(scene, copy_id, "HETERO")
     assert [r.name.split(" (")[0] for r in rows] == ["Ligands", "Ions"]
-    copy_ligands = bpy.data.objects[rows[0].object_name]
-    assert copy_ligands.parent == sm.molecules[copy_id].object
-    assert _drawn_res_ids([copy_ligands]) == _res_ids_of(LIGAND_NAMES)
+    copy_ligands = _group_objects(copy_id, "Ligands")
+    chain, = (d.object for d in sm.molecules[copy_id].domains.values())
+    assert all(obj.parent == chain for obj in copy_ligands)
+    assert _drawn_res_ids(copy_ligands) == _res_ids_of(LIGAND_NAMES)
 
 
 @pytest.mark.integration
@@ -197,7 +200,7 @@ def test_every_assembly_copy_carries_its_ions(scene, sm):
     mid = H.import_local("4ins.pdb", "4ins")
     H.show_groups(mid, "ions")
     molecule = sm.molecules[mid]
-    ions = _group_object(scene, mid, "Ions")
+    ions, = _group_objects(mid, "Ions")
     assert assembly.build_assembly(molecule, "3")
 
     bpy.context.view_layer.update()

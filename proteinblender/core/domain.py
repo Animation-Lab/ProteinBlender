@@ -278,6 +278,9 @@ class DomainDefinition:
             # more: the pivot moved onto the modifier (core/domain_space.py), and
             # it was the sole writer.
             self.object = parent_obj.copy()
+            # It follows the protein as its child: with the protein's keys of
+            # its own, it would move twice as far.
+            self.object.animation_data_clear()
             # Conformations belong to the protein controller. A domain shares
             # its live mesh but must not inherit a second library and retain
             # references to every immutable coordinate mesh.

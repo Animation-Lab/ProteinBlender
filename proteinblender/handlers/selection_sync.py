@@ -212,8 +212,13 @@ def update_outliner_from_blender_selection():
         # Skip puppets - already handled above
         if item.item_type == 'PUPPET':
             continue
+        elif item.item_type == 'HETERO':
+            # The Ligands row stands for every ligand, so it takes all of them.
+            from ..core.hetero_groups import row_objects
+            objects = row_objects(item)
+            item.is_selected = bool(objects) and all(o.name in selected_names for o in objects)
         # For domains and proteins with direct objects
-        elif item.item_type in ['DOMAIN', 'PROTEIN', 'HETERO'] and item.object_name:
+        elif item.item_type in ['DOMAIN', 'PROTEIN'] and item.object_name:
             # Check if the object is selected in the viewport
             if item.object_name in selected_names:
                 item.is_selected = True
@@ -325,8 +330,17 @@ def sync_outliner_to_blender_selection(context, item_id):
                 if item.is_selected:
                     context.view_layer.objects.active = molecule.object
                     
-        elif item.item_type in ('DOMAIN', 'HETERO'):
-            # Select/deselect just the domain (or ligand / ion / water group)
+        elif item.item_type == 'HETERO':
+            # One ligand, all of them, the ions or the water
+            from ..core.hetero_groups import row_objects
+            objects = [o for o in row_objects(item) if o.name in context.view_layer.objects]
+            for obj in objects:
+                obj.select_set(item.is_selected)
+            if objects and item.is_selected:
+                context.view_layer.objects.active = objects[0]
+
+        elif item.item_type == 'DOMAIN':
+            # Select/deselect just the domain
             if item.object_name:
                 obj = bpy.data.objects.get(item.object_name)
                 if obj:

@@ -117,7 +117,8 @@ class MoleculeWrapper:
         """Keep what a domain object carries, before that object is deleted.
 
         Its chain's assembly (once per chain: every piece draws the same one)
-        and its own B-factor motion, by residue range. Anything that deletes a
+        and its own B-factor motion, by residue range. Its ligands are handed to
+        the protein until the edit is over. Anything that deletes a
         domain object itself, rather than through ``_delete_domain_direct``,
         must call this first, inside :meth:`restructuring`.
         """
@@ -125,9 +126,10 @@ class MoleculeWrapper:
         obj = getattr(domain, "object", None) if domain is not None else None
         if obj is None:
             return
-        from . import assembly, thermal_motion
+        from . import assembly, hetero_groups, thermal_motion
         chain = str(domain.chain_id)
         try:
+            hetero_groups.release_ligands(self, obj)
             if chain not in self._carry["assembly"]:
                 state = assembly.capture_build(obj)
                 if state is not None:
@@ -159,16 +161,31 @@ class MoleculeWrapper:
     def restructuring(self):
         """Scope one edit that deletes domain objects and makes new ones.
 
-        Nests: only the outermost one forgets the carried state on the way out.
+        Nests: only the outermost one forgets the carried state on the way out,
+        and gives each ligand to the piece of its chain it now touches most.
         """
         depth = self.__dict__.get("_restructuring_depth", 0)
         self.__dict__["_restructuring_depth"] = depth + 1
+        before = self._domain_spans()
         try:
             yield
         finally:
             self.__dict__["_restructuring_depth"] = depth
             if depth == 0:
                 self.forget_carried_state()
+                if self._domain_spans() != before:
+                    self._settle_ligands()
+
+    def _domain_spans(self):
+        return {domain_id: (domain.start, domain.end)
+                for domain_id, domain in getattr(self, "domains", {}).items()}
+
+    def _settle_ligands(self) -> None:
+        from . import hetero_groups
+        try:
+            hetero_groups.follow_chains(self)
+        except (AttributeError, ReferenceError):
+            pass    # the protein itself is being deleted
 
     def forget_carried_state(self) -> None:
         for kept in self._carry.values():
@@ -2876,6 +2893,11 @@ class MoleculeWrapper:
                     [new_domain.object], moving,
                     thermal_motion.intensity_of(original_domain.object) if moving else None)
 
+        # Its ligands come with it.
+        if original_domain.object is not None and new_domain.object is not None:
+            from . import hetero_groups
+            hetero_groups.copy_ligands(self, original_domain, new_domain_id)
+
         print(f"Created domain copy: {new_domain_id} "
               f"(copy #{copy_number} of {domain_id})")
 
@@ -3071,6 +3093,7 @@ class MoleculeWrapper:
         else:
             self._delete_domain_direct(domain_id)
 
+    @_restructures
     def remove_domain_from_scene(self, domain_id: str):
         """Delete a domain the user deleted: its object, and its atoms with it.
 
@@ -3080,8 +3103,11 @@ class MoleculeWrapper:
         with no row in the PB Outliner to select or delete them by. Its mask
         on the protein object is kept instead, under a name no later domain
         can claim, so the atoms stay gone - in a duplicate and after a save
-        too, since the mask lives in the protein's node tree.
+        too, since the mask lives in the protein's node tree. Its ligands go to
+        what is left of its chain, or with the last of it.
         """
+        from . import hetero_groups
+        hetero_groups.part_with(self, domain_id)
         self._retire_domain_mask_nodes(domain_id)
         self.domains[domain_id].cleanup()
         del self.domains[domain_id]

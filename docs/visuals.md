@@ -32,7 +32,8 @@ Each row opens the dialog that suits it:
 | Protein | **Edit Protein** | Visual Set-up for the whole molecule, and which of its ligands, ions and water to show |
 | Chain | **Edit Chain** | chain name, domain layout, and Visual Set-up |
 | Domain | **Edit Domain** | domain name and Visual Set-up |
-| Ligands, Ions or Water | **Edit Ligands / Ions / Water** | color, representation and size |
+| One ligand | **Edit Ligand** | its name, color, representation and size |
+| Ligands, Ions or Water | **Edit Ligands**, **Edit Ions** or **Edit Water** | color, representation and size of all of them |
 
 ## Changing Colors
 
@@ -80,18 +81,44 @@ list while the parts disagree; it is not a style you can choose.
 
 ## Ligands, Ions and Water
 
-A protein imports without its ligands, ions and water molecules on screen.
-To show them:
+A protein imports with its ligands on screen, and without its ions and water molecules.
+To show or hide a kind:
 
 1. Click the **pencil** on the protein's row
-2. Under **Show**, tick **Ligands**, **Ions** or **Water**
+2. Under **Show**, tick or untick **Ligands**, **Ions** or **Water**
 
 The number beside each is how many the structure has, and only the kinds it has are listed.
 Ticking one draws it and adds its row beneath the protein in the Protein Outliner, with a color swatch, a pencil and an eye of its own.
-Its color, representation, size and visibility can be keyframed from **Create Keyframe**.
+Unticking takes it off the screen and out of the list, and keeps its look and keyframes for when you tick it again.
+A filament starts with its ligands unticked, as they are inside its surface.
+
+### Each ligand
+
+Beneath the **Ligands** row is a row for each ligand, named for its residue code in the PDB file: `ligand: NAD`.
+Where a code occurs more than once, the chain and residue number tell them apart: `ligand: HEM A 142`.
+Sugars that are linked to each other are one ligand: `ligand: NAG-NAG-BMA`.
+Hover over a ligand's name for its full chemical name and where it is.
+
+Every ligand has its own:
+
+- **swatch**: its color
+- **pencil**: its name, color, representation and size
+- **trash**: deletes it, and Undo brings it back
+- **checkbox**: selects it in the viewport, where it can be moved or turned about its own center
+- **eye**: hides or shows it
+
+The **Ligands** row's own swatch, pencil, checkbox and eye act on all of them at once.
+
+Color, size and visibility can be keyframed from **Create Keyframe**, for all of a protein's ligands at once or, under the arrow on its Ligands row, one by one.
 Water and ions start in the one color their swatch shows; ions can be colored by element from their pencil instead.
 A ligand is colored by element, and its swatch is the color of its carbons.
-Unticking takes it off the screen and out of the list, and keeps its look and keyframes for when you tick it again.
+
+A ligand follows its chain: it moves, turns and hides with the chain, whether you move it by hand, with keyframes, in a puppet or in a pose, and it is copied and deleted with it.
+In a chain split into domains it follows the domain it touches most, and sugars in a chain of their own follow the protein chain they are attached to.
+Hover over a ligand's name to see which one that is.
+You can still move a ligand by itself; it follows its chain from where you put it.
+Ions and water follow the whole protein.
+A protein saved with an earlier version keeps its ligands in one row; import it again to have a row for each.
 
 Water stays where the structure file puts it: it moves with the protein, but not between conformations.
 A protein imported with an earlier version has no water stored, so import it again to show it.

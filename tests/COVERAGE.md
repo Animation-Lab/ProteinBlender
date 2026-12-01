@@ -1804,30 +1804,30 @@ on a membrane whose typical gap was 0.28 nm.
   A style's node group is appended from MolecularNodes the first time a file uses it, through `bpy.ops.wm.append`, which deselects every object; the Cytoskeleton Subunits panel follows a selected filament, so it went away from under the mouse after one change.
   `visual_style.style_tree` now puts the selection and the active object back; `test_filament_colors.py::test_a_first_use_of_a_style_keeps_the_filament_selected` was red with the chain deselected.
   It now first-uses Sticks: an actin import brings Spheres in with its Ions object (below).
-- **Ligands, ions and water are not chain residues** (reported 2026-11-24: 4BV3 "imports with over 2000 bases ... it should be closer to 200"; "when splitting chain/domain we should only be concerned with amino acids ... make the non-amino acids as children of the protein").
+- **Ligands, ions and water are not chain residues** (2026-11-24).
   4BV3 numbers its protein 122-391, ligands/ions 1392-1400 and waters 2001-2124, all in author chain A; the chain range spanned every residue, so chain A (and its auto domain) read 122-2124 and a split dragged every ligand into the last domain.
   A chain's range is now its amino-acid/nucleotide residues; domains draw only `pb_group == 0` atoms (`hetero_groups.add_polymer_gate`); Ligands / Ions / Water are objects of their own parented to the protein, with `HETERO` outliner rows and eyes; assemblies, filaments, Realize Copies and Duplicate carry them.
   (Water had an entry in the code but never an object: MolecularNodes drops it on import. The checkboxes entry below brings it in.)
   `test_hetero_groups.py` reads the mmCIF text (ATOM vs HETATM) as ground truth and was red on the old code with `(122, 2124) != (122, 391)`; `::test_every_assembly_copy_carries_its_ions` (4INS assembly 3, three placements of its zincs) was red (`0 == 3`) without the assembly wiring. The `ligand_groups` save/load case covers a split chain with its Ligands row hidden.
   Range expectations that pinned the old contract were corrected from the files' ATOM records: 1UBQ A 1-76 (not 134), 4HHB A 1-141 / B 1-146, 1ATN A to 372 (373 Ca, 375 ATP), 1STM B 17-157.
 
-- **Ligands, ions and water can be restyled and keyframed** (requested 2026-11-24: "would there be a reason to change the style on these?" ... "make sure these are keyframe-able too (so people can keyframe the hidden/visible/color etc state of these)").
+- **Ligands, ions and water can be restyled and keyframed** (2026-11-24).
   The pencil on a `HETERO` row (`proteinblender.edit_hetero_group`) offers only styles that draw something (ligands: ball and stick, sticks, spheres, surface; ions and water: spheres), color by element or solid, and a Size that scales every style's radii through one keyable Value node. Create Keyframe lists each group in a section of its own (`hetero_items`, not new fields on `PuppetKeyframeSettings`: Blender requires every field of a dict row, and adding two broke 25 existing scripted callers) with Visibility, Color and Size toggles; the eye also sets `hide_viewport`/`hide_render` so visibility is animatable.
   `test_hetero_styles.py` reads drawn geometry (res_id, atomic_number, Color, positions) and the mmCIF text; all 10 were red before the operator and keyframe channels existed. Single-atom ions measure Size exactly (nitrate's width does not scale). The `ligand_groups` save/load case now also carries restyled, recolored, resized and keyed groups.
 
-- **Ligands / Ions / Water rows have a color swatch** (requested 2026-11-24: "the ligands and ions don't have a color swatch that can quickly be changed in the PB outliner").
+- **Ligands / Ions / Water rows have a color swatch** (2026-11-24).
   `HETERO` joins `outliner_colors.COLORABLE_TYPES`; a pick goes through `hetero_groups.set_color`, keeping by-element mode (only what was drawn in the carbon color changes), and the swatch reads the group's own color (`_sync_group_swatch`), following pencil edits too. `test_hetero_styles.py::*swatch*` were red (no swatch, no recolor, stale swatch); the protein-swatch check reads the domain's point cloud, which the helper first skipped and so passed vacuously.
 
-- **Ligands / Ions / Water import in their protein's style** (requested 2026-11-24: "all the styles should be the same on import (surface) rather than some ball and stick etc.").
+- **Ligands / Ions / Water import in their protein's style** (2026-11-24).
   `hetero_groups.import_style` gives a new group its protein's style; Cartoon and Ribbon trace a backbone the groups lack, so those fall back to Ball and Stick (ligands) and Spheres (ions, water). A probe showed every other style draws ions (a lone ion as a sphere), so all four are offered for every kind. `test_hetero_styles.py::test_groups_import_in_the_proteins_style` (surface, spheres, sticks, ball and stick) was red; the fallback cases guard Cartoon/Ribbon.
 
-- **Ligands, ions and water start off, with a checkbox each in the protein's pencil** (requested 2026-11-29: "when you click the 'edit' icon there is a checkbox for show ligands, show ions, show water? That way the person has a path to do so but it does not pollute their viewer by default"; "start all 3 unticked").
+- **Ligands, ions and water have a checkbox each in the protein's pencil** (2026-11-29; all three started off, until each ligand got a row of its own, below).
   `edit_protein_visuals` has `show_ligands` / `show_ions` / `show_water`; `hetero_groups.set_shown` turns a Switch on the group's own node tree (not hide flags, which leave a hidden object's matrix stale for assemblies and fight the eye's keyframes), and `_add_hetero_rows` lists only what is ticked. A duplicate, and a protein Realize Copies makes, keeps its source's ticks and looks; plain realized copies follow the protein's checkbox (`pb_hetero_copy_of`), and those of an unticked group are made when it is first ticked (`hetero_groups.realize_copies`), so Realize leaves nothing unseen in the scene.
   Water is now kept: `hetero_groups._water_mesh` builds the waters from the unfiltered structure on a mesh of their own, so the protein's atoms, and the atom matching of conformations and alignment, are unchanged.
   `test_hetero_show.py` reads the mmCIF and PDB text for which residues, how many and where; 16 were red on the old code (`['Ligands', 'Ions'] == []` on import, no checkboxes, no water). Two more problems were found by its later cases and were red before they were fixed: the waters' chains were numbered apart from the protein's, so an assembly of some chains drew another chain's waters (`::test_part_of_a_protein_draws_only_its_own_waters[...-A]`, 56 waters for 49), and ticking brought back a group whose realized copies replace it (`::test_waters_realized_inside_a_protein_follow_its_tick`, 788 waters for 460).
   The `ligand_groups` save/load case has a second protein showing only its water. `--scenario hetero-show` clicks the three checkboxes with the mouse in a real window, then OK, undo, redo and reopen.
 
-- **Water and ions were not drawn in their swatch's color, and a new color changed nothing** (reported 2026-11-29: "it's not the color that it shows in the PB Outliner. And when I try to change it in the PB outliner, it does not change").
+- **Water and ions were not drawn in their swatch's color, and a new color changed nothing** (2026-11-29).
   A group was colored by element, where its color goes on carbons only; water and most ions have none, so water was drawn oxygen red under a blue swatch.
   Water and ions (and ligands with no carbon) now start in one color, the swatch's; a pick in by-element mode with no carbon to take it colors every atom; the swatch is the "mixed" grey while ions are colored by element; and the pencil offers Color by Element only where there is more than one element, with its color field greyed while it would do nothing.
   `test_hetero_show.py::test_the_swatch_is_the_color_drawn` (five styles, water and ions) and the color tests after it read the colors Blender draws; 15 of the 16 were red (`(0.8, 0.161, 0.16)` for a swatch of `(0.35, 0.65, 1)`), and the sixteenth keeps a ligand's swatch on its carbons alone. The earlier color tests all turned Color by Element off first, which is why they missed it.
@@ -2482,3 +2482,27 @@ The field is part of the form, so OK now does what Download would have done with
 - **A force field on an object with no geometry opened a gap at the membrane's origin**, where the bounds of nothing are.
 - **Moving a protein with a force field switched on every geometry-nodes modifier of every membrane**, the user's own included.
   The three are covered in `test_membrane_targets.py`.
+
+- **Each ligand is a child of its own, shown on import and named from the PDB** (2026-12-01).
+  A protein's ligands were one object and one row, off until ticked, so one of them could not be hidden, deleted, recolored or moved without the rest.
+  `hetero_groups.ligands_of` numbers them on the mesh (`pb_ligand`), one per residue or per chain of linked sugars, and each gets an object, a row under Ligands (swatch, pencil with a name, trash, checkbox, eye) and a line in Create Keyframe; the Ligands row has no object and acts on them all.
+  `test_ligands.py` reads the PDB and mmCIF text (codes, chains, numbers, coordinates) against what Blender draws for 4BV3, 4HHB, 1ATN (as PDB and as mmCIF), 1AKE and 1UBQ; 32 of its first 34 cases were red on the old code, and each piece was then broken in turn to see its case fail.
+  The mmCIF of 1ATN has no bonds between its sugars and the PDB file does, so both are there.
+  Found on the way: a copy of an animated protein gave its groups the protein's animation as well, so they moved twice as far (`::test_a_copy_of_an_animated_protein_carries_its_ligands_once`), and a hidden subunit left its ligands drawn, in an assembly and realized (`::test_a_hidden_subunit_takes_its_ligands_with_it`).
+  A protein duplicated, or realized into copies, after its file was reopened lost its ligands, ions and water: the copy's atoms were sorted again without the structure they came from, and no protein was found among them (`::test_a_copy_made_after_reopening_the_file_has_the_groups`).
+  Create Keyframe drew an empty box under the ligands of a scene with nothing else to key (the `hetero-show` lane).
+  A file saved with one Ligands object keeps it (`::test_a_file_with_one_ligands_object_still_works`).
+  The `ligand_groups` save/load case has a ligand renamed, moved and colored, one deleted and the rest hidden, and `--scenario hetero-show` does the same in a real window.
+
+- **A ligand follows its chain** (2026-12-01).
+  Ligands were children of the protein, so moving a chain left its ligand behind and deleting one kept it.
+  Each is parented to its chain's object now (`hetero_groups.follow_chains`), or to the domain it touches most while the chain is split; sugars in a chain of their own go with the protein chain they touch.
+  `test_ligands_follow_chain.py` works out from the PDB text which chain and which residues each ligand of 4HHB and 1ATN touches, and looks at what Blender draws: a chain moved, keyed, in a puppet, hidden, split, merged, re-cut, deleted (its row, a piece of it, with X), copied, in a symmetry of its own and realized, a new pivot on either, the file reopened, and a file whose ligands are the protein's children.
+  33 of its first 38 cases were red on the old code, and each piece was then broken in turn to see a case fail.
+  `--scenario hetero-show` drags a chain with G and deletes one with X in a real window, with undo.
+- **A domain made of an animated protein moved twice as far as the protein.**
+  Its object was copied from the protein's with the protein's keys, so splitting or copying a chain, or copying the protein, put the new domains off their place on the next frame (`test_domains.py::test_a_domain_made_of_an_animated_protein_moves_with_it_once`).
+- **A copied protein lost its chains when its file was reopened, and scattered its chain copies.**
+  Its row in the molecule list had no chains and no domains to save, so reopened it listed none; a chain copy of the source became a child of the chain it copies and stood twice as far out, the pieces of a split one fell apart, and a chain turned in quaternions or carried by a puppet stood elsewhere than its source (`test_copy_chain.py::test_a_copied_protein_has_its_chain_copies_where_they_were` and `::test_a_copied_protein_has_its_turned_chains_where_they_were`).
+- **A chain copy's eye did nothing, and its original's hid both** (`test_copy_chain.py::test_a_chain_and_its_copy_have_an_eye_each`).
+- **A chain deleted with X was not noticed**: its protein's row holds the object, so it stays in the file, and the watcher counted the objects in the file (`test_ligands_follow_chain.py::test_a_chain_deleted_in_the_viewport_takes_its_ligand`).

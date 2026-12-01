@@ -36,8 +36,8 @@ _state = {
 
 # Row types that carry a color swatch. DNA/RNA strands and membranes color
 # through their own builders; puppets have no color of their own. A HETERO row
-# (Ligands / Ions / Water) shows its carbon color, or its solid color when it
-# is not colored by element (core/hetero_groups.py).
+# (a ligand, all of them, the ions or the water) shows its carbon color, or its
+# solid color when it is not colored by element (core/hetero_groups.py).
 COLORABLE_TYPES = ('PROTEIN', 'CHAIN', 'DOMAIN', 'MORPH_MEMBER', 'HETERO')
 
 
@@ -68,7 +68,8 @@ def palette_for_row(item):
 def palette_description(item):
     count = len(palette_for_row(item))
     domains = item.row_domain_count
-    noun = "domain" if domains == 1 else "domains"
+    noun = "ligand" if item.item_type == 'HETERO' else "domain"
+    noun += "" if domains == 1 else "s"
     if count <= 1:
         return "Click to set a shared color"
     text = f"Multiple colors across {domains} {noun}. Click to set a shared color"
@@ -112,9 +113,8 @@ def apply_row_color(item, context):
     elif item.item_type == 'HETERO':
         # Keeps the group's mode: by element, only its carbons take the color
         # (with no carbons, every atom does).
-        from .hetero_groups import set_color
-        obj = bpy.data.objects.get(item.object_name) if item.object_name else None
-        if obj is not None:
+        from .hetero_groups import row_objects, set_color
+        for obj in row_objects(item):
             set_color(obj, color)
     elif item.item_type == 'MORPH_MEMBER':
         from .morphsets import row_member
@@ -170,7 +170,8 @@ def sync_outliner_colors(context=None):
 
 
 def _sync_group_swatch(item):
-    """A Ligands / Ions / Water swatch shows the one color the group is in.
+    """A ligand, ion or water swatch shows the one color its atoms are in, and
+    the Ligands row's shows each color its ligands are in.
 
     Read from the group's own nodes: by element that is the carbon color, which
     the generic reader would not find on a group tree. By element with no
@@ -178,14 +179,14 @@ def _sync_group_swatch(item):
     while suspended.
     """
     from ..operators.visual_edit import MIXED_COLOR
-    from .hetero_groups import get_color, shows_its_color
-    obj = bpy.data.objects.get(item.object_name) if item.object_name else None
-    color = get_color(obj) if obj is not None else None
-    if color is None:
+    from .hetero_groups import row_objects, swatch_color
+    objects = row_objects(item)
+    palette = list(dict.fromkeys(
+        tuple(round(float(c), 4) for c in swatch_color(obj) or MIXED_COLOR) for obj in objects))
+    if not palette:
         return
-    if not shows_its_color(obj):
-        color = MIXED_COLOR
-    item.row_palette_json = json.dumps([[round(float(c), 4) for c in color]])
-    item.row_domain_count = 1
+    color = palette[0] if len(palette) == 1 else MIXED_COLOR
+    item.row_palette_json = json.dumps(palette)
+    item.row_domain_count = len(objects)
     if tuple(round(float(c), 4) for c in item.row_color) != tuple(round(float(c), 4) for c in color):
         item.row_color = color

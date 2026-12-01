@@ -34,6 +34,12 @@ def _symmetry_is_visible(item, view_layer):
     return any(not obj.hide_get(view_layer=view_layer) for obj in objects)
 
 
+def _hetero_is_visible(item, view_layer):
+    """Whether any of a ligand, ion or water row's atoms can be seen."""
+    from ..core.hetero_groups import is_visible, row_objects
+    return any(is_visible(obj, view_layer) for obj in row_objects(item))
+
+
 class PROTEINBLENDER_UL_outliner(UIList):
     """Custom UIList for hierarchical protein display"""
     
@@ -117,6 +123,8 @@ class PROTEINBLENDER_UL_outliner(UIList):
             # This allows collapsing/expanding domains in groups too
             show_expand = item.has_domains or any(
                 r.parent_id == item.item_id for r in context.scene.outliner_items)
+        elif item.item_type == 'HETERO':
+            show_expand = item.has_domains      # Ligands, over each ligand
 
         if show_expand:
             if item.is_expanded:
@@ -378,10 +386,17 @@ class PROTEINBLENDER_UL_outliner(UIList):
                 delete_op.molecule_id = molecule_id
         elif item.item_type == 'HETERO':
             # Edit - representation, color and size of the ligands, ions or
-            # water (operators/hetero_edit.py).
+            # water, and a ligand's name (operators/hetero_edit.py).
+            from ..operators.hetero_edit import is_ligand_row
             edit_op = action("proteinblender.edit_hetero_group", text="", icon='GREASEPENCIL', emboss=False)
             if edit_op:
                 edit_op.item_id = item.item_id
+            if is_ligand_row(item):
+                action("proteinblender.delete_ligand", text="", icon='TRASH',
+                       emboss=False).item_id = item.item_id
+            elif not menu:
+                # Keeps every row's pencil in one column.
+                row.label(text="", icon='BLANK1')
         elif item.item_type == 'PUPPET':
             edit = action('proteinblender.edit_puppet', text='Edit' if menu else '',
                           icon='GREASEPENCIL', emboss=False)
@@ -475,6 +490,8 @@ class PROTEINBLENDER_UL_outliner(UIList):
             return member_visible(context.scene, item.item_id)
         if item.item_type == 'SYMMETRY':
             return _symmetry_is_visible(item, context.view_layer)
+        if item.item_type == 'HETERO':
+            return _hetero_is_visible(item, context.view_layer)
         if not item.object_name:
             # A split chain has no single object — aggregate from its domains.
             if item.item_type == 'CHAIN':
@@ -484,9 +501,6 @@ class PROTEINBLENDER_UL_outliner(UIList):
         obj = bpy.data.objects.get(item.object_name)
         if not obj:
             return True
-        if item.item_type == 'HETERO':
-            from ..core.hetero_groups import is_visible
-            return is_visible(obj, context.view_layer)
 
         try:
             return not obj.hide_get(view_layer=context.view_layer)
@@ -620,6 +634,15 @@ class PROTEINBLENDER_OT_outliner_select(Operator):
             if not has_domains and new_selection_state:
                 # Only chains without domains should select their children (if any)
                 self.select_children(scene, clicked_item.item_id, new_selection_state)
+        elif clicked_item.item_type == 'HETERO':
+            # Ligands ticks each ligand; ticking the last of them ticks it.
+            self.select_children(scene, clicked_item.item_id, new_selection_state)
+            siblings = [r for r in scene.outliner_items
+                        if r.item_type == 'HETERO' and r.parent_id == clicked_item.parent_id]
+            folder = next((r for r in scene.outliner_items if r.item_type == 'HETERO'
+                           and r.item_id == clicked_item.parent_id), None)
+            if folder is not None:
+                folder.is_selected = all(r.is_selected for r in siblings)
         elif clicked_item.item_type == 'PUPPET':
             # Toggle the puppet's selection state first
             clicked_item.is_selected = new_selection_state
@@ -816,6 +839,8 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
             return member_visible(bpy.context.scene, item.item_id)
         if item.item_type == 'SYMMETRY':
             return _symmetry_is_visible(item, view_layer)
+        if item.item_type == 'HETERO':
+            return _hetero_is_visible(item, view_layer)
         if not item.object_name:
             # A split chain has no single object — aggregate from its domains.
             if item.item_type == 'CHAIN':
@@ -824,9 +849,6 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
         obj = bpy.data.objects.get(item.object_name)
         if not obj:
             return True
-        if item.item_type == 'HETERO':
-            from ..core.hetero_groups import is_visible
-            return is_visible(obj, view_layer)
         try:
             return not obj.hide_get(view_layer=view_layer)
         except (ReferenceError, RuntimeError):
@@ -841,7 +863,7 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
             from ..core.outliner_targets import resolve_target
             _, objects = resolve_target(item.parent_id, include_protein_domains=True)
             for obj in objects:
-                self._set_object_visibility(obj, visible, view_layer)
+                self._set_chain_visibility(obj, visible, view_layer)
 
         elif item.item_type in ('PROTEIN', 'DNA_RNA'):
             molecule = scene_manager.molecules.get(item.item_id)
@@ -855,32 +877,10 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
         elif item.item_type == 'CHAIN':
             molecule = scene_manager.molecules.get(item.parent_id)
             if molecule:
-                # Outliner CHAIN items use the *numeric* chain index in
-                # their item_id (e.g. "3b75_001_chain_0"), but the
-                # MoleculeWrapper's domain.chain_id stores the chain
-                # *letter* (e.g. "A"). Translate via the wrapper's
-                # idx_to_label_asym_id_map before comparing, otherwise
-                # the loop matches nothing and the visibility toggle is
-                # a silent no-op.
-                raw = item.item_id.split('_chain_')[-1]
-                chain_letter = None
-                try:
-                    raw_int = int(raw)
-                except ValueError:
-                    raw_int = None
-                if (raw_int is not None
-                        and hasattr(molecule, 'idx_to_label_asym_id_map')
-                        and raw_int in molecule.idx_to_label_asym_id_map):
-                    chain_letter = molecule.idx_to_label_asym_id_map[raw_int]
-                if chain_letter is None:
-                    chain_letter = raw  # already a letter, or no mapping available
+                # The chain's own domains, or a chain copy's.
+                for obj in get_chain_objects(molecule, item):
+                    self._set_chain_visibility(obj, visible, view_layer)
 
-                for domain in molecule.domains.values():
-                    domain_chain = getattr(domain, 'chain_id', None)
-                    if domain_chain is not None and str(domain_chain) == str(chain_letter):
-                        if domain.object:
-                            self._set_object_visibility(domain.object, visible, view_layer)
-                            
         elif item.item_type == 'MORPH_MEMBER':
             from ..core.morphsets import set_member_visible
             set_member_visible(context, item.item_id, visible)
@@ -888,16 +888,15 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
         elif item.item_type == 'HETERO':
             # hide_viewport as well as hide_set: it is the one Blender can
             # keyframe, so a visibility key records what the eye shows.
-            obj = bpy.data.objects.get(item.object_name) if item.object_name else None
-            if obj:
-                from ..core.hetero_groups import set_visible
+            from ..core.hetero_groups import row_objects, set_visible
+            for obj in row_objects(item):
                 set_visible(obj, visible, view_layer)
 
         elif item.item_type in ('DOMAIN', 'MORPHSET', 'MEMBRANE_HOLE'):
             if item.object_name:
                 obj = bpy.data.objects.get(item.object_name)
                 if obj:
-                    self._set_object_visibility(obj, visible, view_layer)
+                    self._set_chain_visibility(obj, visible, view_layer)
                     
         elif item.item_type == 'PUPPET':
             # For puppets, update the controller object
@@ -916,6 +915,13 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
                     # The surface holes hold on to is never itself on show.
                     if not is_surface_guide(child):
                         self._set_object_visibility(child, visible, view_layer)
+
+    def _set_chain_visibility(self, obj, visible, view_layer):
+        """Hide or show a chain's or a domain's object, and its ligands with it."""
+        from ..core.hetero_groups import ligands_on, set_visible
+        self._set_object_visibility(obj, visible, view_layer)
+        for ligand in ligands_on(obj):
+            set_visible(ligand, visible, view_layer)
 
     def _set_object_visibility(self, obj, visible, view_layer):
         """Set both viewport and render visibility on an object."""

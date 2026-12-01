@@ -96,7 +96,7 @@ def realize_assembly(context, molecule):
 
     if whole is not None:
         _realize_as_proteins(context, molecule, whole, world, result, painted, hidden,
-                             styles)
+                             styles, _ligand_places(molecule, drawn, whole, world))
     else:
         _realize_within_the_protein(context, molecule, drawn, groups, world,
                                     own_atoms, result, hidden, styles)
@@ -165,10 +165,10 @@ def _objects_of(molecule):
 
 
 def _hetero_objects(molecule):
-    """The protein's Ligands / Ions / Water objects (core/hetero_groups.py)."""
-    from ..core.hetero_groups import group_objects
+    """The protein's ligand, ion and water objects (core/hetero_groups.py)."""
+    from ..core.hetero_groups import all_objects
     try:
-        return list(group_objects(molecule).values())
+        return all_objects(molecule)
     except (AttributeError, ReferenceError):
         return []
 
@@ -208,6 +208,21 @@ def _moves_of_the_whole_protein(molecule, drawn, own_atoms):
     if any(not _same_moves(moves, drawn[name]) for name in names[1:]):
         return None
     return moves
+
+
+def _ligand_places(molecule, drawn, moves, world):
+    """``{id of a move: {ligand's name: where that copy drew it}}``.
+
+    A ligand is against its chain in a copy as it is in the original, unless it
+    was moved after the assembly was built: a copy is placed in its object's own
+    frame. One that is hidden is drawn nowhere, and goes with its chain.
+    """
+    from ..core.hetero_groups import is_ligand, is_visible
+    ligands = {obj.name: drawn[obj.name] for obj in _hetero_objects(molecule)
+               if is_ligand(obj) and is_visible(obj)
+               and [m.site for m in drawn.get(obj.name, ())] == [m.site for m in moves]}
+    return {id(move): {name: mine[index].matrix @ world[name] for name, mine in ligands.items()}
+            for index, move in enumerate(moves)}
 
 
 # ---------------------------------------------------------------------------
@@ -309,10 +324,11 @@ def _conceal(target, mapping, source, site, hidden) -> None:
 
 
 def _realize_as_proteins(context, molecule, moves, world, result, painted=None,
-                         hidden=(), styles=None) -> None:
+                         hidden=(), styles=None, ligands=None) -> None:
+    from ..core.hetero_groups import counterparts, stand
     from .molecule_operators import duplicate_molecule
 
-    painted = painted or {}
+    painted, ligands = painted or {}, ligands or {}
     extras, kept = _split_kept(moves)
     # With the original cut away there is no copy for it to stay as, so it
     # becomes the first of the ones that are left rather than a hidden extra.
@@ -334,6 +350,7 @@ def _realize_as_proteins(context, molecule, moves, world, result, painted=None,
         # animation it would be carried back onto the source at the next frame.
         copy.object.animation_data_clear()
         _stand(context, molecule, copy, mapping, world, move)
+        stand(counterparts(molecule, copy), ligands.get(id(move), {}))
         _paint(copy, mapping, molecule, move.site, painted)
         _restyle(copy, mapping, molecule, move.site, styles)
         _conceal(copy, mapping, molecule, move.site, hidden)
@@ -342,6 +359,7 @@ def _realize_as_proteins(context, molecule, moves, world, result, painted=None,
 
     if first is not None:
         _stand(context, molecule, molecule, own, world, first)
+        stand(counterparts(molecule, molecule), ligands.get(id(first), {}))
     _paint(molecule, own, molecule, original_site, painted)
     _restyle(molecule, own, molecule, original_site, styles)
     # Last, so no copy was made from an original already hidden.
@@ -353,11 +371,15 @@ def _realize_as_proteins(context, molecule, moves, world, result, painted=None,
 # ---------------------------------------------------------------------------
 
 def _hide(obj) -> None:
+    """Hide an object as its eye does: a chain's ligands with it."""
+    from ..core.hetero_groups import ligands_on, set_visible
     obj.hide_render = True
     obj.hide_set(True)
+    for ligand in ligands_on(obj):
+        set_visible(ligand, False)
 
 
-def _settle_originals(objects, moves, world):
+def _settle_originals(objects, moves, world, ligands):
     """Deal with originals the assembly did not draw in place.
 
     Drawn only elsewhere, an original moves to the first of those places;
@@ -372,8 +394,15 @@ def _settle_originals(objects, moves, world):
             _hide(obj)
         return extras
     for obj in objects:
-        obj.matrix_world = extras[0].matrix @ world[obj.name]
+        _stand_at(obj, obj, extras[0], world, ligands)
     return extras[1:]
+
+
+def _stand_at(original, obj, move, world, ligands) -> None:
+    """Put ``obj`` where ``original`` was drawn under ``move``, its ligands too."""
+    from ..core.hetero_groups import counterparts, stand
+    obj.matrix_world = move.matrix @ world[original.name]
+    stand(counterparts(original, obj), ligands[id(move)])
 
 
 def _original_site(moves):
@@ -437,15 +466,15 @@ def _realize_within_the_protein(context, molecule, drawn, groups, world,
         done.update(piece_ids)
         originals = [piece.object for _, piece in pieces]
         original_site = _original_site(reached[domain_id])
-        for move in _settle_originals(originals, reached[domain_id], world):
+        ligands = _ligand_places(molecule, drawn, reached[domain_id], world)
+        for move in _settle_originals(originals, reached[domain_id], world, ligands):
             new_ids = molecule.copy_chain(str(domain.chain_id))
             if len(new_ids) != len(originals):
                 logger.warning("could not copy chain %s for a realized copy",
                                domain.chain_id)
                 continue
             for original, new_id in zip(originals, new_ids):
-                molecule.domains[new_id].object.matrix_world = (
-                    move.matrix @ world[original.name])
+                _stand_at(original, molecule.domains[new_id].object, move, world, ligands)
             _restyle_domains(molecule, new_ids, move.site, styles)
             _conceal_hidden(molecule, new_ids, move.site, hidden)
             result.domains.extend(new_ids)
@@ -459,13 +488,14 @@ def _realize_within_the_protein(context, molecule, drawn, groups, world,
             continue
         original = molecule.domains[domain_id].object
         original_site = _original_site(moves)
-        for move in _settle_originals([original], moves, world):
+        ligands = _ligand_places(molecule, drawn, moves, world)
+        for move in _settle_originals([original], moves, world, ligands):
             new_id = molecule.copy_domain(domain_id)
             if not new_id:
                 logger.warning("could not copy domain %s for a realized copy",
                                domain_id)
                 continue
-            molecule.domains[new_id].object.matrix_world = move.matrix @ world[original.name]
+            _stand_at(original, molecule.domains[new_id].object, move, world, ligands)
             _restyle_domains(molecule, [new_id], move.site, styles)
             _conceal_hidden(molecule, [new_id], move.site, hidden)
             result.domains.append(new_id)
@@ -485,13 +515,14 @@ def _realize_within_the_protein(context, molecule, drawn, groups, world,
         if not kept:
             _hide(protein)
 
-    from ..core.hetero_groups import realize_copies
+    from ..core.hetero_groups import home_domain, realize_copies
 
-    # Ligands, ions and water have no row to copy either: each copy of them
-    # becomes a plain object where it was drawn, like the protein's own atoms.
-    # It follows the group's checkbox in the protein's pencil.
+    # Ions and water have no row to copy either: each copy of them becomes a
+    # plain object where it was drawn, like the protein's own atoms. It follows
+    # the group's checkbox in the protein's pencil. A ligand was moved, hidden
+    # and copied with its chain.
     for obj in _hetero_objects(molecule):
-        if obj.name not in drawn:
+        if obj.name not in drawn or home_domain(molecule, obj) is not None:
             continue
         extras, kept = _split(drawn[obj.name])
         home = world[obj.name].inverted()

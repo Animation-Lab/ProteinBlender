@@ -67,7 +67,8 @@ python tests/run_ui_tests.py --scenario assembly-from-id --blender "<path-to-ble
 # The 1STM capsid: split and re-cut chain B, color it, press the pencils, Realize Copies, split a copy
 python tests/run_ui_tests.py --scenario assembly-split --blender "<path-to-blender>"
 
-# The protein pencil's Show checkboxes: click Ligands, Ions and Water on and off, OK, undo, redo, reopen, color the water
+# The protein pencil's Show checkboxes: click Ligands, Ions and Water on and off, OK, undo, redo, reopen, color the water;
+# then one ligand: rename, recolor, hide, delete, undo, and find it in Create Keyframe
 python tests/run_ui_tests.py --scenario hetero-show --blender "<path-to-blender>"
 
 # Reopen the example produced by the model-morphsets scenario and edit its keys

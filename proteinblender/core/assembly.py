@@ -248,8 +248,8 @@ def _target_objects(molecule) -> List[bpy.types.Object]:
     # core/hetero_groups.py); every copy of the protein carries them too, as
     # it did when they rode inside the chain domains.
     try:
-        from .hetero_groups import group_objects
-        for obj in group_objects(molecule).values():
+        from .hetero_groups import all_objects
+        for obj in all_objects(molecule):
             if obj not in targets:
                 targets.append(obj)
     except (AttributeError, ReferenceError):
@@ -843,8 +843,9 @@ def _wire_assembly_into(obj, group, molecule, assembly_id, operators,
                         sites=None) -> bool:
     """Respect the deposited chain membership on each placement."""
     domain = next((d for d in molecule.domains.values() if d.object == obj), None)
-    if domain is not None:
-        chain = molecule._resolve_chain_socket_name(domain.chain_id)
+    chain = (molecule._resolve_chain_socket_name(domain.chain_id) if domain is not None
+             else _chain_of_ligand(obj))
+    if chain is not None:
         chosen = [op for op in operators if not isinstance(op, AssemblyOperator) or chain in op.chain_ids]
         # The numbering belongs to the whole list; a chain that only some
         # placements draw is numbered by its own.
@@ -866,6 +867,14 @@ def _wire_assembly_into(obj, group, molecule, assembly_id, operators,
     node[_ASSEMBLY_ID_KEY] = str(assembly_id)
     _sync_styles_of(molecule, obj)
     return True
+
+
+def _chain_of_ligand(obj):
+    """The chain a ligand's atoms are all of, or None for anything else."""
+    from . import hetero_groups
+    index = hetero_groups.chain_index(obj)
+    chains = list(obj.get('chain_ids', []))
+    return chains[index] if index is not None and 0 <= index < len(chains) else None
 
 
 def _build_points_object(obj, molecule, assembly_id, operators, sites=None):
@@ -1597,6 +1606,29 @@ def _assembly_datablocks(molecule):
         points.update(obj for obj in bpy.data.objects if obj.get(_ASSEMBLY_OWNER_KEY) == owner)
         trees.update(tree for tree in bpy.data.node_groups if tree.get(_ASSEMBLY_OWNER_KEY) == owner)
     return points, trees
+
+
+def forget_object(obj) -> None:
+    """Take one object out of its protein's assembly, before it is deleted."""
+    group = _node_group_of(obj)
+    if group is None:
+        return
+    points, trees = set(), set()
+
+    def visit(tree):
+        if tree is None or tree in trees:
+            return
+        trees.add(tree)
+        points.update(cloud for cloud, _ in _point_clouds(tree) if cloud is not None)
+        for node in tree.nodes:
+            if node.type == 'GROUP' and node.node_tree and node.node_tree.get(_ASSEMBLY_OWNER_KEY):
+                visit(node.node_tree)
+
+    for node in _existing_assembly_nodes(group):
+        visit(node.node_tree)
+    while _existing_assembly_nodes(group):
+        _unlink_and_remove(group, _existing_assembly_nodes(group)[0])
+    _purge_assembly_datablocks(points, trees)
 
 
 def _purge_assembly_datablocks(points, trees) -> None:

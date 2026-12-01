@@ -1458,6 +1458,15 @@ def purge_orphaned_molecules(verbose: bool = True) -> int:
         if scene is None:
             return 0
         removed = _remove_invalid_wrappers(scene_manager, scene)
+        # A chain deleted in the viewport takes its ligands, and a ligand deleted
+        # there goes from its protein's list alone.
+        from ..core.hetero_groups import settle_orphans
+        ligand_gone = settle_orphans(scene_manager.molecules)
+        ligand_gone = ligand_gone or any(row.item_type == 'HETERO' and row.object_name
+                                         and row.object_name not in bpy.data.objects
+                                         for row in scene.outliner_items)
+        if ligand_gone and not removed:
+            build_outliner_hierarchy(bpy.context)
         if removed:
             if getattr(scene_manager, "active_molecule", None) in removed:
                 scene_manager.active_molecule = None
@@ -1473,7 +1482,12 @@ def purge_orphaned_molecules(verbose: bool = True) -> int:
 
 
 # Object-count baseline for the depsgraph-based deletion detector.
-_object_count_cache = [-1]
+_object_count_cache = [None]
+
+
+def _object_counts(scene):
+    """(objects in the file, the scene, objects in it)."""
+    return len(bpy.data.objects), scene.name, len(scene.objects)
 
 
 def _deferred_molecule_purge():
@@ -1489,14 +1503,15 @@ def detect_deleted_molecules(scene, depsgraph):
 
     A depsgraph handler must not modify data, so this only watches for the
     object count dropping (something was deleted) and defers the actual
-    purge to a one-shot timer. The common case — no deletion — costs a
-    single len() and an int compare.
+    purge to a one-shot timer. The common case - no deletion - costs two
+    len() and as many int compares. A deleted chain stays in the file, held by
+    its protein's list row, so the scene's own count is watched as well.
     """
     try:
-        count = len(bpy.data.objects)
-        prev = _object_count_cache[0]
+        count, prev = _object_counts(scene), _object_count_cache[0]
         _object_count_cache[0] = count
-        if 0 <= prev and count < prev:
+        if prev is not None and (count[0] < prev[0]
+                                 or (count[1] == prev[1] and count[2] < prev[2])):
             if not bpy.app.timers.is_registered(_deferred_molecule_purge):
                 bpy.app.timers.register(_deferred_molecule_purge,
                                         first_interval=0.0)
@@ -1521,6 +1536,10 @@ def _deferred_reconstruct_on_load():
         if scene is not None:
             scene_manager = ProteinBlenderScene.get_instance()
             restored = _reconstruct_wrappers_from_properties(scene_manager, scene)
+            # A file can have been saved with its ligands on the protein itself.
+            from ..core.hetero_groups import follow_chains
+            for molecule in scene_manager.molecules.values():
+                follow_chains(molecule)
             if restored:
                 build_outliner_hierarchy(bpy.context)
             # Membrane targets are stable protein/chain/domain IDs. Their
@@ -1535,7 +1554,8 @@ def _deferred_reconstruct_on_load():
     except Exception as e:
         print(f"[ProteinBlender] reconstruct on load failed: {e}")
     # Re-baseline the deletion detector now the registry matches the file.
-    _object_count_cache[0] = len(bpy.data.objects)
+    _object_count_cache[0] = (_object_counts(bpy.context.scene)
+                              if getattr(bpy.context, "scene", None) else None)
     return None  # returning None unregisters the timer
 
 
@@ -1548,7 +1568,7 @@ def purge_orphaned_molecules_on_load(_dummy):
     load_post handler (notably reset_scene_manager_on_load, which clears the
     registry) has completed, regardless of handler registration order.
     """
-    _object_count_cache[0] = -1  # reset the baseline for the new file
+    _object_count_cache[0] = None  # reset the baseline for the new file
     if not bpy.app.timers.is_registered(_deferred_reconstruct_on_load):
         bpy.app.timers.register(_deferred_reconstruct_on_load, first_interval=0.0)
     purge_orphaned_molecules()
@@ -1684,44 +1704,75 @@ def _add_symmetry_item(context, scene, molecule, molecule_id, mol_object,
     return item
 
 
-def _add_hetero_rows(scene, context, molecule, molecule_id, depth, selection_states):
+#: A protein with more ligands than this lists them closed.
+_LIGANDS_LISTED_OPEN = 10
+
+
+def _add_hetero_rows(scene, context, molecule, molecule_id, depth, selection_states,
+                     expansion_states):
     """Add a row for each of a protein's Ligands / Ions / Water that is ticked in
-    its pencil (see core/hetero_groups)."""
+    its pencil, and one beneath Ligands for each ligand (see core/hetero_groups)."""
     try:
         from ..core import hetero_groups
-        objects = hetero_groups.group_objects(molecule)
-        if not objects:
+        groups = hetero_groups.group_objects(molecule)
+        if not groups:
             return
         counts = hetero_groups.counts(molecule)
     except Exception:
+        logger.exception("could not list the ligands, ions and water of %s", molecule_id)
         return
     protein_name = getattr(molecule, 'name', molecule.identifier)
-    for kind in sorted(objects):
-        obj = objects[kind]
-        if not hetero_groups.is_shown(obj):
+
+    def add(item_id, parent_id, name, level, icon, tooltip, obj=None):
+        row = scene.outliner_items.add()
+        row.item_type = 'HETERO'
+        row.item_id, row.parent_id, row.name = item_id, parent_id, name
+        row.object_name = obj.name if obj is not None else ""
+        row.indent_level = level + depth
+        row.icon = icon
+        if obj is not None:
+            row.is_visible = hetero_groups.is_visible(obj, context.view_layer)
+        row.is_selected = selection_states.get(item_id, False)
+        row.tooltip = "\n".join([f"Protein: {protein_name}", *tooltip])
+        return row
+
+    for kind in sorted(groups):
+        objects = [obj for obj in groups[kind] if hetero_groups.is_shown(obj)]
+        if not objects:
             continue    # unticked in the protein's pencil
         key, label, _style, _carbon, icon = hetero_groups.KINDS[kind]
         count = counts.get(kind, 0)
-        row = scene.outliner_items.add()
-        row.item_type = 'HETERO'
-        row.item_id = f"{molecule_id}_hetero_{key.lower()}"
-        row.parent_id = molecule_id
-        row.name = f"{label} ({count})" if count else label
-        row.object_name = obj.name
-        row.indent_level = 1 + depth
-        row.icon = icon
-        try:
-            row.is_visible = not obj.hide_get(view_layer=context.view_layer)
-        except Exception:
-            row.is_visible = True
-        if row.item_id in selection_states:
-            row.is_selected = selection_states[row.item_id]
-        noun = "residue" if count == 1 else "residues"
-        row.tooltip = "\n".join([
-            f"Protein: {protein_name}",
-            f"{label}: {count} {noun}",
-            "Not part of any chain or domain",
-        ])
+        item_id = f"{molecule_id}_hetero_{key.lower()}"
+        name = f"{label} ({count})" if count else label
+        outside = "Not part of any chain or domain"
+        if not hetero_groups.is_ligand(objects[0]):
+            noun = "residue" if count == 1 else "residues"
+            add(item_id, molecule_id, name, 1, icon, [f"{label}: {count} {noun}", outside],
+                objects[0])
+            continue
+        # The ligands' row has no object: it stands for them all.
+        folder = add(item_id, molecule_id, name, 1, icon,
+                     [f"{label}: {count}", "Its controls change them all", outside])
+        folder.has_domains = True
+        folder.is_expanded = expansion_states.get(item_id, count <= _LIGANDS_LISTED_OPEN)
+        folder.is_visible = any(hetero_groups.is_visible(obj, context.view_layer)
+                                for obj in objects)
+        rows = {row.object_name: row.name for row in scene.outliner_items
+                if row.object_name and row.item_type in ('CHAIN', 'DOMAIN')}
+        ids, names = set(), set()
+        for obj in objects:
+            uid = f"{item_id}_{obj[hetero_groups.LIGAND_PROP]}"
+            if obj.get(hetero_groups.COPY_PROP):
+                uid += f".{obj[hetero_groups.COPY_PROP]}"
+            # One duplicated in the viewport has all that its original has.
+            uid = hetero_groups.unique_name(uid, ids)
+            shown = hetero_groups.unique_name(hetero_groups.ligand_name(obj), names)
+            ids.add(uid)
+            names.add(shown)
+            follows = (f"Moves with {rows[obj.parent.name]}" if obj.parent.name in rows
+                       else outside)
+            add(uid, item_id, shown, 2, 'DOT',
+                [shown, *str(obj.get(hetero_groups.INFO_PROP, "")).splitlines(), follows], obj)
 
 
 def build_outliner_hierarchy(context=None):
@@ -2257,10 +2308,11 @@ def build_outliner_hierarchy(context=None):
                         f"Domain Residues: {domain_item.domain_start}-{domain_item.domain_end}",
                     ])
 
-        # Ligands, ions and water: one row per kind, under the protein.
+        # Ligands, ions and water: one row per kind, under the protein, and
+        # one per ligand under the ligands'.
         if not is_nucleic:
             _add_hetero_rows(scene, context, molecule, molecule_id, depth,
-                             item_selection_states)
+                             item_selection_states, item_expansion_states)
     
     # Insert each symmetry directly after its source. Its siblings keep their
     # existing hierarchy; collapsing any ancestor hides the symmetry as well.

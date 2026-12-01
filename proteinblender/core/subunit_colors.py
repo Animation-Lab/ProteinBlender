@@ -214,6 +214,13 @@ def chain_of(molecule, obj) -> Optional[str]:
     return None
 
 
+def ligand_chain(molecule, obj) -> Optional[str]:
+    """The chain letter of the chain a ligand follows."""
+    from .hetero_groups import home_domain
+    domain = home_domain(molecule, obj)
+    return str(domain.chain_id) if domain is not None else None
+
+
 def chain_labels(molecule) -> Dict[str, str]:
     """``{chain letter: what the chain is called}``, as the PB Outliner calls it."""
     import json
@@ -404,8 +411,10 @@ def hidden_keys(molecule) -> set:
 
 
 def hidden_for(molecule, obj, sites, hidden=None):
-    """Which of the copies ``sites`` of ``obj`` are hidden, as a bool array, or None."""
-    chain = chain_of(molecule, obj)
+    """Which of the copies ``sites`` of ``obj`` are hidden, as a bool array, or None.
+
+    A subunit's ligands are hidden with it."""
+    chain = chain_of(molecule, obj) or ligand_chain(molecule, obj)
     if chain is None:
         return None
     if hidden is None:

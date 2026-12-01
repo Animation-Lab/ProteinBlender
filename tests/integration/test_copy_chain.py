@@ -410,3 +410,114 @@ def test_a_chain_copy_is_drawn_in_the_style_of_the_chain_it_copies(scene, sm, si
 
     assert _style_node_trees(molecule.domains[new_ids[0]].object) == drawn
 
+
+
+# --------------------------------------------------------------------------
+# Copying a protein that has chain copies
+# --------------------------------------------------------------------------
+
+def _drawn_domains(mid):
+    """{(range, is a copy): where its atoms are drawn}."""
+    bpy.context.view_layer.update()
+    return {(str(d.chain_id), d.start, d.end, bool(d.is_copy)):
+            H.evaluated_atom_positions([d.object]).mean(axis=0)
+            for d in H.sm().molecules[mid].domains.values()}
+
+
+def _chain_rows(mid):
+    _rebuild_outliner()
+    return sorted((row.name, len(_rows_under(row.item_id))) for row in _rows_under(mid, "CHAIN"))
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("reopened", [False, True])
+def test_a_copied_protein_has_its_chain_copies_where_they_were(scene, sm, multi_chain, tmp_path,
+                                                               reopened):
+    """The copy of a whole protein overlays it, its chain copies included, and
+    lists the same chain rows."""
+    from mathutils import Matrix
+    mid = multi_chain
+    mol = sm.molecules[mid]
+    scene.selected_molecule_id = mid
+    _split_chain_in_two(scene, mol, mid, CHAIN_LETTER)
+    for letter in (CHAIN_LETTER, "C"):
+        row = _chain_row(mid, f"Chain {letter}")
+        assert bpy.ops.molecule.copy_chain(
+            molecule_id=mid, chain_id=_chain_token(mid, row)) == {'FINISHED'}
+    bpy.context.view_layer.update()
+    for domain in mol.domains.values():
+        if domain.is_copy:
+            domain.object.matrix_world = (Matrix.Translation((1, 2, 0))
+                                          @ Matrix.Rotation(0.4, 4, "Y") @ domain.object.matrix_world)
+    places, rows = _drawn_domains(mid), _chain_rows(mid)
+    assert len(places) == 8 and len(rows) == 6
+
+    before = set(sm.molecules)
+    assert bpy.ops.molecule.duplicate_protein(molecule_id=mid) == {'FINISHED'}
+    copy, = set(sm.molecules) - before
+    if reopened:
+        path = str(tmp_path / "copies.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=path)
+        bpy.ops.wm.open_mainfile(filepath=path)
+        H.scene_manager_module()._deferred_reconstruct_on_load()
+    found = _drawn_domains(copy)
+    assert set(found) == set(places)
+    for key, place in places.items():
+        assert abs(found[key] - place).max() < 2e-3, key
+    assert _chain_rows(copy) == rows
+    assert _drawn_domains(mid).keys() == places.keys()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("how", ["quaternion", "puppet"])
+def test_a_copied_protein_has_its_turned_chains_where_they_were(scene, sm, multi_chain, how):
+    """A chain turned in quaternions, or carried off by a puppet."""
+    from mathutils import Matrix, Quaternion
+    mid = multi_chain
+    move = Matrix.Translation((1, 2, 0)) @ Matrix.Rotation(0.4, 4, "Y")
+    if how == "quaternion":
+        obj = next(iter(sm.molecules[mid].domains.values())).object
+        obj.rotation_mode = 'QUATERNION'
+        obj.rotation_quaternion = Quaternion((0, 1, 1), 0.9)
+    else:
+        wanted = {_chain_row(mid, f"Chain {c}").item_id for c in "AB"}
+        for row in scene.outliner_items:
+            row.is_selected = row.item_id in wanted
+        assert bpy.ops.proteinblender.create_puppet('EXEC_DEFAULT', puppet_name="P") == {'FINISHED'}
+        puppet = next(r for r in scene.outliner_items if r.item_type == "PUPPET" and r.controller_object_name)
+        bpy.context.view_layer.update()
+        controller = bpy.data.objects[puppet.controller_object_name]
+        controller.matrix_world = move @ controller.matrix_world
+    places = _drawn_domains(mid)
+    before = set(sm.molecules)
+    assert bpy.ops.molecule.duplicate_protein(molecule_id=mid) == {'FINISHED'}
+    copy, = set(sm.molecules) - before
+    found = _drawn_domains(copy)
+    for key, place in places.items():
+        assert abs(found[key] - place).max() < 2e-3, key
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("split", [False, True])
+def test_a_chain_and_its_copy_have_an_eye_each(scene, sm, multi_chain, split):
+    """The copy's eye did nothing, and the original's hid the copy as well."""
+    mid = multi_chain
+    mol = sm.molecules[mid]
+    scene.selected_molecule_id = mid
+    if split:
+        _split_chain_in_two(scene, mol, mid, CHAIN_LETTER)
+    row = _chain_row(mid, f"Chain {CHAIN_LETTER}")
+    assert bpy.ops.molecule.copy_chain(
+        molecule_id=mid, chain_id=_chain_token(mid, row)) == {'FINISHED'}
+    _rebuild_outliner()
+
+    def hidden(copies):
+        return {d.object.hide_get() for d in mol.domains.values()
+                if str(d.chain_id) == CHAIN_LETTER and d.is_copy is copies}
+
+    copy_row = next(r.item_id for r in _rows_under(mid, "CHAIN") if r.item_id in mol.domains)
+    own_row = _chain_row(mid, f"Chain {CHAIN_LETTER}").item_id
+    for clicked, expected in ((copy_row, ({False}, {True})), (own_row, ({True}, {True})),
+                              (copy_row, ({True}, {False})), (own_row, ({False}, {False}))):
+        assert bpy.ops.proteinblender.toggle_visibility(item_id=clicked) == {'FINISHED'}
+        assert (hidden(False), hidden(True)) == expected, clicked
