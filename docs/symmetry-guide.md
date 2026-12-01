@@ -108,11 +108,11 @@ The structure has to be in the filament's own frame for the radius to be right: 
 
 ### Coloring single subunits
 
-Tick a filament's row in the PB Outliner and the **Cytoskeleton Subunits** panel appears below the outliner.
+Select a filament - tick its row in the PB Outliner, or click it in the 3D Viewport - and the **Cytoskeleton Subunits** panel appears below the outliner.
 It lists every monomer of that filament: "Actin 12", or "Beta Tubulin 3 - Strand 5" for a microtubule, where alpha and beta tubulin are listed apart.
 Each strand is counted up from its minus end, so "Actin 4" is the fourth actin from the pointed end.
-With more than one filament ticked, a picker at the top chooses which one it lists.
-Untick the filament and the panel goes away.
+With more than one filament selected, a picker at the top chooses which one it lists.
+Deselect the filament and the panel goes away.
 
 - Point at a row to find its subunit: it lights up yellow in the 3D Viewport while the mouse is on the row.
 - Tick rows to select subunits, or use **Select All**, **None** and **Invert** above the list.
@@ -123,10 +123,18 @@ Untick the filament and the panel goes away.
 - The color field below the list shows the first selected subunit.
   Change it and every selected subunit takes it at once; there is no button to press.
 - **Clear** gives the selected subunits back the filament's own color.
+- The eye after **Clear** hides every selected subunit at once, and shows them all again.
+  It is closed while all the selected subunits are hidden.
+- The style field beneath draws every selected subunit in another style: Spheres in a Surface filament, say.
+  It shows the first selected subunit's style.
+  Choose the filament's own style to have them follow the filament again, so a later change from the filament's pencil restyles them too.
+  A subunit in a style of its own can still be painted and hidden.
 
-**Realize Copies** keeps every subunit's color, and a hidden subunit becomes a hidden protein that its PB Outliner eye shows again.
+**Realize Copies** keeps every subunit's color and style, and a hidden subunit becomes a hidden protein that its PB Outliner eye shows again.
 
 A painted subunit keeps its color while the filament changes: grow it, shrink it or bend it and the color stays on the same subunit, and one shrunk away gets its color back when it returns.
+A subunit's own style stays with it the same way.
+Styles are not keyframed: a style has no in-between.
 Colors are keyframed with the filament in **Create Keyframe** (see [Keyframing a filament](#keyframing-a-filament)), or one at a time by pointing at a painted subunit's swatch and pressing **I**.
 
 ## Create New Assembly

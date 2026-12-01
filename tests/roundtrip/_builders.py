@@ -168,7 +168,7 @@ def build_biological_assembly():
 
 
 def build_scoped_symmetry():
-    mid = H.import_local("4hhb.pdb", "4hhb")
+    H.import_local("4hhb.pdb", "4hhb")
     chain = next(r.item_id for r in bpy.context.scene.outliner_items
                  if r.item_type == 'CHAIN')
     bpy.context.scene.pb_symmetry_kind = 'C'
@@ -269,6 +269,21 @@ def build_bent_filament():
     scene["pb_rt_hidden_subunit"] = {
         "molecule": molecule.identifier, "key": target,
         "centre": [float(v) for v in gone[0]], "shown": len(shown)}
+
+    # And a third drawn as a Cartoon by the style field, where the rest are
+    # Spheres: a reload must draw it so, where it stood. Read off Blender as
+    # the one copy drawn as a mesh.
+    restyled = f"{min(subunit_colors.present_sites(molecule) - {2, int(target.split(':')[0])})}:A"
+    for row in molecule.object.pb_filament.subunits:
+        row.select = row.name == restyled
+    assert scene.pb_subunit_style == "spheres", scene.pb_subunit_style
+    assert not H.drawn_copy_centres(chain, kind="MESH")
+    scene.pb_subunit_style = "cartoon"
+    (cartoon,) = H.drawn_copy_centres(chain, kind="MESH")
+    assert len(H.drawn_copy_centres(chain)) == len(shown), "restyling changed how many are drawn"
+    scene["pb_rt_restyled_subunit"] = {
+        "molecule": molecule.identifier, "key": restyled,
+        "centre": [float(v) for v in cartoon]}
 
 
 def build_chain_rename():
@@ -595,7 +610,6 @@ def build_morph_linkers():
     # evaluated atoms. The verifier reveals the sources again after reopening
     # (by deleting the Morphset) and checks they come back exactly here,
     # carried by the puppet's move.
-    import numpy as np
     from mathutils import Matrix, Vector
     bpy.context.view_layer.update()
     sources = [d.object for d in H.sm().molecules['saved_morph_ab'].domains.values()
@@ -984,6 +998,48 @@ def build_thermal_morphsets():
         background_color=(.12, .24, .48), preview=False) == {'FINISHED'}
 
 
+def build_ligand_groups():
+    """4BV3: ligands and ions on objects of their own, a split chain, and
+    the Ligands row hidden from the outliner eye."""
+    mid = H.import_local("4bv3.cif.gz", "4bv3")
+    _build_outliner()
+    rows = [it for it in bpy.context.scene.outliner_items
+            if it.item_type == "HETERO" and it.parent_id == mid]
+    assert [r.name.split(" (")[0] for r in rows] == ["Ligands", "Ions"], rows
+    ligand_row_id = rows[0].item_id
+    assert H.split_domain_from_outliner(mid, "A", 122, 250) == {"FINISHED"}
+    assert sorted((d.start, d.end) for d in H.sm().molecules[mid].domains.values()) == \
+        [(122, 250), (251, 391)]
+    _build_outliner()
+    # Ions restyled: bigger, solid color, with visibility / color / size keys.
+    ion_row = next(it for it in bpy.context.scene.outliner_items
+                   if it.item_type == "HETERO" and it.name.startswith("Ions"))
+    ion_row_id, ions = ion_row.item_id, ion_row.object_name
+    assert bpy.ops.proteinblender.edit_hetero_group(
+        'EXEC_DEFAULT', item_id=ion_row_id, vs_size=1.6,
+        vs_color=(0.9, 0.6, 0.1, 1.0), vs_by_element=False) == {"FINISHED"}
+    for frame in (1, 30):
+        bpy.context.scene.frame_set(frame)
+        if frame == 30:
+            assert bpy.ops.proteinblender.edit_hetero_group(
+                'EXEC_DEFAULT', item_id=ion_row_id, vs_size=0.8) == {"FINISHED"}
+        assert bpy.ops.proteinblender.create_keyframe(
+            'EXEC_DEFAULT', frame_number=frame, hetero_items=[{
+                "item_id": ion_row_id, "name": "Ions", "object_name": ions,
+                "use_group": True, "keyframe_visibility": True,
+                "keyframe_color": True, "keyframe_size": True}]) == {"FINISHED"}
+    bpy.context.scene.frame_set(15)
+    # Ligands drawn as sticks, then hidden from the outliner eye.
+    _build_outliner()
+    ligand_row_id = next(it.item_id for it in bpy.context.scene.outliner_items
+                         if it.item_type == "HETERO" and it.name.startswith("Ligands"))
+    assert bpy.ops.proteinblender.edit_hetero_group(
+        'EXEC_DEFAULT', item_id=ligand_row_id, vs_style='sticks') == {"FINISHED"}
+    assert bpy.ops.proteinblender.toggle_visibility(item_id=ligand_row_id) == {"FINISHED"}
+    assert H.sm().molecules[mid].object.children  # sanity: groups are children
+    _build_outliner()
+
+
 BUILDERS = {
     "puppet_morphsets": build_puppet_morphsets,
     "model_morphsets": build_model_morphsets,
@@ -1012,6 +1068,7 @@ BUILDERS = {
     "visual_style": build_visual_style,
     "lighting": build_lighting,
     "kitchen_sink": build_kitchen_sink,
+    "ligand_groups": build_ligand_groups,
 }
 
 # Subsystems each builder is the round-trip guard for. Asserted by
@@ -1046,4 +1103,5 @@ BUILDER_SUBSYSTEMS = {
     "lighting": ("core", "operators", "panels"),
     "kitchen_sink": ("core", "linkers", "dna_builder", "membrane_builder",
                      "operators", "properties", "panels"),
+    "ligand_groups": ("core", "panels", "handlers"),
 }
