@@ -70,3 +70,45 @@ def test_clean_scene_contract_flags_leaked_import_settings(scene):
 
     H.reset_scene()
     HC.assert_clean_scene()
+
+
+def _a_new_scenes_timeline():
+    """The frame range, step and current frame of a scene Blender just made:
+    the truth the reset is held to, read without the reset's help."""
+    import bpy
+
+    fresh = bpy.data.scenes.new("pb_timeline_probe")
+    try:
+        return {name: getattr(fresh, name) for name in
+                ("frame_start", "frame_end", "frame_step", "frame_current")}
+    finally:
+        bpy.data.scenes.remove(fresh)
+
+
+@pytest.mark.integration
+def test_reset_restores_the_timeline(scene):
+    """A test that renders frames 1, 25 and 49 sets a frame step of 24; left
+    behind, the next test's render of frames 1-3 wrote only frame 1, and its
+    read of frame 3 failed whenever it ran after that test
+    (test_linker_render_animation before test_filament_colors, 2026-11-24)."""
+    truth = _a_new_scenes_timeline()
+    assert truth["frame_step"] == 1 and truth["frame_start"] == 1
+    scene.frame_start, scene.frame_end, scene.frame_step = 5, 49, 24
+    scene.frame_set(20)
+
+    H.reset_scene()
+
+    assert {name: getattr(scene, name) for name in truth} == truth
+
+
+@pytest.mark.integration
+def test_clean_scene_contract_flags_a_leaked_timeline(scene):
+    """The per-test contract must go red on a leaked frame step."""
+    import harness_contract as HC
+
+    scene.frame_step = 24
+    with pytest.raises(AssertionError, match=r"scene\.frame_step"):
+        HC.assert_clean_scene()
+
+    H.reset_scene()
+    HC.assert_clean_scene()

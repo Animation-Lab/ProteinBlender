@@ -120,11 +120,26 @@ EXCLUSIONS = {
         "Embedded MolecularNodes' own object properties. Upstream-owned; the "
         "ProteinBlender state that matters (domain_*, pb_*) is captured "
         "separately, as are the custom ID properties MN writes."),
+    "Object.pb_hole_radius": (
+        "Not stored at all: a getter reads it from the object's scale, which "
+        "is captured."),
+    "Object.pb_hole_stick": (
+        "Not stored at all: a getter looks for the hole's Shrinkwrap "
+        "constraint, and constraints are captured with their targets."),
     "Scene.pb_symmetry_length": (
         "Not stored at all: it is worked out from pb_symmetry_count and "
         "pb_symmetry_rise by a getter, and setting it only sets the count. "
         "Both of those are snapshotted, so there is nothing of its own to "
         "lose on reload."),
+    "Scene.pb_subunit_hide": (
+        "Not stored at all: a getter reads it off the selected subunits' "
+        "rows in Object.pb_filament.hidden, and setting it only writes "
+        "there. pb_filament is snapshotted, so there is nothing of its own "
+        "to lose on reload."),
+    "Scene.pb_subunit_style": (
+        "Not stored at all: a getter reads the first selected subunit's "
+        "style off Object.pb_filament.styles (or its chain's own style), "
+        "and setting it only writes there. pb_filament is snapshotted."),
     "Scene.pb_subunit_filament": (
         "Transient UI choice - which filament the Subunits list shows when the "
         "scene has more than one. Its enum items are computed from the "
@@ -325,8 +340,6 @@ def _gn_input_value(mod, identifier):
 
 
 def _serialize_modifier(mod):
-    import bpy
-
     entry = {"name": mod.name, "type": mod.type,
              "show_viewport": bool(mod.show_viewport),
              "show_render": bool(mod.show_render)}
@@ -590,7 +603,9 @@ def _serialize_object(obj, object_props):
         "collections": sorted(c.name for c in obj.users_collection),
         "custom_properties": _custom_properties(obj),
         "modifiers": [_serialize_modifier(m) for m in obj.modifiers],
-        "constraints": sorted(f"{c.name}:{c.type}" for c in obj.constraints),
+        "constraints": sorted(
+            f"{c.name}:{c.type}:{getattr(getattr(c, 'target', None), 'name', '')}"
+            for c in obj.constraints),
         "animation": _serialize_animation(obj),
         "data": _serialize_object_data(obj),
         "materials": [m.name if m else None for m in obj.data.materials]

@@ -30,8 +30,8 @@ from bpy.props import (
     StringProperty,
 )
 
-from ..core import visual_style
-from ..utils.scene_manager import ProteinBlenderScene
+from ..core import hetero_groups, visual_style
+from ..utils.scene_manager import ProteinBlenderScene, build_outliner_hierarchy
 # Imported by module path, not through the package: ``operators/__init__`` is
 # still executing when this module is first loaded, so anything routed through
 # it would resolve against a half-built package.
@@ -54,7 +54,15 @@ _state = {
     # from an untouched default. See commit_visual_edit for why that
     # distinction is the difference between "OK" and "flatten this chain".
     "seeded": None,
+    # How many ligands, ions and waters the protein on screen has, counted once
+    # when its dialog opens rather than on every redraw.
+    "group_counts": {},
 }
+
+# The protein pencil's Show checkboxes, in the order they are drawn.
+_SHOW_FIELDS = (("show_ligands", hetero_groups.LIGAND),
+                ("show_ions", hetero_groups.ION),
+                ("show_water", hetero_groups.WATER))
 
 
 # What the color swatch shows when the item's parts disagree. A swatch cannot
@@ -170,6 +178,12 @@ def _on_force_field_edited(_operator, context):
     dialog = _live()
     if dialog is not None:
         dialog.apply_visual_force_field(context)
+
+
+def _on_show_edited(_operator, context):
+    dialog = _live()
+    if dialog is not None and hasattr(dialog, 'apply_shown'):
+        dialog.apply_shown(context)
 
 
 def _on_thermal_edited(_operator, context):
@@ -594,8 +608,82 @@ class PROTEINBLENDER_OT_edit_protein_visuals(VisualEditMixin, Operator):
         name="Protein Row",
         description="item_id of the protein row in the Protein Outliner")
 
+    show_ligands: BoolProperty(
+        name="Ligands", default=False, options={'SKIP_SAVE'}, update=_on_show_edited,
+        description="Draw the structure's bound ligands and cofactors, and list them in the PB Outliner")
+    show_ions: BoolProperty(
+        name="Ions", default=False, options={'SKIP_SAVE'}, update=_on_show_edited,
+        description="Draw the structure's ions, and list them in the PB Outliner")
+    show_water: BoolProperty(
+        name="Water", default=False, options={'SKIP_SAVE'}, update=_on_show_edited,
+        description="Draw the structure's water molecules, and list them in the PB Outliner")
+
     def visual_row(self, context):
         return find_row(context.scene, self.item_id)
+
+    # ------------------------------------------------------------------
+    # Show: the structure's ligands, ions and water
+    # ------------------------------------------------------------------
+
+    def _molecule(self, context):
+        row = self.visual_row(context)
+        return (ProteinBlenderScene.get_instance().molecules.get(row.item_id)
+                if row is not None else None)
+
+    def _groups(self, context):
+        molecule = self._molecule(context)
+        return hetero_groups.group_objects(molecule) if molecule is not None else {}
+
+    def apply_shown(self, context, fields=None):
+        """Show or hide the groups as ticked (``fields``: only these)."""
+        groups = self._groups(context)
+        changed = False
+        for field, kind in _SHOW_FIELDS:
+            obj = groups.get(kind)
+            if obj is None or (fields is not None and field not in fields):
+                continue
+            if hetero_groups.is_shown(obj) != getattr(self, field):
+                hetero_groups.set_shown(obj, getattr(self, field))
+                changed = True
+        if changed:
+            build_outliner_hierarchy(context)
+            self._after_visual_edit(context)
+
+    def load_visual_state(self, context):
+        groups = self._groups(context)
+        molecule = self._molecule(context)
+        _state["group_counts"] = (hetero_groups.counts(molecule)
+                                  if molecule is not None else {})
+        with _Suspend():
+            for field, kind in _SHOW_FIELDS:
+                obj = groups.get(kind)
+                setattr(self, field, obj is not None and hetero_groups.is_shown(obj))
+        VisualEditMixin.load_visual_state(self, context)
+
+    def visual_snapshot(self):
+        return {**VisualEditMixin.visual_snapshot(self),
+                **{field: bool(getattr(self, field)) for field, _kind in _SHOW_FIELDS}}
+
+    def commit_visual_edit(self, context):
+        seeded = _state["seeded"]
+        VisualEditMixin.commit_visual_edit(self, context)
+        chosen = [field for field, _kind in _SHOW_FIELDS
+                  if self.properties.is_property_set(field)
+                  and (seeded is None or seeded.get(field) != getattr(self, field))]
+        if chosen:
+            self.apply_shown(context, chosen)
+
+    def draw_shown(self, layout):
+        counts = _state["group_counts"]
+        if not counts:
+            return
+        box = layout.box()
+        box.label(text="Show", icon='HIDE_OFF')
+        column = box.column(align=True)
+        for field, kind in _SHOW_FIELDS:
+            if kind in counts:
+                column.prop(self, field,
+                            text=f"{hetero_groups.KINDS[kind][1]} ({counts[kind]})")
 
     def invoke(self, context, event):
         if self.visual_row(context) is None:
@@ -618,6 +706,7 @@ class PROTEINBLENDER_OT_edit_protein_visuals(VisualEditMixin, Operator):
         if row is not None:
             layout.label(text=row.name, icon=row.icon or 'MESH_DATA')
         self.draw_visual_setup(layout, context, show_pivot=False)
+        self.draw_shown(layout)
 
     def execute(self, context):
         row = self.visual_row(context)

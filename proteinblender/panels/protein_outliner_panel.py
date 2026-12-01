@@ -111,8 +111,9 @@ class PROTEINBLENDER_UL_outliner(UIList):
 
         if item.item_type == 'MORPHSET' or (item.item_type in ['PROTEIN', 'PUPPET', 'DNA_RNA'] and not is_reference):
             show_expand = True
-        elif item.item_type in {'CHAIN', 'DOMAIN'}:
+        elif item.item_type in {'CHAIN', 'DOMAIN', 'MEMBRANE'}:
             # Show expand arrow for chains with domains (both original and reference items)
+            # and for membranes with holes
             # This allows collapsing/expanding domains in groups too
             show_expand = item.has_domains or any(
                 r.parent_id == item.item_id for r in context.scene.outliner_items)
@@ -332,6 +333,15 @@ class PROTEINBLENDER_UL_outliner(UIList):
             )
             if delete_op:
                 delete_op.membrane_name = item.object_name
+        elif item.item_type == 'MEMBRANE_HOLE':
+            # Edit pencil - name, radius and Stick to Membrane.
+            from ..membrane_builder.holes import UID_KEY
+            hole = bpy.data.objects.get(item.object_name)
+            edit_op = action("proteinblender.edit_membrane_hole", text="",
+                             icon='GREASEPENCIL', emboss=False)
+            edit_op.hole_uid = hole.get(UID_KEY, "") if hole else ""
+            action("proteinblender.membrane_remove_hole", text="", icon='TRASH',
+                   emboss=False).hole_name = item.object_name
         elif item.item_type == 'MORPHSET':
             action('proteinblender.edit_morphset', text='', icon='GREASEPENCIL',
                    emboss=False).morphset_id = item.item_id
@@ -366,6 +376,12 @@ class PROTEINBLENDER_UL_outliner(UIList):
             )
             if delete_op:
                 delete_op.molecule_id = molecule_id
+        elif item.item_type == 'HETERO':
+            # Edit - representation, color and size of the ligands, ions or
+            # water (operators/hetero_edit.py).
+            edit_op = action("proteinblender.edit_hetero_group", text="", icon='GREASEPENCIL', emboss=False)
+            if edit_op:
+                edit_op.item_id = item.item_id
         elif item.item_type == 'PUPPET':
             edit = action('proteinblender.edit_puppet', text='Edit' if menu else '',
                           icon='GREASEPENCIL', emboss=False)
@@ -468,6 +484,9 @@ class PROTEINBLENDER_UL_outliner(UIList):
         obj = bpy.data.objects.get(item.object_name)
         if not obj:
             return True
+        if item.item_type == 'HETERO':
+            from ..core.hetero_groups import is_visible
+            return is_visible(obj, context.view_layer)
 
         try:
             return not obj.hide_get(view_layer=context.view_layer)
@@ -727,6 +746,8 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
         if row and row.item_type == 'MORPH_MEMBER':
             return ('Hide or show this member across the timeline in the viewport and render. '
                     'Showing it restores the visibility set in keyframes')
+        if row and row.item_type == 'MEMBRANE_HOLE':
+            return 'Hide or show the handle that moves this hole. The hole itself stays open'
         return 'Toggle visibility in the viewport and render'
     
     def execute(self, context):
@@ -803,6 +824,9 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
         obj = bpy.data.objects.get(item.object_name)
         if not obj:
             return True
+        if item.item_type == 'HETERO':
+            from ..core.hetero_groups import is_visible
+            return is_visible(obj, view_layer)
         try:
             return not obj.hide_get(view_layer=view_layer)
         except (ReferenceError, RuntimeError):
@@ -861,7 +885,15 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
             from ..core.morphsets import set_member_visible
             set_member_visible(context, item.item_id, visible)
 
-        elif item.item_type in ('DOMAIN', 'MORPHSET'):
+        elif item.item_type == 'HETERO':
+            # hide_viewport as well as hide_set: it is the one Blender can
+            # keyframe, so a visibility key records what the eye shows.
+            obj = bpy.data.objects.get(item.object_name) if item.object_name else None
+            if obj:
+                from ..core.hetero_groups import set_visible
+                set_visible(obj, visible, view_layer)
+
+        elif item.item_type in ('DOMAIN', 'MORPHSET', 'MEMBRANE_HOLE'):
             if item.object_name:
                 obj = bpy.data.objects.get(item.object_name)
                 if obj:
@@ -879,8 +911,11 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
             root = bpy.data.objects.get(item.object_name)
             if root:
                 self._set_object_visibility(root, visible, view_layer)
+                from ..membrane_builder.holes import is_surface_guide
                 for child in root.children:
-                    self._set_object_visibility(child, visible, view_layer)
+                    # The surface holes hold on to is never itself on show.
+                    if not is_surface_guide(child):
+                        self._set_object_visibility(child, visible, view_layer)
 
     def _set_object_visibility(self, obj, visible, view_layer):
         """Set both viewport and render visibility on an object."""

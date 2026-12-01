@@ -1,7 +1,8 @@
 """Cytoskeleton Subunits panel: every monomer of a filament, to select and color.
 
-Shown only while a filament's own row is ticked in the PB Outliner, and
-showing that filament; with several ticked, a picker chooses between them.
+Shown only while a filament is selected - its own row ticked in the PB
+Outliner, or any part of it clicked in the viewport - and showing that
+filament; with several selected, a picker chooses between them.
 Its list has one row per monomer - "Actin 12", "Beta Tubulin 3 - Strand 5" -
 counted up each strand from the minus end, with a checkbox to select it and,
 at its right, an eye to hide it and its color, which paints it alone.
@@ -9,7 +10,8 @@ Pointing at a row lights its subunit up yellow in the viewport
 (``subunit_hover``). Above the list: select all, none or the rest, and on
 a filament of more than one chain - a microtubule's alpha and beta tubulin -
 every subunit of one chain. Below it: a color that applies to the selected
-subunits as soon as it changes, and Clear. Colors are keyed with the filament's row in Create
+subunits as soon as it changes, Clear, and an eye that hides or shows every
+selected subunit at once; and beneath, the style they are drawn in. Colors are keyed with the filament's row in Create
 Keyframe, or with I over a painted subunit's swatch.
 """
 
@@ -19,7 +21,7 @@ import bpy
 from bpy.types import Panel, UIList
 
 from ..core import subunit_colors
-from ..operators.subunit_operators import subunit_filament, ticked_filaments
+from ..operators.subunit_operators import selected_filaments, subunit_filament
 from . import subunit_hover
 
 
@@ -112,7 +114,7 @@ class PROTEINBLENDER_PT_subunits(Panel):
 
     @classmethod
     def poll(cls, context):
-        return bool(ticked_filaments(context))
+        return bool(selected_filaments(context))
 
     def draw(self, context):
         layout = self.layout
@@ -124,7 +126,7 @@ class PROTEINBLENDER_PT_subunits(Panel):
         if molecule is None:
             box.label(text="No filament", icon="INFO")
             return
-        if len(ticked_filaments(context)) > 1:
+        if len(selected_filaments(context)) > 1:
             box.prop(scene, "pb_subunit_filament", text="")
 
         params = molecule.object.pb_filament
@@ -166,6 +168,15 @@ class PROTEINBLENDER_PT_subunits(Panel):
         clear = paint.operator("molecule.color_subunits", text="Clear", icon="X")
         clear.molecule_id = molecule.identifier
         clear.clear = True
+        # Then the eye, as each row's eye follows its swatch: closed while
+        # every selected subunit is hidden.
+        paint.separator(factor=0.5)
+        paint.prop(scene, "pb_subunit_hide", text="", emboss=True,
+                   icon="HIDE_ON" if scene.pb_subunit_hide else "HIDE_OFF")
+        # And the style they are drawn in, beneath.
+        look = box.row(align=True)
+        look.enabled = selected > 0
+        look.prop(scene, "pb_subunit_style", text="")
 
         note = box.column(align=True)
         note.enabled = False

@@ -45,12 +45,14 @@ def data_path(name: str) -> str:
     return str(DATA_DIR / name)
 
 
-def drawn_copy_centres(obj):
+def drawn_copy_centres(obj, kind=None):
     """World centre of every piece of geometry Blender draws through ``obj``.
 
     One entry per instance (an assembly's copy) and one for what ``obj``
     draws itself (a filament's realized painted copies), read off the
-    evaluated depsgraph with each entry's own matrix.
+    evaluated depsgraph with each entry's own matrix. ``kind`` keeps only
+    the pieces drawn as one kind of geometry: 'MESH' (a surface or a
+    cartoon) or 'POINTCLOUD' (spheres).
     """
     import bpy
     import numpy as np
@@ -62,6 +64,8 @@ def drawn_copy_centres(obj):
         data = entry.object.data
         count = len(getattr(data, 'points', ()) or getattr(data, 'vertices', ()))
         if owner.name != obj.name or not count or 'position' not in data.attributes:
+            continue
+        if kind is not None and entry.object.type != kind:
             continue
         position = np.empty(count * 3)
         data.attributes['position'].data.foreach_get('vector', position)
@@ -147,6 +151,13 @@ def chimera_like_ensemble(target, source='2bbn.pdb.gz', models=3):
 # Scene reset  (headless Blender is one long-lived process — every test must
 # tear the scene + addon registry down or state bleeds between tests)
 # --------------------------------------------------------------------------
+
+# A new scene's timeline. A test that sets its own frame range or step leaves
+# it on the one scene every test shares: a step of 24, left by a render of
+# frames 1, 25 and 49, made the next render of frames 1-3 write frame 1 alone.
+# test_harness_smoke holds these to a scene Blender has just made.
+TIMELINE = {"frame_start": 1, "frame_end": 250, "frame_step": 1, "frame_current": 1}
+
 
 def reset_scene():
     """Delete everything the addon manages, then flush orphan datablocks.
@@ -250,6 +261,12 @@ def reset_scene():
             if block.users == 0 and (blockset == bpy.data.lights or block.get('pb_scene_lighting')):
                 blockset.remove(block)
 
+    # The start first, as an end set below a leaked start drags the start down.
+    scene.frame_start = TIMELINE["frame_start"]
+    scene.frame_end = TIMELINE["frame_end"]
+    scene.frame_step = TIMELINE["frame_step"]
+    scene.frame_set(TIMELINE["frame_current"])
+
     try:
         bpy.context.view_layer.update()
     except Exception:
@@ -259,6 +276,17 @@ def reset_scene():
 # --------------------------------------------------------------------------
 # Import helpers
 # --------------------------------------------------------------------------
+
+def show_groups(molecule_id: str, *kinds: str) -> None:
+    """Tick ``ligands`` / ``ions`` / ``water`` in a protein's pencil, as a user
+    does before any of them is drawn or listed."""
+    import bpy
+
+    result = bpy.ops.proteinblender.edit_protein_visuals(
+        "EXEC_DEFAULT", item_id=molecule_id, **{f"show_{kind}": True for kind in kinds})
+    if result != {"FINISHED"}:
+        raise RuntimeError(f"could not show {kinds} of {molecule_id}: {result}")
+
 
 def import_local(filename: str, identifier: str | None = None,
                  style: str | None = "spheres") -> str:

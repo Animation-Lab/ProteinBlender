@@ -55,6 +55,9 @@ python tests/run_ui_tests.py --scenario filament-nodes --blender "<path-to-blend
 # Create New Membrane twice, a different shape each time; a cancelled one; then Edit Membrane resizing one
 python tests/run_ui_tests.py --scenario membrane --blender "<path-to-blender>"
 
+# A hole in a 20 nm vesicle: click Add Hole, drag it round the shell, undo, redo, let go of it and stick it back from its pencil, resize, cancel, remove
+python tests/run_ui_tests.py --scenario membrane-hole --blender "<path-to-blender>"
+
 # A linker between two Morphset chains: remove the Morphset, Ctrl+Z, Ctrl+Shift+Z
 python tests/run_ui_tests.py --scenario morph-linkers --blender "<path-to-blender>"
 
@@ -63,6 +66,9 @@ python tests/run_ui_tests.py --scenario assembly-from-id --blender "<path-to-ble
 
 # The 1STM capsid: split and re-cut chain B, color it, press the pencils, Realize Copies, split a copy
 python tests/run_ui_tests.py --scenario assembly-split --blender "<path-to-blender>"
+
+# The protein pencil's Show checkboxes: click Ligands, Ions and Water on and off, OK, undo, redo, reopen, color the water
+python tests/run_ui_tests.py --scenario hetero-show --blender "<path-to-blender>"
 
 # Reopen the example produced by the model-morphsets scenario and edit its keys
 python tests/run_ui_tests.py --normal-profile --scenario saved-model-morphsets --blend "<artifact-dir>/1d3z-model-keyframes.blend" --blender "<path-to-blender>"

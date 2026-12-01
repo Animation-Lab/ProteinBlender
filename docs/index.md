@@ -19,6 +19,7 @@ ProteinBlender is a Blender addon designed for researchers, educators, and scien
 - [**Create Puppets**](puppets.html) - Group chains and domains for animation
 - [**Manage Poses**](poses.html) - Save and restore protein conformations
 - [**Keyframe Animation**](keyframes.html) - Animate your proteins
+- [**Membrane Holes**](membranes.html) - Open, move and animate holes in a membrane
 - [**Scene Lighting**](lighting.html) - Fit soft lighting to your current scene
 - [**Morphsets**](morphsets.html) - Keyframe pre-aligned chains, domains, and model states
 

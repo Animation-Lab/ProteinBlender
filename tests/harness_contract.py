@@ -66,6 +66,10 @@ def assert_clean_scene() -> None:
                 problems.append(
                     f"scene.protein_props.{prop.identifier}: {current!r} "
                     f"(default {default!r})")
+    from helpers import TIMELINE
+    for name, default in TIMELINE.items():
+        if getattr(scene, name) != default:
+            problems.append(f"scene.{name}: {getattr(scene, name)!r} (default {default!r})")
     leaked = addon_objects()
     if leaked:
         problems.append("addon objects: " + ", ".join(o.name for o in leaked))

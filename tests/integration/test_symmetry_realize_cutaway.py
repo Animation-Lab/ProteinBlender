@@ -574,10 +574,13 @@ def test_realized_copies_are_proteins_in_the_outliner(scene, sm):
                        [centre - 0.2 * k for k in range(4)], atol=1e-3), heights
 
     # Nothing realized is left outside the registry for the outliner to miss.
+    # (A protein's Water object has its checkbox in the protein's pencil.)
+    from proteinblender.core.hetero_groups import group_objects
     known = set()
     for item in H.sm().molecules.values():
         known.add(item.object.name)
         known.update(d.object.name for d in item.domains.values())
+        known.update(o.name for o in group_objects(item).values())
     stray = [o.name for o in bpy.data.objects
              if o.name not in known and o.type in {'MESH', 'POINTCLOUD'}]
     assert not stray, stray

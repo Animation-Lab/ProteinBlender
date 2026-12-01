@@ -351,14 +351,46 @@ def untick_the_filament():
     return 'unticked'
 
 
-def verify_hidden_and_tick():
+def filament_xy():
+    """Where a copy of the filament is drawn in the 3D Viewport, away from the
+    bend nodes on its axis, in window coordinates."""
+    from bpy_extras import view3d_utils
+    area, region = viewport()
+    mol = filament()
+    domain = next(iter(mol.domains.values())).object
+    nodes = [np.array(o.matrix_world.translation) for o in bpy.data.objects
+             if 'Filament Node' in o.name]
+    centres = H.drawn_copy_centres(domain)
+    assert centres, 'no copy of the filament is drawn'
+    centre = max(centres, key=lambda c: min(
+        (np.linalg.norm(np.array(c) - n) for n in nodes), default=0.0))
+    point = view3d_utils.location_3d_to_region_2d(
+        region, area.spaces.active.region_3d, centre)
+    assert point is not None, 'the filament is not in view'
+    return region.x + point.x, region.y + point.y
+
+
+def verify_hidden_and_point_at_the_filament():
     assert Builders.__name__ + '_layout' in data, 'the Properties editor did not redraw'
     assert Subunits.__name__ + '_layout' not in data, (
         'the Subunits panel was drawn with its filament unticked')
     capture('subunits-hidden.png')
-    tick_in_outliner(filament().identifier)
-    g['protein_workspace_panel_area']().tag_redraw()
-    return 'hidden until ticked'
+    # Requested 2026-11-24: "when you select the filament it brings the menu
+    # back". Click it in the viewport, as a user does, rather than tick its row.
+    data['filament_xy'] = filament_xy()
+    move(*data['filament_xy'])
+    return 'hidden until the filament is selected'
+
+
+def verify_the_click_brought_the_panel_back():
+    mol = filament()
+    picked = sorted(o.name for o in bpy.context.view_layer.objects if o.select_get())
+    assert picked, 'the click on the filament selected nothing'
+    row = next(r for r in bpy.context.scene.outliner_items if r.item_id == mol.identifier)
+    assert not row.is_selected, 'the click ticked the filament row after all; nothing is tested'
+    assert Subunits.__name__ + '_layout' in data, (
+        f'clicking the filament ({picked}) did not bring the Subunits panel back')
+    return f'clicked {picked}'
 
 
 def _buttons_labelled(layout, labels):
@@ -634,6 +666,266 @@ def verify_shown_by_the_eye():
     assert not row.hide, f"clicking the eye again did not show {row.label}"
     assert drawn_vertices(mol, row.chain)[0] == data['before_hide'][0]
     return f'{row.label} shown again'
+
+
+def find_the_color_field():
+    """Walk the mouse down from the list to the color field for the selected subunits."""
+    area, region = properties_region()
+    x = region.x + region.width * 0.2
+    steps = []
+    for y in range(int(data['row_xy'][1]), region.y + 20, -6):
+        steps.append((f'point at y={y}', lambda y=y: move(x, y)))
+        steps.append(('settle', idle))
+        steps.append((f'check y={y}', lambda y=y: check_color_field(y)))
+    g['steps'][:0] = steps
+    return f'{len(steps) // 3} spots'
+
+
+def check_color_field(y):
+    if 'paint_y' in data:
+        return 'found already'
+    path = hovered_path()
+    if path != 'pb_subunit_color':
+        return path or None
+    data['paint_y'] = y
+    steps = g['steps']
+    rest = next(i for i, (name, _f) in enumerate(steps)
+                if name == 'find the eye for the selected subunits')
+    del steps[:rest]
+    return f'y={y}'
+
+
+def find_the_selection_eye():
+    """Walk the mouse right to left along the color field's row to its eye."""
+    assert 'paint_y' in data, 'the mouse never found the color field'
+    area, region = properties_region()
+    y = data['paint_y']
+    data['paint_passed'] = []
+    steps = []
+    for x in range(region.x + region.width - 4, region.x + region.width // 2, -3):
+        steps.append((f'point at x={x}', lambda x=x: move(x, y)))
+        steps.append(('settle', idle))
+        steps.append((f'check x={x}', lambda x=x: check_selection_eye(x, y)))
+    g['steps'][:0] = steps
+    return f'{len(steps) // 3} spots'
+
+
+def check_selection_eye(x, y):
+    if 'paint_eye_xy' in data:
+        return 'found already'
+    path = hovered_path()
+    if path and (not data['paint_passed'] or data['paint_passed'][-1] != path):
+        data['paint_passed'].append(path)
+    if path == 'pb_subunit_hide':
+        # Track the eye's whole width; its edge pixels can miss a click.
+        span = data.setdefault('paint_eye_span', [x, x])
+        span[1] = x
+        return path
+    if 'paint_eye_span' not in data:
+        return path or None
+    data['paint_eye_xy'] = (sum(data['paint_eye_span']) // 2, y)
+    steps = g['steps']
+    rest = next(i for i, (name, _f) in enumerate(steps) if name == 'point at the selection eye')
+    del steps[:rest]
+    return path or 'past the eye'
+
+
+def click_the_selection_eye():
+    assert 'paint_eye_xy' in data, (
+        f"no eye beside the color field; passed over {data.get('paint_passed')}")
+    # At the row's right edge, as each list row's eye is.
+    assert data['paint_passed'][0] == 'pb_subunit_hide', data['paint_passed']
+    mol = filament()
+    present = SC.present_sites(mol)
+    rows = mol.object.pb_filament.subunits
+    chosen = [row.name for row in rows if row.select and row.site in present]
+    assert len(chosen) > 1, f'the eye is for several selected subunits: {chosen}'
+    assert not any(rows[name].hide for name in chosen)
+    data['eye_chosen'] = chosen
+    data['eye_before'] = {rows[name].chain: drawn_vertices(mol, rows[name].chain)
+                          for name in chosen}
+    assert hovered_path() == 'pb_subunit_hide', f'not over the eye: {hovered_path()}'
+    click_at(data['paint_eye_xy'], 'PRESS')
+
+
+def verify_the_selection_eye_hid_them():
+    mol = filament()
+    rows = mol.object.pb_filament.subunits
+    chosen = data['eye_chosen']
+    assert all(rows[name].hide for name in chosen), (
+        f"the eye did not hide every selected subunit: "
+        f"{[name for name in chosen if not rows[name].hide]}")
+    for chain, (total, per_copy) in data['eye_before'].items():
+        gone = sum(1 for name in chosen if rows[name].chain == chain)
+        after = drawn_vertices(mol, chain)[0]
+        assert per_copy and after == total - gone * per_copy, (chain, total, per_copy, after)
+    assert bpy.context.scene.pb_subunit_hide
+    capture('subunits-selection-hidden.png')
+    click_at(data['paint_eye_xy'], 'PRESS')
+    return f'{len(chosen)} hidden at once'
+
+
+def verify_the_selection_eye_showed_them():
+    mol = filament()
+    rows = mol.object.pb_filament.subunits
+    assert not any(rows[name].hide for name in data['eye_chosen']), (
+        'clicking the eye again did not show the selected subunits')
+    for chain, (total, _per_copy) in data['eye_before'].items():
+        assert drawn_vertices(mol, chain)[0] == total, chain
+    assert not bpy.context.scene.pb_subunit_hide
+    capture('subunits-selection-shown.png')
+    return f"{len(data['eye_chosen'])} shown again"
+
+
+# The style field under the color field, requested 2026-11-24: "For the
+# filament, you have color, clear and the eye. Can you add style change too
+# for the Cytoskeleton Subunits?"
+
+STYLE_ORDER = [item[0] for item in __import__(
+    'proteinblender.core.visual_style', fromlist=['REAL_STYLE_ITEMS']).REAL_STYLE_ITEMS]
+
+
+def drawn_points(mol, chain):
+    """How many atoms Blender draws as spheres (point clouds) for one chain."""
+    domain = next(d.object for d in mol.domains.values() if str(d.chain_id) == chain)
+    bpy.context.view_layer.update()
+    total = 0
+    for entry in bpy.context.evaluated_depsgraph_get().object_instances:
+        owner = entry.parent.original if entry.is_instance else entry.object.original
+        if owner.name == domain.name and entry.object.type == 'POINTCLOUD':
+            total += len(entry.object.data.points)
+    return total
+
+
+def find_the_style_field():
+    """Walk the mouse down from the color field to the style field beneath it."""
+    assert 'paint_y' in data, 'the mouse never found the color field'
+    area, region = properties_region()
+    x = region.x + region.width // 2
+    steps = []
+    for y in range(int(data['paint_y']), region.y + 20, -3):
+        steps.append((f'point at y={y}', lambda y=y: move(x, y)))
+        steps.append(('settle', idle))
+        steps.append((f'check y={y}', lambda y=y: check_style_field(x, y)))
+    g['steps'][:0] = steps
+    return f'{len(steps) // 3} spots'
+
+
+def check_style_field(x, y):
+    if 'style_xy' in data:
+        return 'found already'
+    path = hovered_path()
+    if path == 'pb_subunit_style':
+        # Track the field's whole height; its edge pixels can miss a click.
+        span = data.setdefault('style_span', [y, y])
+        span[1] = y
+        return path
+    if 'style_span' not in data:
+        return path or None
+    data['style_xy'] = (x, sum(data['style_span']) // 2)
+    steps = g['steps']
+    rest = next(i for i, (name, _f) in enumerate(steps) if name == 'point at the style field')
+    del steps[:rest]
+    return path or 'past the style field'
+
+
+def open_the_style_menu():
+    assert 'style_xy' in data, 'no style field under the color field'
+    # Straight under the color field's row: the next thing the walk met.
+    assert data['style_span'][0] < data['paint_y'], (data['style_span'], data['paint_y'])
+    mol = filament()
+    present = SC.present_sites(mol)
+    rows = mol.object.pb_filament.subunits
+    chosen = [row.name for row in rows if row.select and row.site in present]
+    assert len(chosen) > 1, f'the style is for several selected subunits: {chosen}'
+    data['style_chosen'] = chosen
+    data['style_before'] = {rows[name].chain: (drawn_vertices(mol, rows[name].chain),
+                                               drawn_points(mol, rows[name].chain))
+                            for name in chosen}
+    assert bpy.context.scene.pb_subunit_style == 'surface', bpy.context.scene.pb_subunit_style
+    assert hovered_path() == 'pb_subunit_style', f'not over the style field: {hovered_path()}'
+    click_at(data['style_xy'], 'PRESS')
+
+
+def see_the_style_menu():
+    path = capture('subunits-style-menu.png')
+    key('ESC')
+    return path
+
+
+def wheel_the_style(direction):
+    x, y = data['style_xy']
+    g['active_window']().event_simulate(type=direction, value='PRESS', x=x, y=y, ctrl=True)
+
+
+def turn_to(style):
+    """Ctrl+wheel over the field, one step at a time, until it reads ``style``."""
+    current = bpy.context.scene.pb_subunit_style
+    seen = data.setdefault('style_seen', [])
+    seen.append(current)
+    if current == style:
+        return ' -> '.join(seen)
+    assert len(seen) < 8, f'Ctrl+wheel never reached {style}: {seen}'
+    direction = ('WHEELUPMOUSE' if STYLE_ORDER.index(style) < STYLE_ORDER.index(current)
+                 else 'WHEELDOWNMOUSE')
+    g['steps'][:0] = [('ctrl+wheel', lambda: wheel_the_style(direction)),
+                      ('settle', idle), ('settle', idle),
+                      (f'turn to {style}', lambda: turn_to(style))]
+    return current
+
+
+def verify_drawn_as_spheres():
+    """The selected copies, and only they, are drawn as spheres."""
+    mol = filament()
+    rows = mol.object.pb_filament.subunits
+    chosen = data['style_chosen']
+    assert all(SC.style_of(mol, name) == 'spheres' for name in chosen), (
+        [(name, SC.style_of(mol, name)) for name in chosen])
+    for chain, ((total, per_copy), points) in data['style_before'].items():
+        gone = sum(1 for name in chosen if rows[name].chain == chain)
+        after = drawn_vertices(mol, chain)[0]
+        assert per_copy and after == total - gone * per_copy, (chain, total, per_copy, after)
+        assert drawn_points(mol, chain) > points, f'chain {chain}: no spheres drawn'
+    data['style_spheres_seen'] = list(data.pop('style_seen'))
+    return capture('subunits-style-spheres.png')
+
+
+def undo_the_style():
+    data['style_undo_from'] = data['style_spheres_seen'][-2]
+    key('Z', ctrl=True)
+
+
+def verify_style_undone():
+    mol = filament()
+    chosen = data['style_chosen']
+    back = data['style_undo_from']
+    assert bpy.context.scene.pb_subunit_style == back, (
+        bpy.context.scene.pb_subunit_style, back)
+    assert all(SC.style_of(mol, name) == back for name in chosen)
+    if back != 'spheres':
+        for chain in data['style_before']:
+            assert drawn_points(mol, chain) == data['style_before'][chain][1], chain
+    key('Z', ctrl=True, shift=True)
+    return f'undone to {back}'
+
+
+def verify_style_redone():
+    mol = filament()
+    assert bpy.context.scene.pb_subunit_style == 'spheres'
+    assert all(SC.style_of(mol, name) == 'spheres' for name in data['style_chosen'])
+    for chain in data['style_before']:
+        assert drawn_points(mol, chain) > data['style_before'][chain][1], chain
+    return 'redone'
+
+
+def verify_drawn_as_the_filament_again():
+    mol = filament()
+    for chain, ((total, _per_copy), points) in data['style_before'].items():
+        assert drawn_vertices(mol, chain)[0] == total, chain
+        assert drawn_points(mol, chain) == points, chain
+    assert not mol.object.pb_filament.styles, list(mol.object.pb_filament.styles.keys())
+    data.pop('style_seen', None)
+    return f"{len(data['style_chosen'])} back to the filament's surface"
 
 
 def unpaint_the_row():
@@ -978,8 +1270,13 @@ g['steps'][:] = [
     *confirm('OK the keyframe'),
     ('verify the filament is keyed', verify_keyed), ('settle', idle),
     ('untick the filament in the PB Outliner', untick_the_filament), ('settle', idle), ('settle', idle),
-    ('verify the Subunits panel is hidden, and tick the filament', verify_hidden_and_tick),
-    ('settle', idle), ('settle', idle),
+    ('verify the Subunits panel is hidden, and point at the filament',
+     verify_hidden_and_point_at_the_filament), ('settle', idle),
+    ('click the filament', lambda: click_at(data['filament_xy'], 'PRESS')), ('settle', idle),
+    ('release', lambda: click_at(data['filament_xy'], 'RELEASE')),
+    ('settle', idle), ('settle', idle), ('settle', idle), ('settle', idle),
+    ('verify the click brought the Subunits panel back', verify_the_click_brought_the_panel_back),
+    ('settle', idle),
     ('inspect the Subunits panel', inspect_subunits_panel), ('settle', idle),
     ('color three subunits', color_three), ('settle', idle), ('settle', idle),
     ('verify the colors', verify_colored), ('settle', idle),
@@ -994,6 +1291,33 @@ g['steps'][:] = [
     ('settle', idle),
     ('release', lambda: click_at(data['eye_xy'], 'RELEASE')), ('settle', idle), ('settle', idle),
     ('verify the eye showed it again', verify_shown_by_the_eye), ('settle', idle),
+    ('find the color field', find_the_color_field),
+    ('find the eye for the selected subunits', find_the_selection_eye),
+    ('point at the selection eye', lambda: move(*data['paint_eye_xy'])),
+    ('settle', idle), ('settle', idle),
+    ('click the selection eye', click_the_selection_eye), ('settle', idle),
+    ('release', lambda: click_at(data['paint_eye_xy'], 'RELEASE')), ('settle', idle), ('settle', idle),
+    ('verify the selection eye hid them all, and click it again', verify_the_selection_eye_hid_them),
+    ('settle', idle),
+    ('release', lambda: click_at(data['paint_eye_xy'], 'RELEASE')), ('settle', idle), ('settle', idle),
+    ('verify the selection eye showed them again', verify_the_selection_eye_showed_them),
+    ('settle', idle),
+    ('find the style field', find_the_style_field),
+    ('point at the style field', lambda: move(*data['style_xy'])),
+    ('settle', idle), ('settle', idle),
+    ('open the style menu', open_the_style_menu), ('settle', idle),
+    ('release', lambda: click_at(data['style_xy'], 'RELEASE')),
+    ('settle', idle), ('settle', idle), ('settle', idle),
+    ('see the style menu, and close it', see_the_style_menu), ('settle', idle), ('settle', idle),
+    ('turn to spheres', lambda: turn_to('spheres')),
+    ('verify the selected subunits are drawn as spheres', verify_drawn_as_spheres),
+    ('settle', idle),
+    ('ctrl+z', undo_the_style), ('settle', idle), ('settle', idle),
+    ('verify undone, and ctrl+shift+z', verify_style_undone), ('settle', idle), ('settle', idle),
+    ('verify redone', verify_style_redone), ('settle', idle),
+    ('turn back to surface', lambda: turn_to('surface')),
+    ('verify drawn as the filament again', verify_drawn_as_the_filament_again),
+    ('settle', idle),
     ('take the row back to its own color', unpaint_the_row), ('settle', idle), ('settle', idle),
     ('verify the swatch reads through the row, and paint it', verify_the_swatch_reads_through_the_row),
     ('settle', idle), ('settle', idle),

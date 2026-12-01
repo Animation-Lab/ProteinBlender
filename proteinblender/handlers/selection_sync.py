@@ -213,7 +213,7 @@ def update_outliner_from_blender_selection():
         if item.item_type == 'PUPPET':
             continue
         # For domains and proteins with direct objects
-        elif item.item_type in ['DOMAIN', 'PROTEIN'] and item.object_name:
+        elif item.item_type in ['DOMAIN', 'PROTEIN', 'HETERO'] and item.object_name:
             # Check if the object is selected in the viewport
             if item.object_name in selected_names:
                 item.is_selected = True
@@ -232,7 +232,7 @@ def update_outliner_from_blender_selection():
             from ..core.outliner_targets import resolve_target
             _, objects = resolve_target(item.parent_id, include_protein_domains=True)
             item.is_selected = bool(objects) and all(o.name in selected_names for o in objects)
-        elif item.item_type in ('MEMBRANE', 'DNA_RNA', 'MORPHSET', 'MORPH_MEMBER'):
+        elif item.item_type in ('MEMBRANE', 'MEMBRANE_HOLE', 'DNA_RNA', 'MORPHSET', 'MORPH_MEMBER'):
             from ..core.morphsets import row_object
             obj = row_object(scene, item)
             item.is_selected = bool(obj and obj.name in selected_names)
@@ -325,8 +325,8 @@ def sync_outliner_to_blender_selection(context, item_id):
                 if item.is_selected:
                     context.view_layer.objects.active = molecule.object
                     
-        elif item.item_type == 'DOMAIN':
-            # Select/deselect just the domain
+        elif item.item_type in ('DOMAIN', 'HETERO'):
+            # Select/deselect just the domain (or ligand / ion / water group)
             if item.object_name:
                 obj = bpy.data.objects.get(item.object_name)
                 if obj:
@@ -381,7 +381,7 @@ def sync_outliner_to_blender_selection(context, item_id):
                 obj.select_set(item.is_selected)
             if objects and item.is_selected:
                 context.view_layer.objects.active = objects[0]
-        elif item.item_type in ('MEMBRANE', 'DNA_RNA', 'MORPHSET', 'MORPH_MEMBER'):
+        elif item.item_type in ('MEMBRANE', 'MEMBRANE_HOLE', 'DNA_RNA', 'MORPHSET', 'MORPH_MEMBER'):
             # Single-object rows. Select / deselect that object and, when
             # selecting, make it active. The Membrane Builder and DNA/RNA
             # Builder panels both key off active_object (the DNA panel via its
