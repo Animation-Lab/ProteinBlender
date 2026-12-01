@@ -28,6 +28,12 @@ key. Assigning the datablock onto the mapping instead
 back as the collection, but it replaces the group Blender expects with a bare ID
 and the next depsgraph evaluation hangs the process indefinitely. Always write
 through ``["value"]``, and read back the same way.
+
+Nor does either API tell the dependency graph that the modifier now depends on
+the datablock written to it. It finds out the next time the relations are rebuilt
+for some other reason, and until then a membrane with a hole in a slot it already
+had did not open (5.0 - 5.1), or opened and did not follow the hole (5.2). So a
+write that puts another datablock in has them rebuilt.
 """
 
 from __future__ import annotations
@@ -62,7 +68,21 @@ def set_modifier_input(mod: bpy.types.Modifier, socket_name: str, value) -> None
 def write_modifier_socket(mod: bpy.types.Modifier, identifier: str, value,
                           socket_name: str | None = None) -> None:
     """Write one socket value by identifier, on whichever API this Blender has."""
-    label = socket_name or identifier
+    before = read_modifier_socket(mod, identifier)
+    _write(mod, identifier, value, socket_name or identifier)
+    if any(isinstance(v, bpy.types.ID) for v in (before, value)) and before != value:
+        _rebuild_relations(mod.id_data)
+
+
+def _rebuild_relations(obj: bpy.types.Object) -> None:
+    """Have the dependency graph's relations rebuilt before the next evaluation.
+
+    There is no call for it. Setting an object's parent does, even to what it is.
+    """
+    obj.parent = obj.parent
+
+
+def _write(mod: bpy.types.Modifier, identifier: str, value, label: str) -> None:
     errors = []
 
     # Blender 5.2+ first: it is the version this add-on is developed against,

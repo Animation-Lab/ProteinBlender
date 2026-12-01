@@ -2471,6 +2471,11 @@ The field is part of the form, so OK now does what Download would have done with
   The lipids that no placing decided by one frame can move smoothly (under a moving hole's middle, at the seam between two holes) are found by how far three probes round each are torn from it, and shrink meanwhile; nothing in sight goes far in a frame (0.9 BU before, under 0.1 since, for a hole passing another by 0.02 a frame).
   Each lipid of a sheet measures in its own tangent plane, so a slope does not leave lipids standing in a hole, and what stands in a sphere after it is set down, or past the sheet's open edge, shrinks.
   Of the 80 cases in `test_membrane_many_holes.py`, 55 are red on node tree 40; the others hold on both, or guard against what drafts of tree 41 got wrong.
+- **A hole in a slot the node tree already had did not open, or did not follow its handle.**
+  Writing a datablock to a geometry-nodes input does not tell the dependency graph about it, and placing a new hole evaluates the scene before its slot is written.
+  On a second membrane's vesicle nothing opened on 5.0 and 5.1 until the frame changed; after a hole was removed, the next one added opened on every version and stayed where it opened while it was moved.
+  `gn_compat.write_modifier_socket` has the relations rebuilt when it puts another datablock in.
+  `test_membrane_holes.py` covers a second membrane, a freed slot and a duplicate into one, `test_membrane_targets.py` a force field into one; the first is red on 5.0 and 5.1 and the second on all three without it.
 - **A deleted protein's gap stayed in the membrane.**
   Its membrane's modifier holds the object, so it stays in the file, and the handler counted the objects in the file.
   It counts the scene's as well, and an emitter in no scene emits nothing.

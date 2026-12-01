@@ -219,3 +219,28 @@ def test_moving_a_protein_leaves_switched_off_modifiers_off(scene):
     field.location.x -= 0.5
     _scheduled()
     assert [m.show_viewport for m in (own, other)] == [True, False]
+
+
+@pytest.mark.integration
+def test_a_force_field_in_the_slot_another_left_parts_the_membrane(scene):
+    """The node tree has that slot still, so nothing is rebuilt for it."""
+    root = bpy.data.objects[H.build_membrane(width=40, height=40, animate_bob=False)[0]]
+    whole = _lipids(root)
+    one = _field('pb_field_first', DOT, location=(-1.0, 0.0, 0.0))
+    two = _field('pb_field_second', DOT, location=(1.0, 0.0, 0.0))
+    two.pb_force_field_enabled = False
+    _scheduled()
+    assert np.linalg.norm(_lipids(root) - whole, axis=1).max() > 0.1, 'never parted'
+    one.pb_force_field_enabled = False
+    _scheduled()
+    assert np.linalg.norm(_lipids(root) - whole, axis=1).max() < 1e-5
+    two.pb_force_field_enabled = True
+    _scheduled()
+    moved = np.linalg.norm(_lipids(root) - whole, axis=1) > 0.1
+    assert moved.any(), 'nothing parted'
+    assert np.linalg.norm(whole[moved] - (1.0, 0.0, 0.0), axis=1).max() < 1.0
+    two.location = (0.0, 1.0, 0.0)
+    _scheduled()
+    moved = np.linalg.norm(_lipids(root) - whole, axis=1) > 0.1
+    assert moved.any() and np.linalg.norm(
+        whole[moved] - (0.0, 1.0, 0.0), axis=1).max() < 1.0
