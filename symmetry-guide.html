@@ -1,0 +1,681 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Symmetry: concepts, controls, and structures to demo with | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Symmetry: concepts, controls, and structures to demo with" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/symmetry-guide.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/symmetry-guide.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Symmetry: concepts, controls, and structures to demo with" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Symmetry: concepts, controls, and structures to demo with","url":"https://animation-lab.github.io/ProteinBlender/symmetry-guide.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Symmetry: concepts, controls, and structures to demo with</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="symmetry-concepts-controls-and-structures-to-demo-with">Symmetry: concepts, controls, and structures to demo with</h1>
+
+<p>A reference for Create New Assembly and its PB Outliner child controls.
+Part one defines the ideas, part two defines every control, part three lists structures to demo with and what each one shows off.</p>
+
+<p>Every structure in part three was checked against the real files rather than picked from memory, so the operator counts quoted are what you will actually get.</p>
+
+<hr />
+
+<h1 id="part-i---the-concepts">Part I - The concepts</h1>
+
+<h2 id="asymmetric-unit-vs-biological-assembly">Asymmetric unit vs biological assembly</h2>
+
+<p><strong>Asymmetric unit</strong> is what is usually in the file: the smallest piece the crystallographer had to solve.
+It is frequently <em>not</em> the thing that exists in a cell.</p>
+
+<p><strong>Biological assembly</strong> is the real molecule: the dimer, the ring, the capsid, the filament.
+It is built by repeating the asymmetric unit under a set of symmetry operations.</p>
+
+<p>A file for a viral capsid may contain one or two proteins and a recipe for making the other fifty-nine copies.
+Opening it without applying that recipe shows you a fragment.</p>
+
+<h2 id="operators">Operators</h2>
+
+<p>An <strong>operator</strong> is one instruction: rotate like <em>this</em>, move like <em>that</em>, and you have another copy.
+Mathematically a 3x3 rotation plus a translation.</p>
+
+<p>Every feature here comes down to a list of operators.
+Where the list came from - read from the file or generated from parameters - makes no difference once it exists.</p>
+
+<h2 id="biomt-and-mmcif">BIOMT and mmCIF</h2>
+
+<p>The deposited operators live in the file.</p>
+
+<ul>
+  <li><strong>Legacy PDB</strong>: <code class="language-plaintext highlighter-rouge">REMARK 350</code> records, historically called <strong>BIOMT</strong> matrices.</li>
+  <li><strong>mmCIF</strong>: the <code class="language-plaintext highlighter-rouge">pdbx_struct_assembly_gen</code> and <code class="language-plaintext highlighter-rouge">pdbx_struct_oper_list</code> categories.</li>
+</ul>
+
+<p>ProteinBlender reads both.
+Downloads default to <strong>mmCIF</strong>, because legacy PDB cannot express a large assembly at all: it runs out of atom serial numbers at 99,999 and chain identifiers at 62.</p>
+
+<h2 id="point-groups">Point groups</h2>
+
+<p>The shorthand for a kind of symmetry.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Symbol</th>
+      <th>Name</th>
+      <th>What it looks like</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>C1</strong></td>
+      <td>Asymmetric</td>
+      <td>No symmetry at all</td>
+    </tr>
+    <tr>
+      <td><strong>Cn</strong></td>
+      <td>Cyclic</td>
+      <td>n copies evenly spaced around one axis - a ring</td>
+    </tr>
+    <tr>
+      <td><strong>Dn</strong></td>
+      <td>Dihedral</td>
+      <td>A Cn plus a perpendicular two-fold: 2n copies, two rings back to back</td>
+    </tr>
+    <tr>
+      <td><strong>T</strong></td>
+      <td>Tetrahedral</td>
+      <td>12 copies</td>
+    </tr>
+    <tr>
+      <td><strong>O</strong></td>
+      <td>Octahedral</td>
+      <td>24 copies - ferritin is the classic</td>
+    </tr>
+    <tr>
+      <td><strong>I</strong></td>
+      <td>Icosahedral</td>
+      <td>60 copies - almost every spherical virus</td>
+    </tr>
+    <tr>
+      <td><strong>H</strong></td>
+      <td>Helical</td>
+      <td>Rise along an axis plus twist about it - filaments</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="instances-vs-realized-copies">Instances vs realized copies</h2>
+
+<p>The copies are <strong>instances</strong>: the atoms are stored once and drawn many times.
+A 60-copy capsid costs one copy’s worth of memory.</p>
+
+<p>The tradeoff is that instances are anonymous.
+There is nothing to click on, and no way to color one subunit differently.</p>
+
+<p><strong>Realizing</strong> converts them into proteins of their own in the PB Outliner, buying per-copy identity at the cost of a full protein per copy.
+ChimeraX makes exactly this tradeoff, and switches its default at twelve copies.
+ProteinBlender realizes any number you ask for, and warns above twelve, where the copies start to make a scene slow to work with.</p>
+
+<h2 id="assemblies-with-identity-operators">Assemblies with identity operators</h2>
+
+<p>Nearly every deposited structure carries an assembly record.
+For a monomer that record is a single <strong>identity</strong> operator, which is the asymmetric unit under another name.</p>
+
+<p>The assembly picker includes these definitions too. An identity operator can
+select a subset of the deposited chains: for <strong>1STM</strong>, assembly 2 selects one
+protein chain and assembly 3 selects the five-chain pentamer. Neither requires
+moving the selected chains. Each transformation applies only to the chains
+specified by the deposited assembly.</p>
+
+<hr />
+
+<h1 id="part-ii---the-controls">Part II - The controls</h1>
+
+<h2 id="create-new-cytoskeleton">Create New Cytoskeleton</h2>
+
+<p><strong>Builders → Create New Cytoskeleton</strong> builds an actin filament or a microtubule without a structure or a single helical parameter from you.</p>
+
+<ul>
+  <li><strong>Cytoskeleton</strong> - Actin Filament or Microtubule.
+Each brings its own subunit, cut from a deposited filament (PDB 8A2T for actin, PDB 7SJ7 for a 13-protofilament microtubule) and already standing on the filament’s axis, so the radius comes out right.</li>
+  <li><strong>Length (nm)</strong> - how long to make it.
+The line underneath says how many subunits that is; a length is rounded to a whole number of them.</li>
+</ul>
+
+<p>It starts straight and drawn as a surface.
+It always gets a bend path, so its control nodes are there to drag into any shape as soon as it is built.
+Its chains are named for what they are: an actin filament’s chain is <strong>Actin</strong>, a microtubule’s are <strong>Alpha Tubulin</strong> and <strong>Beta Tubulin</strong>.</p>
+
+<p>Both ends of a filament are told apart, because they are not alike.
+The <strong>plus end</strong> is the fast-growing one; for actin it is the <strong>barbed end</strong>, and the <strong>minus end</strong> is the <strong>pointed end</strong>.
+Making a filament longer adds subunits at its plus end, as a real one grows fastest there.</p>
+
+<p>What it builds is an ordinary helical assembly.
+It appears in the PB Outliner as a protein with a symmetry row beneath it, and that row’s pencil opens <strong>Edit Assembly</strong> on it: change the length, the strands or the bend there, exactly as for an assembly you built by hand.
+<strong>Edit Assembly</strong> also has <strong>Shrink</strong>, a number of subunits to take off each strand at each end: Barbed (+) End and Pointed (-) End for actin, Plus (+) End and Minus (-) End for a microtubule.
+Set both and the filament shrinks from both sides towards the middle.
+The subunits that are left stay exactly where they were, and the line underneath says how many are left.
+Every copy is an instance, so a micron of microtubule - about 1,600 tubulin dimers - builds at once.</p>
+
+<p>To build a filament from your own structure instead, use <strong>Create New Assembly</strong> and choose Helical.
+The structure has to be in the filament’s own frame for the radius to be right: the helix turns about the axis through the origin of the file’s coordinates.</p>
+
+<h3 id="coloring-single-subunits">Coloring single subunits</h3>
+
+<p>Select a filament - tick its row in the PB Outliner, or click it in the 3D Viewport - and the <strong>Cytoskeleton Subunits</strong> panel appears below the outliner.
+It lists every monomer of that filament: “Actin 12”, or “Beta Tubulin 3 - Strand 5” for a microtubule, where alpha and beta tubulin are listed apart.
+Each strand is counted up from its minus end, so “Actin 4” is the fourth actin from the pointed end.
+With more than one filament selected, a picker at the top chooses which one it lists.
+Deselect the filament and the panel goes away.</p>
+
+<ul>
+  <li>Point at a row to find its subunit: it lights up yellow in the 3D Viewport while the mouse is on the row.</li>
+  <li>Tick rows to select subunits, or use <strong>Select All</strong>, <strong>None</strong> and <strong>Invert</strong> above the list.</li>
+  <li>On a microtubule, <strong>All Alpha Tubulin</strong> and <strong>All Beta Tubulin</strong> select every subunit of that tubulin and deselect the rest.</li>
+  <li>Each row ends with the subunit’s color swatch and an eye, as PB Outliner rows do.
+Change a row’s swatch to paint that subunit alone.
+Click its eye to hide that subunit in the viewport and in renders, and again to show it; it comes back where it was.</li>
+  <li>The color field below the list shows the first selected subunit.
+Change it and every selected subunit takes it at once; there is no button to press.</li>
+  <li><strong>Clear</strong> gives the selected subunits back the filament’s own color.</li>
+  <li>The eye after <strong>Clear</strong> hides every selected subunit at once, and shows them all again.
+It is closed while all the selected subunits are hidden.</li>
+  <li>The style field beneath draws every selected subunit in another style: Spheres in a Surface filament, say.
+It shows the first selected subunit’s style.
+Choose the filament’s own style to have them follow the filament again, so a later change from the filament’s pencil restyles them too.
+A subunit in a style of its own can still be painted and hidden.</li>
+</ul>
+
+<p><strong>Realize Copies</strong> keeps every subunit’s color and style, and a hidden subunit becomes a hidden protein that its PB Outliner eye shows again.</p>
+
+<p>A painted subunit keeps its color while the filament changes: grow it, shrink it or bend it and the color stays on the same subunit, and one shrunk away gets its color back when it returns.
+A subunit’s own style stays with it the same way.
+Styles are not keyframed: a style has no in-between.
+Colors are keyframed with the filament in <strong>Create Keyframe</strong> (see <a href="#keyframing-a-filament">Keyframing a filament</a>), or one at a time by pointing at a painted subunit’s swatch and pressing <strong>I</strong>.</p>
+
+<h2 id="create-new-assembly">Create New Assembly</h2>
+
+<p>Open <strong>Builders → Create New Assembly</strong> for either source:</p>
+
+<ul>
+  <li><strong>Generated Symmetry</strong> repeats the protein, chain, or domain chosen in
+<strong>Build from</strong>. Other chains and domains remain as they were.</li>
+  <li><strong>PDB-defined Assembly</strong> uses a whole protein’s deposited biological
+transformation matrices. This is the default when the protein contains
+assembly definitions. The <strong>Assembly</strong> picker includes all definitions, with
+their depositor descriptions when provided, including identity-only subsets.</li>
+</ul>
+
+<p>For example, import <strong>5IM3</strong>, choose its protein row, select <strong>PDB-defined
+Assembly</strong>, then assembly <strong>1</strong>. Its two deposited protein chains become
+the four-chain biological assembly. Both PDB BIOMT records and mmCIF biological
+assembly matrices are supported; offline tests compare the copies with the
+source coordinates in both formats.</p>
+
+<p>The dialog always opens, including on an empty file.
+It carries the same <strong>Method / PDB ID / Download / Import Local File</strong> controls the Protein Import panel has, so getting hold of a protein is part of the form rather than something to go and do first.
+Download lands without closing the dialog, and the <strong>Build from</strong> picker gains the protein you just imported.
+On an empty scene you can also just type the PDB ID and press <strong>OK</strong>: the dialog downloads it and builds its deposited assembly in one step.
+(Import Local File opens Blender’s file browser, which cannot be nested inside a popup, so that one closes the dialog behind it; the import still lands and reopening finds the protein waiting.)</p>
+
+<p>Everything that shapes a build lives in the same dialog:</p>
+
+<ul>
+  <li><strong>Build from</strong> - which structure to build the symmetry for.
+One at a time.
+The generator works in a molecule’s own coordinate frame, so applying one operator set to two proteins would ring each about its own origin rather than building a single assembly out of both.</li>
+  <li><strong>Cyclic (Cn)</strong> - Order sets n.</li>
+  <li><strong>Dihedral (Dn)</strong> - Order sets n, giving 2n copies.</li>
+  <li><strong>Helical</strong> - Subunits, Rise (Angstrom along the axis), Twist (degrees about it).
+<strong>Length (nm)</strong> is the same number as Subunits, for when you know how long the filament should be rather than how many it holds: the length divided by the rise.
+Typing into either one moves the other.</li>
+  <li><strong>Strands</strong> - how many copies of that helix run side by side round the axis.
+One is a plain helix.
+More than one shows <strong>Stagger</strong> (Angstrom each strand sits further along the axis than the one before) and <strong>Strand Twist</strong> (degrees round the axis from one strand to the next; 0 spaces them evenly), and Subunits becomes <strong>Subunits per Strand</strong>.
+This is what a tube needs and a single helix cannot give: a microtubule is 13 straight strands (Twist 0, Rise 81.5), each 27.7 degrees round from the last (Strand Twist -27.69) and 9.4 Angstrom further up (Stagger 9.4).</li>
+  <li><strong>Axis</strong> - the direction the symmetry turns about. Z by default.</li>
+</ul>
+
+<p>Every change shows in the viewport as you make it: drag Twist and the filament turns, pick another kind or another deposited assembly and it is rebuilt there and then.
+There is no Apply button; the settings are judged against the viewport rather than against the numbers.
+A change to the same kind of build re-places the copies it already has, so dragging a value keeps up even on a long microtubule.</p>
+
+<p>Two ways out, and they mean different things:</p>
+
+<ul>
+  <li><strong>OK</strong> keeps what is on screen, and the result takes its place in the PB Outliner as a row of its own.</li>
+  <li><strong>Cancel</strong> puts back whatever was on screen when the dialog opened.
+That is nothing, a deposited assembly, or an earlier generated symmetry, whichever it was.
+A preview you rejected is not what you are left with.</li>
+</ul>
+
+<p>The pencil on either kind of assembly’s outliner row reopens the dialog on the settings that build was actually made with.
+Those settings travel with the build rather than with the panel, which is what lets two proteins carry different symmetries at once: the sliders are one set of controls standing in for whichever protein is active, so building a second protein moves them off the first.</p>
+
+<p>Tetrahedral, octahedral and icosahedral are deliberately absent.
+Each needs an explicit orientation convention, and picking one silently would put every subunit in the wrong place.
+Use the deposited assembly for those.</p>
+
+<h3 id="in-the-pb-outliner">In the PB Outliner</h3>
+
+<p>A symmetry is a child of its source in the PB Outliner:</p>
+
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>&gt; 4hhb
+    &gt; Chain A
+        Symmetry C5
+    Chain B
+</code></pre></div></div>
+
+<p>A protein or domain source places the symmetry beneath that row instead.
+Collapsing the source hides its symmetry row. The pencil opens <strong>Edit Assembly</strong>;
+the trash removes its copies and leaves the source hierarchy intact.
+Biological assemblies appear beneath their protein as <strong>Biological Assembly 1</strong>
+(or the chosen assembly number), with the same edit and delete controls.</p>
+
+<p><strong>Edit Assembly</strong> is the one place an assembly is worked on.
+Click the row’s pencil, or right-click the row and choose <strong>Edit Assembly</strong>.
+It always targets that row’s assembly, regardless of selection.
+The top of the dialog is the build’s own settings, exactly as Create New Assembly offered them.
+Beneath the build settings sit <strong>Show Symmetry Axes</strong> and <strong>Realize Copies</strong>, then <strong>Cutaway</strong> and, for a helical assembly, <strong>Bend</strong>.
+Cutaway and Bend are folded shut until you click their names.</p>
+
+<p>Those four act on the assembly as it is built.
+Change a setting above them and they grey out until the change is kept with <strong>OK</strong>, because Cancel would throw a cut or a realization made in between away with the change.
+<strong>OK</strong> with no setting changed closes the dialog and builds nothing, so what you did from here stays as you left it.
+Each button is one step for Blender’s Undo.
+Delete the assembly child to return to the asymmetric unit.</p>
+
+<p>The row is reconstructed from the built geometry nodes after undo and file
+loading. Each protein currently carries one assembly; a new build replaces its
+previous assembly, including when its source changes from a protein to a chain
+or domain.</p>
+
+<h2 id="bend">Bend</h2>
+
+<p>Open <strong>Edit Assembly</strong> on a built <strong>helical</strong> child and unfold <strong>Bend</strong>.
+A ring has no path to bend. After <strong>Add Bend</strong> or <strong>Edit Bend</strong>, press <strong>OK</strong>
+and drag the selected control nodes in the viewport. Reopen the dialog to
+change node count or remove the bend; a filament that is already bent opens
+with Bend unfolded.</p>
+
+<p>Real filaments are not straight.
+Actin curves, microtubules flex, amyloid twists across a field of view.
+<strong>Add Bend</strong> puts a straight Bezier curve along the filament with draggable control nodes, the same rig the DNA builder uses, and lays the subunits along it.
+There are no ready-made shapes: drag the nodes into whatever shape the figure needs.</p>
+
+<ul>
+  <li><strong>Nodes</strong> - how many handles shape the path.
+The path takes the new count as soon as the field changes; there is nothing else to press.
+Changing the count resamples the path you already made rather than resetting it: the subunits stay within a few Angstrom of where they were.
+A path with keyframes on its nodes keeps the count it has, and the field greys out and says so, because new nodes would leave those keys behind.</li>
+  <li><strong>Edit Bend</strong> - selects the control nodes so you can grab them with the usual transform gizmo. The copies follow as you drag.</li>
+  <li><strong>Remove</strong> - deletes the rig; the filament runs straight along its axis again.</li>
+</ul>
+
+<p>The line underneath reports whether the bend is actually doing anything - “drag a node to bend” until it is, then how far the far end has moved off straight.</p>
+
+<h3 id="the-subunits-stay-rigid">The subunits stay rigid</h3>
+
+<p>The copies are re-placed along the curve; they are never deformed.
+That is the physically right model - a filament bends by changing the relative orientation of rigid subunits, not by shearing each one - and it is also the only one available: the copies are geometry-nodes instances, which a deform modifier cannot reach at all.</p>
+
+<p>DNA is the opposite case, which is why its bend works differently: a double helix genuinely bends along its length, so the DNA builder hands its curve to a Curve modifier and deforms the strand.
+Same rig, opposite use.</p>
+
+<p>Two consequences worth knowing:</p>
+
+<ul>
+  <li><strong>The first subunit never moves.</strong> The filament is anchored on the structure you imported and bends away from it, so bending the middle can swing the far end. That is what holding one end of a rope does.</li>
+  <li><strong>The path grows and shrinks with the filament.</strong> Change Subunits or Length on a bent filament and the path is scaled by the same amount about its first node, so the shape you made is kept at the new size and the filament still ends at the last node.
+The exception is a path with keyframes on its nodes (keys on the filament itself do not count), which is left as it is; a filament longer than its path then carries straight on past the end rather than piling up on the last point.</li>
+  <li><strong>The path is the filament’s axis.</strong> For a microtubule that is the middle of the tube, not its wall.</li>
+</ul>
+
+<h2 id="clear">Clear</h2>
+
+<p>The trash on the assembly’s row removes the copies and returns the asymmetric unit.
+Any symmetry axes being shown go with them.</p>
+
+<h2 id="show-symmetry-axes">Show Symmetry Axes</h2>
+
+<p>In <strong>Edit Assembly</strong>.
+Draws the rotation axes as real, renderable cylinders, labelled by fold.
+A C7 gives one axis; a D4 gives five (one four-fold and four two-folds).
+Axes that are showing are redrawn when the assembly is rebuilt with different settings.</p>
+
+<h2 id="cutaway">Cutaway</h2>
+
+<p>In <strong>Edit Assembly</strong>, folded under its name.</p>
+
+<ul>
+  <li><strong>Direction</strong> - the side to take away.</li>
+  <li><strong>Cut Depth</strong> - moves the plane in Angstrom. 0 cuts through the centre; larger values take less away.</li>
+  <li><strong>Cut Away</strong> - applies it.</li>
+</ul>
+
+<p>Whole copies are removed rather than atoms being sliced, which is what published capsid figures do and leaves intact subunits around the opening.
+A cut assembly keeps the settings it was built with, so its dialog reopens on them, and changing any setting brings the whole assembly back.</p>
+
+<h2 id="keyframing-a-filament">Keyframing a filament</h2>
+
+<p>A helical assembly is listed in Animate Scene’s <strong>Create Keyframe</strong> under its protein’s name.
+Ticking it keys where it stands, its bend nodes, its numbers (Subunits, Rise, Twist, Strands, Stagger, Strand Twist and how much is shrunk off each end) and the colors of its painted subunits, so a filament can grow, shrink, twist, bend and change color over time.
+The copies are re-placed on every frame, in the viewport and in a rendered animation alike.
+See <a href="/ProteinBlender/keyframes.html#growing-twisting-and-bending-a-filament">Keyframe Animation</a>.</p>
+
+<h2 id="realize-copies">Realize Copies</h2>
+
+<p>In <strong>Edit Assembly</strong>.
+Replaces the assembly with real copies that the PB Outliner lists, so each one can be selected, colored, hidden, moved and deleted with the same row buttons as anything else.</p>
+
+<ul>
+  <li>An assembly of the <strong>whole protein</strong> becomes that many proteins: the original, plus one new protein row per extra copy, each with its own chains beneath it.</li>
+  <li>An assembly made from <strong>one chain or domain</strong> becomes copies of that chain or domain inside the same protein, exactly as the chain row’s Copy button makes them.
+A deposited assembly that places its chains differently from one another is realized the same way, chain by chain.</li>
+</ul>
+
+<p>Every copy stands where its instance was drawn, in the style and color of what it copies.
+A filament’s subunit colors go with them: a painted subunit becomes a protein in that color, as it looks on the current frame.
+The copies of an actin filament are named actin_1, actin_2 and so on, and a microtubule’s tubulin_dimer_1, tubulin_dimer_2 and so on.
+If the original itself was not among the copies on screen - cut away, say - it becomes the first of the copies that were, rather than being left behind hidden.
+The assembly row, any bend and any symmetry axes go, since there is no longer an assembly for them to belong to.
+Each new protein carries its own atom data, so this costs memory in proportion to the number of copies.
+Above twelve copies the dialog says so in red beneath the button before you click, and Blender’s status bar repeats the warning once it is done; it still realizes every one.</p>
+
+<hr />
+
+<h1 id="part-iii---structures-to-demo-with">Part III - Structures to demo with</h1>
+
+<p>Every structure below was imported and built in ProteinBlender before being listed here.
+The counts are what the panel will show you, and the timings are from a normal desktop run.</p>
+
+<h2 id="the-short-list">The short list</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>PDB</th>
+      <th>What it is</th>
+      <th>Operators</th>
+      <th>Shows off</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>1ubq</strong></td>
+      <td>Ubiquitin, monomer</td>
+      <td>identity only</td>
+      <td>Assembly matches the imported monomer</td>
+    </tr>
+    <tr>
+      <td><strong>4ins</strong></td>
+      <td>Insulin</td>
+      <td>assembly 3: <strong>3</strong></td>
+      <td>The clean first build; a visible 3-fold from the top</td>
+    </tr>
+    <tr>
+      <td><strong>1hho</strong></td>
+      <td>Haemoglobin</td>
+      <td><strong>2</strong></td>
+      <td>The smallest possible assembly: one operator makes the tetramer</td>
+    </tr>
+    <tr>
+      <td><strong>1fha</strong></td>
+      <td>Ferritin</td>
+      <td><strong>24</strong></td>
+      <td>Octahedral. One chain becomes a 24-copy shell, and it loads in under a second</td>
+    </tr>
+    <tr>
+      <td><strong>2tmv</strong></td>
+      <td>Tobacco mosaic virus</td>
+      <td><strong>49</strong></td>
+      <td>A <em>deposited</em> helical assembly. The filament case, straight from the file</td>
+    </tr>
+    <tr>
+      <td><strong>1m1c</strong></td>
+      <td>Small icosahedral virus</td>
+      <td><strong>60</strong></td>
+      <td>A full capsid from a 2-chain asymmetric unit - the light capsid</td>
+    </tr>
+    <tr>
+      <td><strong>1cd3</strong></td>
+      <td>Icosahedral capsid</td>
+      <td><strong>60</strong></td>
+      <td>The heavyweight: 14 chains x 60. Also carries pentamer and hexamer sub-assemblies</td>
+    </tr>
+    <tr>
+      <td><strong>2btv</strong></td>
+      <td>Bluetongue virus core</td>
+      <td><strong>60</strong> (and <strong>2500</strong>)</td>
+      <td>Cautionary: its assembly 6 is a 2500-operator crystal lattice</td>
+    </tr>
+    <tr>
+      <td><strong>1atn</strong></td>
+      <td>Actin (bundled)</td>
+      <td>none useful</td>
+      <td>The generative helical demo: real actin parameters on a real actin</td>
+    </tr>
+    <tr>
+      <td><strong>2gls</strong></td>
+      <td>Glutamine synthetase</td>
+      <td>identity only</td>
+      <td>48 chains, already complete in the imported structure</td>
+    </tr>
+  </tbody>
+</table>
+
+<p><code class="language-plaintext highlighter-rouge">1ubq</code>, <code class="language-plaintext highlighter-rouge">4ins</code>, <code class="language-plaintext highlighter-rouge">1atn</code>, <code class="language-plaintext highlighter-rouge">1aki</code> and <code class="language-plaintext highlighter-rouge">4hhb</code> are bundled in <code class="language-plaintext highlighter-rouge">tests/data/</code>; the rest download.</p>
+
+<p>Measured on import and build:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>PDB</th>
+      <th>Import</th>
+      <th>Chains shown</th>
+      <th>Copies placed</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1hho</td>
+      <td>1.4 s</td>
+      <td>2</td>
+      <td>4</td>
+    </tr>
+    <tr>
+      <td>1fha</td>
+      <td>0.4 s</td>
+      <td>1</td>
+      <td>24</td>
+    </tr>
+    <tr>
+      <td>2tmv</td>
+      <td>0.5 s</td>
+      <td>2</td>
+      <td>98</td>
+    </tr>
+    <tr>
+      <td>1m1c</td>
+      <td>1.7 s</td>
+      <td>2</td>
+      <td>120</td>
+    </tr>
+    <tr>
+      <td>1cd3</td>
+      <td>4.2 s</td>
+      <td>7</td>
+      <td>420</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Building itself is effectively instant in every case; the wait is the download and import.
+“Copies placed” is chains times operators, which is why 1fha’s single chain is such good value and 1cd3 is the heavyweight.</p>
+
+<h2 id="what-each-one-is-good-for">What each one is good for</h2>
+
+<h3 id="1ubq---the-gate">1ubq - the gate</h3>
+<p>Choose Deposited Assembly in the dialog and it explains that no additional assembly is deposited for this protein.
+The Symmetry Builder is still there, which is the point: a monomer is exactly when you want to <em>generate</em> symmetry.</p>
+
+<h3 id="4ins---the-first-build">4ins - the first build</h3>
+<p>Three operators, so the result is easy to read and impossible to misinterpret.
+Look from the top: it should be a clean three-fold disc.
+Good for demonstrating the Assembled slider, because you can follow individual copies with your eye.</p>
+
+<p>Also the clearest asymmetric-unit round trip.
+Choose Deposited Assembly, select assembly 3, and confirm. Its child pencil reopens on assembly 3; deleting the child returns the protein to the asymmetric unit.</p>
+
+<h3 id="1hho---the-minimum-case">1hho - the minimum case</h3>
+<p>One non-identity operator turns the deposited alpha-beta dimer into the haemoglobin tetramer.
+Useful for making the asymmetric-unit-vs-biological-assembly point in one sentence.</p>
+
+<h3 id="1fha---the-best-value-for-money">1fha - the best value for money</h3>
+<p>Ferritin’s 24-fold octahedral shell, built from a <strong>single chain</strong>, in well under a second.
+The most shell for the least waiting of anything here, and the clearest demonstration that the atoms are stored once.</p>
+
+<p>At 24 copies it is also over the twelve-copy threshold, so it doubles as the <strong>Realize Copies</strong> refusal demo.</p>
+
+<h3 id="2tmv---helical-from-the-file">2tmv - helical, from the file</h3>
+<p>Forty-nine operators of a real helical virus.
+Worth contrasting with the generative helical builder: same shape, one read from the file and one typed in.</p>
+
+<h3 id="1m1c---the-light-capsid">1m1c - the light capsid</h3>
+<p>A full 60-operator icosahedral capsid from a two-chain asymmetric unit: 120 copies placed, imported in under two seconds.
+Like 1cd3 it carries sub-assemblies (it offers 1, 3, 4, 5 and 6), so it can tell the same pentamer-to-capsid story for half the wait.
+The better choice for a live demo.</p>
+
+<h3 id="1cd3---the-heavyweight">1cd3 - the heavyweight</h3>
+<p>Fourteen chains times sixty operators.
+The one to use for the memory point: the base mesh stays at about 9,700 vertices no matter how many copies are drawn.</p>
+
+<p>It also carries <strong>sub-assemblies</strong>, which is a nice surprise in a demo:</p>
+
+<ul>
+  <li>assembly <strong>3</strong> - a pentamer (5 operators)</li>
+  <li>assembly <strong>4</strong> - a hexamer (6 operators)</li>
+  <li>assembly <strong>1</strong> - the whole capsid (60)</li>
+</ul>
+
+<p>Build the pentamer first, then the whole shell, and the relationship is obvious.</p>
+
+<h3 id="2btv---the-cautionary-tale">2btv - the cautionary tale</h3>
+<p>Assembly 1 is the expected 60-operator capsid.
+Assembly <strong>6</strong> is a <strong>2500-operator</strong> crystal lattice.
+Worth knowing it exists before someone picks it in front of an audience.</p>
+
+<h3 id="1atn---generative-helical">1atn - generative helical</h3>
+<p>Actin, bundled, and the natural subject for the helical builder.
+Try Subunits 13, Rise <strong>27.5</strong>, Twist <strong>-166.7</strong>, which are actin’s real parameters.</p>
+
+<p>Then press <strong>Add Bend</strong> and drag the middle node: a curving actin filament, with every subunit still rigid.</p>
+
+<h3 id="2gls---gating-at-scale">2gls - gating, at scale</h3>
+<p>Forty-eight chains and a deposited assembly consisting of one identity operator, because the file already contains the complete molecule.
+Shows why an identity-only assembly is not offered as an additional build.</p>
+
+<hr />
+
+<h1 id="suggested-demos">Suggested demos</h1>
+
+<h2 id="five-minutes">Five minutes</h2>
+
+<ol>
+  <li><strong>1ubq</strong> - no deposited section. Explain the gate.</li>
+  <li><strong>4ins</strong> - build deposited assembly 3: a three-fold you can read at a glance. Delete its child row to return to the asymmetric unit.</li>
+  <li><strong>1fha</strong> - build the 24-copy ferritin shell.</li>
+  <li><strong>Cut Away</strong> on the ferritin. Interior revealed, subunits intact.</li>
+</ol>
+
+<h2 id="fifteen-minutes">Fifteen minutes</h2>
+
+<p>Add:</p>
+
+<ol>
+  <li><strong>1cd3</strong> - pentamer (assembly 3), then hexamer (4), then the whole capsid (1).</li>
+  <li><strong>Show Symmetry Axes</strong> on the capsid.</li>
+  <li><strong>1atn</strong> with the helical builder at actin’s real rise and twist, then <strong>Add Bend</strong> and drag a node to curve the filament.</li>
+  <li><strong>Realize Copies</strong> on something small, then click a single subunit to show per-copy identity.</li>
+</ol>
+
+<hr />
+
+<h1 id="known-limitations">Known limitations</h1>
+
+<p>Worth stating before a demo rather than during one.</p>
+
+<ul>
+  <li><strong>No point-group label.</strong> The panel says “3 copies of 4 chains”, not <code class="language-plaintext highlighter-rouge">C3</code> or <code class="language-plaintext highlighter-rouge">I</code>.
+Deriving the symbol needs either an external annotation or inference we chose not to guess at.</li>
+  <li><strong>T, O and I cannot be generated</strong>, only read from a file, for the orientation-convention reason above.</li>
+  <li><strong>Instanced copies cannot be selected individually</strong> until realized. This is deliberate.</li>
+  <li><strong>On a capsid, the Assembled slider looks nearly finished by about 0.5.</strong>
+This is geometry, not a bug: a rotation about an axis through the centre preserves distance from that centre, so copies slide around the shell rather than the shell growing outward.
+A radial option would give the “assembling from solution” look and does not exist yet.</li>
+  <li><strong>Editing a domain changes that chain in every copy.</strong>
+Expected, given the copies share one set of atoms, but worth knowing before editing on stage.</li>
+  <li><strong>The panel is one long strip</strong> of always-expanded sections.
+Collapsible sub-panels are the fix and are not built yet.</li>
+  <li><strong>Only helical symmetry can be bent.</strong> Cyclic and dihedral have no path to run along, so the Bend section does not appear for them.</li>
+  <li><strong>Moving a bend’s first node does not move the filament.</strong>
+The filament is anchored on the structure it was built from, so dragging or turning the first node takes the start of the path away from the start of the filament, which then follows the same shape from where it stands.
+Shape the bend with the other nodes; move the filament itself by moving its protein.</li>
+  <li><strong>Only actin and a 13-protofilament microtubule ship as filaments.</strong>
+Any other filament is built with Create New Assembly from a structure that is already in the filament’s frame; there is no control yet for placing the axis somewhere else.</li>
+  <li><strong>A keyframed bend cannot change its node count.</strong>
+Rebuilding the handles orphans the F-curves keyed against the old ones, so the operator refuses rather than silently losing an animation you cannot see has gone.
+Remove the keys, change the count, key it again.</li>
+</ul>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

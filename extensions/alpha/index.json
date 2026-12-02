@@ -8,9 +8,9 @@
       "name": "ProteinBlender (Alpha)",
       "version": "1.2.8",
       "tagline": "Alpha test build - disable the release version while testing",
-      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.2.8/proteinblender_alpha-1.2.8-linux_x64.zip",
-      "archive_size": 308976032,
-      "archive_hash": "sha256:146ff2cb0b7a379e18c0caf933665a9c8a23440bf5a280de57d69ce7c7d8b209",
+      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.2.8/proteinblender_alpha-1.2.8-windows_x64.zip",
+      "archive_size": 246287656,
+      "archive_hash": "sha256:6dce86df1538c4bcdf12227a8222c09c0b73c46e1c1f650ed8481cacff1a0dcc",
       "blender_version_min": "5.0.0",
       "type": "add-on",
       "maintainer": "Dillon Lee <dlee123@gmail.com>",
@@ -19,7 +19,7 @@
       ],
       "website": "https://github.com/Animation-Lab/ProteinBlender",
       "platforms": [
-        "linux-x64"
+        "windows-x64"
       ],
       "python_versions": [
         "3.11",
@@ -43,9 +43,9 @@
       "name": "ProteinBlender (Alpha)",
       "version": "1.2.8",
       "tagline": "Alpha test build - disable the release version while testing",
-      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.2.8/proteinblender_alpha-1.2.8-macos_arm64.zip",
-      "archive_size": 229948239,
-      "archive_hash": "sha256:65a07bd2aa43e7d6630ff885c45f9bfe2644301c4b564749b297e24741222d8a",
+      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.2.8/proteinblender_alpha-1.2.8-linux_x64.zip",
+      "archive_size": 308976032,
+      "archive_hash": "sha256:146ff2cb0b7a379e18c0caf933665a9c8a23440bf5a280de57d69ce7c7d8b209",
       "blender_version_min": "5.0.0",
       "type": "add-on",
       "maintainer": "Dillon Lee <dlee123@gmail.com>",
@@ -54,7 +54,7 @@
       ],
       "website": "https://github.com/Animation-Lab/ProteinBlender",
       "platforms": [
-        "macos-arm64"
+        "linux-x64"
       ],
       "python_versions": [
         "3.11",
@@ -113,9 +113,9 @@
       "name": "ProteinBlender (Alpha)",
       "version": "1.2.8",
       "tagline": "Alpha test build - disable the release version while testing",
-      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.2.8/proteinblender_alpha-1.2.8-windows_x64.zip",
-      "archive_size": 246287656,
-      "archive_hash": "sha256:6dce86df1538c4bcdf12227a8222c09c0b73c46e1c1f650ed8481cacff1a0dcc",
+      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.2.8/proteinblender_alpha-1.2.8-macos_arm64.zip",
+      "archive_size": 229948239,
+      "archive_hash": "sha256:65a07bd2aa43e7d6630ff885c45f9bfe2644301c4b564749b297e24741222d8a",
       "blender_version_min": "5.0.0",
       "type": "add-on",
       "maintainer": "Dillon Lee <dlee123@gmail.com>",
@@ -124,7 +124,7 @@
       ],
       "website": "https://github.com/Animation-Lab/ProteinBlender",
       "platforms": [
-        "windows-x64"
+        "macos-arm64"
       ],
       "python_versions": [
         "3.11",

@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>ProteinBlender Documentation | Create stunning protein visualizations and animations in Blender</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="ProteinBlender Documentation" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/research/visualization-animation-gap-review-2026-09-07.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/research/visualization-animation-gap-review-2026-09-07.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="ProteinBlender Documentation" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"ProteinBlender Documentation","url":"https://animation-lab.github.io/ProteinBlender/research/visualization-animation-gap-review-2026-09-07.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">ProteinBlender Documentation</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <p>ProteinBlender visualization and animation review — 7 September 2026</p>
+
+<p>The largest opportunities are molecular selection and annotation, organizing a
+movie into shots, and animating changes between measured structures. ProteinBlender
+already has much of the machinery for assembling and animating molecular scenes.
+My recommendation is to make those scenes easier to explain and deliver, then
+add deeper structural and trajectory workflows.</p>
+
+<p>This comparison uses the current working tree and official documentation for
+ChimeraX, PyMOL, VMD, Mol*, and MolecularNodes. It is a source/documentation audit,
+not a runtime benchmark of the other applications. A missing PB workflow means
+I found no integrated route through ProteinBlender’s registered panels and
+operators. Blender itself or bundled code may still provide the underlying
+capability. Priorities and implementation sizes below are my product judgments,
+not measurements of demand or delivery estimates.</p>
+
+<p>ProteinBlender’s existing foundation includes PDB/mmCIF/AlphaFold imports; six
+representation styles; chain/domain colors and transparency; domain splitting
+with focus highlighting; puppets and pose capture; transform, pose, and color
+keyframes; Brownian-style motion; flexible linkers; DNA/RNA and membrane builders;
+deposited and generated assemblies; assembly animation, filtering, cutaways and
+filament bending; and the new fitted lighting presets. These should be extended
+and reused. They are not missing features.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Opportunity</th>
+      <th>Current ProteinBlender position</th>
+      <th>Useful addition</th>
+      <th>Reference and priority</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Camera and shot manager</td>
+      <td>Blender supplies cameras and animation; PB exposes molecular keyframes and lighting orientation, without a dedicated shot workflow.</td>
+      <td>Save a view, frame a target, orbit or follow a protein, set shot duration and transition, and reorder shots. Include camera, visibility, colors and annotations in scene bookmarks.</td>
+      <td>PyMOL’s documented <a href="https://learn.schrodinger.com/public/pymol/current/Content/pymol/Features/timeline.htm">Timeline</a> has camera/object tracks; Mol* <a href="https://molstar.org/me-docs/snapshot/">snapshots</a> capture scene state. <strong>First release; medium scope.</strong></td>
+    </tr>
+    <tr>
+      <td>Molecular labels and measurements</td>
+      <td>Object names and linker-length readouts exist. Blender text and measurement tools are available, but molecular annotations are not integrated.</td>
+      <td>Labels anchored to proteins, chains, domains and residues; arrows, Å/nm distances, angles, scale bars and legends. Keep them attached through motion and allow visibility keyframes.</td>
+      <td><a href="https://molstar.org/viewer-docs/tips/measurements/">Mol* measurements</a> and <a href="https://www.cgl.ucsf.edu/chimerax/docs/user/commands/label.html">ChimeraX labels</a>. <strong>First release; medium scope, extending to larger scope for atom-level tools.</strong></td>
+    </tr>
+    <tr>
+      <td>Sequence viewer and named selections</td>
+      <td>Outliner selection and contiguous domain ranges are supported. DNA sequence input serves construction, rather than browsing imported protein sequences.</td>
+      <td>Click a residue in sequence or 3D, select several disjoint ranges, select residue types or secondary structure, and save sets such as “binding site.” Add “within 5 Å of this ligand” with explicit fixed/dynamic membership.</td>
+      <td>Mol* <a href="https://molstar.org/viewer-docs/navigating-by-sequence/">sequence navigation</a> and <a href="https://molstar.org/viewer-docs/making-selections/">selection operations</a>. <strong>Foundational priority; large scope.</strong></td>
+    </tr>
+    <tr>
+      <td>Multiple representations of the same selection</td>
+      <td>Each PB appearance target has a representation setting; separate domains can have different styles. Copying objects can approximate layering.</td>
+      <td>A representation stack: cartoon plus transparent surface, ligand sticks, selected side chains as spheres, each with independent color and opacity. These layers should share one molecular identity.</td>
+      <td>Mol* <a href="https://molstar.org/viewer-docs/managing-the-display/">display management</a> provides components and representations. <strong>High priority after selections; medium scope.</strong></td>
+    </tr>
+    <tr>
+      <td>Data-driven coloring and legends</td>
+      <td>Manual colors and mixed-color swatches exist. The AlphaFold import path explicitly requests pLDDT coloring; this audit did not verify whether that coloring survives every downstream operation.</td>
+      <td>A general Color By menu for confidence, B-factor, secondary structure, hydrophobicity and imported residue values, with ranges, missing-data handling and an exportable legend. Add PAE inspection separately.</td>
+      <td>ChimeraX <a href="https://rbvi.ucsf.edu/chimerax/docs/user/tools/render.html">attribute rendering</a> and <a href="https://www.cgl.ucsf.edu/chimerax/docs/user/commands/alphafold.html">AlphaFold tools</a>. <strong>High priority; medium scope for coloring, larger for interactive PAE.</strong></td>
+    </tr>
+    <tr>
+      <td>Structural alignment and comparison</td>
+      <td>Object transforms and pivots exist. No PB sequence-guided superposition/RMSD workflow was found.</td>
+      <td>Align two structures or selected chains, review the matched residues, report RMSD, and compare aligned structures with consistent views and colors.</td>
+      <td><a href="https://www.cgl.ucsf.edu/chimerax/docs/user/tools/matchmaker.html">ChimeraX Matchmaker</a>. <strong>Second release and foundation for morphing; large scope.</strong></td>
+    </tr>
+    <tr>
+      <td>Conformational morphs between structures</td>
+      <td>PB poses capture domain/puppet transforms. These do not establish atom correspondence between two imported conformations.</td>
+      <td>Select open and closed structures, review chain/residue correspondence, align, then create a scrubbable transition. Handle missing residues, differing sequences and ligands explicitly.</td>
+      <td><a href="https://www.cgl.ucsf.edu/chimerax/docs/user/commands/morph.html">ChimeraX morph</a> creates trajectories between matched models. <strong>High animation value after alignment; large scope.</strong></td>
+    </tr>
+    <tr>
+      <td>MD trajectories and structural ensembles</td>
+      <td>Bundled MolecularNodes contains trajectory import and frame-handling code. PB’s visible importer accepts structures, and its wrapper uses the first model for domain bookkeeping.</td>
+      <td>Import topology plus trajectory, map simulation frames/time to the Blender timeline, choose stride, align playback, manage periodic boundaries, and combine playback with PB camera/annotation animation.</td>
+      <td><a href="https://bradyajohnston.github.io/MolecularNodes/tutorials/trajectories.html">MolecularNodes trajectories</a> and <a href="https://www.ks.uiuc.edu/Research/vmd/plugins/vmdmovie/">VMD Movie Maker</a>. <strong>Second release; substantial integration and validation.</strong></td>
+    </tr>
+    <tr>
+      <td>Ligand and binding-site view</td>
+      <td>Imported atoms can include ligands; PB has chain/domain selection and assembly contact filtering. No dedicated ligand/interactions workflow was found.</td>
+      <td>Small-molecule entries, “Show Binding Site,” nearby residues, interaction labels and chemically classified contacts. Start with selection/distance views, then add hydrogen-bond and interaction analysis.</td>
+      <td>Mol* documents <a href="https://molstar.org/viewer-docs/faqs-scenarios/">ligand surroundings and non-covalent interactions</a>. <strong>High explanatory value; medium-to-large scope.</strong></td>
+    </tr>
+    <tr>
+      <td>Density-map visualization</td>
+      <td>Bundled MolecularNodes includes MRC/density import and surface/wire styles. No PB map-import/control workflow was found.</td>
+      <td>Add cryo-EM/crystallographic maps to the outliner, set contour and opacity, zone around a selection, preserve map/model coordinates and animate visibility. Consider fitting only after display works well.</td>
+      <td>ChimeraX <a href="https://www.cgl.ucsf.edu/chimerax/docs/user/tools/densitymaps.html">map tools</a> and <a href="https://www.cgl.ucsf.edu/chimerax/docs/user/tools/fitmap.html">Fit in Map</a>. <strong>Second release; medium scope for basic display, large for fitting/segmentation.</strong></td>
+    </tr>
+    <tr>
+      <td>General clipping and capped sections</td>
+      <td>Assembly cutaways already remove whole copies on one side of a plane. This does not slice individual protein surfaces or volumes.</td>
+      <td>Movable clipping planes/slabs per target, capped surfaces, and keyframed section reveals. Preserve the existing whole-subunit cutaway as a separate useful mode.</td>
+      <td><a href="https://www.cgl.ucsf.edu/chimerax/docs/user/commands/clip.html">ChimeraX clipping</a>. <strong>Second release; medium-to-large scope.</strong></td>
+    </tr>
+    <tr>
+      <td>Figure presets and export workflow</td>
+      <td>Lighting and molecular representations are integrated. Blender handles rendering/export, without a PB-oriented delivery workflow.</td>
+      <td>Presets for a figure, transparent-background asset, presentation movie and turntable. Expose camera, size, frame range and preview/final quality together; add optional outlines and accessible palettes.</td>
+      <td>Mol* <a href="https://molstar.org/viewer-docs/tips/quick-styles/">Quick Styles</a> and <a href="https://molstar.org/viewer-docs/tips/movie-export/">Movie Export</a>. <strong>First release; small-to-medium scope, with advanced outlining larger.</strong></td>
+    </tr>
+    <tr>
+      <td>Reusable mechanism actions</td>
+      <td>Existing assembly factors, puppets, keyframes and linkers already supply many building blocks.</td>
+      <td>Presets for approach, bind, separate, hinge, focus/reveal and sequential assembly. Expose start/end targets and timing, then generate ordinary editable keyframes.</td>
+      <td>VMD’s <a href="https://www.ks.uiuc.edu/Research/vmd/plugins/vmdmovie/">Movie Maker/Userani documentation</a> illustrates predefined actions. The PB mechanism presets are a proposed extension. <strong>After shots and selections; medium scope.</strong></td>
+    </tr>
+    <tr>
+      <td>Interactive sharing and provenance</td>
+      <td>Native Blender saving and some structure identifiers/path metadata exist. No PB web-story export or consolidated provenance workflow was found.</td>
+      <td>Attach source/model/assembly IDs, confidence meaning, units and animation origin to exports. Later investigate a browser-viewable structural story, documenting which Blender effects cannot transfer.</td>
+      <td><a href="https://molstar.org/mol-view-spec-docs/animations/">MolViewSpec animations</a> combine described snapshots and transitions. <strong>Provenance should accompany new data features; browser export is a later, large project.</strong></td>
+    </tr>
+  </tbody>
+</table>
+
+<p>There are three important boundaries in this comparison. First, a PB pose is an
+authored arrangement of components; a morph requires matching atoms between
+structures, and an MD trajectory supplies sampled coordinates from a simulation.
+They deserve distinct import and animation controls. Second, the membrane force
+field and Brownian-style motion support scene animation; they should not be
+presented as an atomistic dynamics engine. Third, confidence values, B-factors,
+hydrophobicity scales and electrostatic potentials have different meanings.
+Color legends should name the actual quantity and its source.</p>
+
+<p>Electrostatic surface coloring is a worthwhile later extension of the data-color
+workflow. ChimeraX documents <a href="https://www.cgl.ucsf.edu/chimerax/">Coulombic potential coloring</a>.
+For PB, importing a potential map would be a sensible first step before taking
+responsibility for charge assignment and calculation settings. This would be
+separate from the existing membrane force field.</p>
+
+<p>My suggested delivery order is:</p>
+
+<ol>
+  <li>Build a complete short-movie workflow: save camera views/shots, add labels to
+existing PB targets, and export a preview or final movie from the PB panel.
+Expand the lighting presets into optional figure presets.</li>
+  <li>Add a shared selection model and sequence browser. Use it for residue labels,
+measurements, layered representations, data colors and binding-site views.</li>
+  <li>Add structural superposition, then morphing. Integrate trajectories alongside
+this work while preserving the distinction between authored and sampled motion.</li>
+  <li>Add density maps and general clipping; consider map fitting, richer analysis,
+mechanism templates and interactive sharing according to actual user demand.</li>
+</ol>
+
+<p>If only one next feature is chosen, I recommend <strong>camera views and shots</strong>. It
+would make the animation tools already present easier to turn into a finished
+movie. The strongest scientific foundation project is <strong>named molecular
+selections with a sequence viewer</strong>. The most substantial new animation
+capability is <strong>alignment plus conformational morphing</strong>.</p>
+
+<p>Docking, force-field simulation, energy minimization, structure refinement and
+chemical editing would broaden PB’s responsibilities considerably. I would
+initially support importing their results from specialist tools. Likewise,
+large-scene performance should be benchmarked before making a particular cache
+or level-of-detail strategy a roadmap commitment.</p>
+
+<p>The local evidence behind the classifications is concentrated in these files:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Evidence</th>
+      <th>What it establishes</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="../../proteinblender/addon.py">Registration</a>, <a href="../../proteinblender/operators/__init__.py">operators</a>, <a href="../../proteinblender/panels/__init__.py">panels</a></td>
+      <td>The integrated PB surface, rather than everything present in vendored directories.</td>
+    </tr>
+    <tr>
+      <td><a href="../../proteinblender/operators/operator_import_local.py">Structure importer</a>, <a href="../../proteinblender/utils/scene_manager.py">remote import</a></td>
+      <td>Structure-file formats and the AlphaFold path requesting pLDDT coloring.</td>
+    </tr>
+    <tr>
+      <td><a href="../../proteinblender/operators/visual_edit.py">Visual settings</a>, <a href="../../proteinblender/core/visual_style.py">representation inventory</a>, <a href="../../proteinblender/operators/domain_splitter.py">domain editor</a></td>
+      <td>Per-target appearance, six style choices and contiguous range-based domains.</td>
+    </tr>
+    <tr>
+      <td><a href="../../proteinblender/panels/animation_panel.py">Animation panel</a>, <a href="../../proteinblender/operators/keyframe_operators.py">keyframes</a>, <a href="../../proteinblender/operators/pose_operators.py">poses</a>, <a href="../../proteinblender/panels/pose_library_panel.py">pose library</a></td>
+      <td>Existing molecular keyframes, transform-based poses and pose-preview code; these are not a camera/whole-scene storyboard.</td>
+    </tr>
+    <tr>
+      <td><a href="../../proteinblender/core/assembly.py">Assembly cutaway</a>, <a href="../../proteinblender/core/lighting.py">lighting</a></td>
+      <td>Existing copy-removal cutaways and fitted lighting, including camera/view orientation.</td>
+    </tr>
+    <tr>
+      <td><a href="../../proteinblender/utils/molecularnodes/entities/trajectory/trajectory.py">Trajectory backend</a>, <a href="../../proteinblender/utils/molecularnodes/entities/trajectory/ui.py">trajectory UI code</a>, <a href="../../proteinblender/utils/molecularnodes/entities/density/mrc.py">MRC backend</a></td>
+      <td>Reusable foundations, whose presence alone does not establish a supported PB workflow.</td>
+    </tr>
+    <tr>
+      <td><a href="../../proteinblender/core/molecule_wrapper.py">Molecule wrapper</a></td>
+      <td>First-model use for chain/domain bookkeeping when the imported array is a multi-model stack.</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Every implementation should use the existing Blender harness. Concrete checks
+would include labels staying attached after rename/split/undo and through
+trajectory playback; distances matching independently parsed atom coordinates;
+selection sets preserving scientific identities through domain edits; shot
+transitions restoring camera/visibility/color state after save/reopen; and
+alignment recovering a known rigid transform with independently computed RMSD.
+Morph tests should verify correspondence and exact endpoints, while treating
+interpolated frames as illustrative unless a physical method establishes more.
+Trajectory fixtures should verify frame/time mapping and periodic-boundary
+handling; map fixtures should verify voxel spacing, axes, origin and model
+registration. Native popup tests, rendered-image checks and installed-profile
+validation should accompany each new user workflow.</p>
+
+<p>The cited PyMOL timeline is the vendor-documented PyMOL 3 workflow; availability
+can differ by edition. VMD’s Movie Maker page includes historical setup and
+encoding instructions, so it is used here as evidence of workflow design, not
+as current platform-installation guidance. Upstream MolecularNodes documentation
+does not establish that this repository’s bundled version supports every current
+upstream feature. No addon behavior was changed for this review.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

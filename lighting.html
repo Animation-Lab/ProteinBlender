@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Scene Lighting | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Scene Lighting" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/lighting.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/lighting.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Scene Lighting" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Scene Lighting","url":"https://animation-lab.github.io/ProteinBlender/lighting.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Scene Lighting</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="scene-lighting">Scene Lighting</h1>
+
+<p>Click <strong>Set Up Lighting</strong>, just below <strong>Create Keyframe</strong> in the animation
+panel. Choose a style and click <strong>Apply</strong> to see the result while the dialog stays
+open. <strong>OK</strong> applies and closes. Closing after Apply keeps the applied result;
+pending changes to the controls are discarded. The setup fits the visible scene
+at the current frame.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Style</th>
+      <th>Use it for</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><strong>Soft Studio</strong> (default)</td>
+      <td>Balanced shading and soft shadows for most molecular scenes.</td>
+    </tr>
+    <tr>
+      <td><strong>Surface Detail</strong></td>
+      <td>Stronger directional shading to reveal pockets and solid surface shape.</td>
+    </tr>
+    <tr>
+      <td><strong>Bright Illustration</strong></td>
+      <td>Flat colors with optional dark contours for a 2D illustration.</td>
+    </tr>
+  </tbody>
+</table>
+
+<p><strong>Brightness</strong> adjusts the whole setup. <strong>Camera / View</strong> orients the lights
+from the active render camera, falling back to the viewport if no camera exists.
+Choose <strong>Current View</strong> to use the viewport even when the scene has a camera.</p>
+
+<p>Bright Illustration uses flat emission colors, a white background, and Standard
+color management to keep molecular colors clear. <strong>Outlines</strong> draws black
+silhouettes where a foreground surface meets a deeper surface or the background.
+<strong>Width (px)</strong> sets their thickness from 1–4 pixels; the default is 1. Turn
+Outlines off for plain flat shading. Switching to Studio or Surface Detail
+restores the original surface shading, compositor, and color-management settings. Molecular opacity and animated fades continue to work. Automatic
+conversion supports directly connected Principled materials; custom shader graphs
+may retain their own shading.</p>
+
+<p><strong>Turn Off Other Lights</strong> hides existing lights without deleting them. To restore
+their previous visibility, uncheck it and apply the setup again. The original
+world is retained in the file; the setup uses its own neutral world. Molecular
+materials, colors, transparency, camera framing, and animation are preserved.</p>
+
+<p><strong>Show Lighting in Viewport</strong> switches to Material Preview with scene lights
+and world enabled. Bright Illustration enables viewport compositing and hides
+floor/axis, cursor, relationship, and light/camera guides. Selection and editing
+overlays remain available. Changing to another preset restores the saved guide
+and compositor-display settings. The rig also works in Eevee and Cycles renders. Material
+Preview uses Eevee, so transparent surfaces and indirect illumination may look
+different from a final Cycles render. If the scene uses Workbench, the setup
+switches the render engine to Eevee so the lights affect the render.</p>
+
+<p>The rig fits evaluated geometry, including molecular point clouds, assembly
+instances, DNA, and membranes. Hidden geometry, cameras, lights, and empty
+controllers do not influence its size. Light power scales with the square of
+scene size, keeping similar illumination for small proteins and large assemblies.</p>
+
+<p>Run the button again after moving models, changing the camera angle, or adding
+geometry. It updates the same <strong>PB Scene Lighting</strong> collection. It fits the
+current frame, and does not follow moving models or cameras automatically.
+Use Blender’s <strong>Undo</strong> to undo a setup.</p>
+
+<h2 id="lighting-approach-and-sources">Lighting approach and sources</h2>
+
+<p>Molecular visualization emphasizes readable shape and scientific colors.
+<a href="https://www.cgl.ucsf.edu/chimerax/docs/user/commands/lighting.html">ChimeraX’s lighting guide</a>
+describes key, fill, and ambient lighting, and cautions that ambient shadowing
+works better for surfaces than for sparse cartoons and sticks. Its gentle
+lighting option emphasizes larger indentations instead of darkening every small
+crevice. <a href="https://www-s.ks.uiuc.edu/Research/vmd/vmd-1.9.2/ug.pdf">VMD’s rendering documentation</a>
+also describes broad, indirect illumination as a way to improve molecular depth
+perception.</p>
+
+<p>Studio and Surface Detail translate those principles into broad white area lights, fill
+from below, and a rear light for separating overlapping forms. These presets are
+starting points; their exact powers are ProteinBlender’s choices, not published
+scientific optima. They avoid adding ambient-occlusion nodes to molecular
+materials. Shadowed area lights provide depth in both supported render engines;
+Cycles also evaluates the neutral world’s indirect illumination.
+<a href="https://docs.blender.org/api/5.0/bpy.types.Light.html">Blender’s light documentation</a>
+explains normalized power and light size, which the setup adjusts together.</p>
+
+<p>Bright Illustration follows the flat-color and silhouette approach described by
+the <a href="https://www.cgl.ucsf.edu/chimerax/docs/user/tools/graphics.html">ChimeraX Graphics toolbar</a>.
+Its directional lights have zero power; emission supplies the flat color.
+The silhouette compositor independently implements the depth comparison in
+<a href="https://github.com/RBVI/ChimeraX/blob/develop/src/bundles/graphics/src/fragmentShader.txt">ChimeraX’s silhouette shader</a>:
+compare each pixel to the nearest surface within a circular pixel neighborhood,
+then ink the farther side if the depth difference exceeds 1% of the fitted scene
+depth. The fitted depth uses the bounding sphere and 1% padding, following
+<a href="https://github.com/RBVI/ChimeraX/blob/develop/src/bundles/graphics/src/view.py">ChimeraX’s view calculation</a>.
+A bounded depth encoding preserves that comparison for perspective and
+orthographic views. Existing compositor graphs are copied and the outline is
+inserted before their image adjustments; switching presets restores the original.</p>
+
+<p>This matches ChimeraX’s flat-color/depth-silhouette method, rather than promising
+identical pixels between different renderers. Molecular surface construction,
+transparency handling, and antialiasing can differ. At very small image sizes,
+steep continuous depth changes can also trigger the silhouette threshold.
+<a href="https://docs.blender.org/manual/en/5.0/compositing/types/input/scene/render_layers.html">Blender’s viewport compositor</a>
+supplies depth in Eevee Material Preview; a Cycles <em>Rendered viewport</em> does not
+supply the same passes. Final Eevee and Cycles renders both support the effect.</p>
+
+<p>See <a href="/ProteinBlender/change-notes/chimerax-illustration.html">before/after images and demonstration notes</a>.</p>
+
+<h2 id="background-and-restoring-default-lighting">Background and restoring default lighting</h2>
+
+<p>In <strong>Bright Illustration</strong>, choose <strong>Background Color</strong> in the lighting dialog,
+then <strong>Apply</strong> or <strong>OK</strong>. This sets the world background in scene-lit preview and
+renders; transparent-film exports still have a transparent background.</p>
+
+<p>Choose <strong>Remove Lighting</strong> to remove the ProteinBlender rig and restore the world,
+other lights, viewport shading, color management, and compositor from before the
+preset was applied. In a new project this returns you to its default lighting.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

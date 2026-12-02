@@ -25,7 +25,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#157878">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=e402dc733e91e6a662bd1348ab80ceb193017c1f">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
     <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
 
 <!-- Setup Google Analytics -->
@@ -59,37 +59,75 @@
 
 <h2 id="overview">Overview</h2>
 
-<p>The <strong>Visual Setup</strong> panel lets you:</p>
+<p>Every protein, chain and domain carries its own <strong>Visual Set-up</strong>:</p>
 <ul>
-  <li>Change protein colors</li>
-  <li>Switch between molecular representation styles</li>
-  <li>Apply changes to selected proteins, chains, or domains</li>
+  <li>Color</li>
+  <li>Molecular representation style</li>
+  <li>Membrane force field</li>
+  <li>Pivot point</li>
 </ul>
 
-<h2 id="accessing-visual-setup">Accessing Visual Setup</h2>
+<p>You reach it from the item itself, so what you are editing is never in doubt.</p>
+
+<h2 id="accessing-visual-set-up">Accessing Visual Set-up</h2>
 
 <ol>
   <li>Import a protein (see <a href="import.html">Import Proteins</a>)</li>
-  <li>Find the <strong>Visual Setup</strong> panel below the Protein Outliner</li>
-  <li>The panel shows color and style options</li>
+  <li>In the <strong>Protein Outliner</strong>, find the row you want to change</li>
+  <li>Click the <strong>pencil</strong> button on that row</li>
 </ol>
+
+<p>Each row opens the dialog that suits it:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Row</th>
+      <th>Pencil opens</th>
+      <th>Contains</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Protein</td>
+      <td><strong>Edit Protein</strong></td>
+      <td>Visual Set-up for the whole molecule, which of its ligands, ions and water to show, and a color for each of those kinds</td>
+    </tr>
+    <tr>
+      <td>Chain</td>
+      <td><strong>Edit Chain</strong></td>
+      <td>chain name, domain layout, and Visual Set-up</td>
+    </tr>
+    <tr>
+      <td>Domain</td>
+      <td><strong>Edit Domain</strong></td>
+      <td>domain name and Visual Set-up</td>
+    </tr>
+    <tr>
+      <td>One ligand</td>
+      <td><strong>Edit Ligand</strong></td>
+      <td>its name, color, representation and size</td>
+    </tr>
+    <tr>
+      <td>Ions or Water</td>
+      <td><strong>Edit Ions</strong> or <strong>Edit Water</strong></td>
+      <td>color, representation and size of all of them</td>
+    </tr>
+  </tbody>
+</table>
 
 <h2 id="changing-colors">Changing Colors</h2>
 
-<h3 id="apply-color-to-selection">Apply Color to Selection</h3>
-
 <ol>
-  <li><strong>Select</strong> an item in the Protein Outliner (protein, chain, or domain)</li>
-  <li>In the <strong>Visual Setup</strong> panel, click the <strong>color picker</strong></li>
-  <li>Choose your desired color</li>
-  <li>Click <strong>Apply Color</strong></li>
+  <li>Click the <strong>pencil</strong> on the row you want to recolor</li>
+  <li>Click the <strong>Color</strong> swatch and pick a color</li>
 </ol>
 
-<p>The color will be applied based on your selection:</p>
+<p>The color applies as you pick it, to everything that row covers:</p>
 <ul>
-  <li><strong>Protein selected</strong>: All chains and domains get the color</li>
-  <li><strong>Chain selected</strong>: All domains in that chain get the color</li>
-  <li><strong>Domain selected</strong>: Only that specific domain gets the color</li>
+  <li><strong>Protein row</strong>: the molecule and all of its chains and domains</li>
+  <li><strong>Chain row</strong>: every domain in that chain</li>
+  <li><strong>Domain row</strong>: only that domain</li>
 </ul>
 
 <h3 id="color-tips">Color Tips</h3>
@@ -108,46 +146,167 @@
 <p>ProteinBlender supports multiple molecular representations:</p>
 
 <ul>
-  <li><strong>Cartoon</strong>: Classic ribbon/cartoon representation (default)</li>
-  <li><strong>Surface</strong>: Molecular surface (good for visualizing shape)</li>
+  <li><strong>Cartoon</strong>: Classic ribbon/cartoon representation (how a local file comes in)</li>
+  <li><strong>Surface</strong>: Molecular surface (good for visualizing shape; how a downloaded structure comes in)</li>
   <li><strong>Ribbon</strong>: Simplified backbone ribbon</li>
   <li><strong>Ball and Stick</strong>: Atomic detail with bonds</li>
-  <li><strong>Spheres</strong>: Space-filling representation</li>
+  <li><strong>Spheres</strong>: Space-filling representation (how a local file with no protein or nucleic acid chain, such as a lone ligand, comes in)</li>
   <li><strong>And more</strong>: Additional styles from MolecularNodes</li>
 </ul>
 
-<h3 id="apply-style-to-selection">Apply Style to Selection</h3>
+<h3 id="apply-a-style">Apply a Style</h3>
 
 <ol>
-  <li><strong>Select</strong> an item in the Protein Outliner</li>
-  <li>In the <strong>Visual Setup</strong> panel, choose a <strong>Style</strong> from the dropdown</li>
-  <li>Click <strong>Apply Style</strong></li>
+  <li>Click the <strong>pencil</strong> on the row you want to restyle</li>
+  <li>Choose a <strong>Representation</strong> from the dropdown</li>
 </ol>
 
-<p>Like colors, styles are applied hierarchically based on selection.</p>
+<p>Like colors, the style reaches everything the row covers, immediately.</p>
+
+<p>The dialog opens showing what the item currently looks like. If its parts
+disagree - say a chain whose domains are half cartoon and half surface - the
+dropdown reads <strong>Multiple</strong>, and the color swatch shows a neutral grey with a
+note saying so, since a swatch has no way to draw “mixed”. Picking a real value
+resolves them all; leaving it alone changes nothing. <strong>Multiple</strong> is only in the
+list while the parts disagree; it is not a style you can choose.</p>
+
+<h2 id="ligands-ions-and-water">Ligands, Ions and Water</h2>
+
+<p>A protein imports with its ligands on screen, and without its ions and water molecules.
+To show or hide a kind:</p>
+
+<ol>
+  <li>Click the <strong>pencil</strong> on the protein’s row</li>
+  <li>Under <strong>Show</strong>, tick or untick <strong>Ligands</strong>, <strong>Ions</strong> or <strong>Water</strong></li>
+</ol>
+
+<p>The number beside each is how many the structure has, and only the kinds it has are listed.
+Ticking Ions or Water draws them and adds their row beneath the protein in the Protein Outliner, with a color swatch, a pencil and an eye of its own.
+Ticking Ligands draws them and lists each one under its chain.
+Unticking takes it off the screen and out of the list, and keeps its look and keyframes for when you tick it again.</p>
+
+<p>The swatch beside each colors all of them at once: every ligand, every ion or all the water.
+A ligand colored by element keeps its nitrogen, oxygen and other elements in their own colors, and only its carbons take the new color, as with its own swatch.
+When the ligands are not all one color, the swatch shows grey and the pencil says so; picking a color applies it to all of them.
+A filament starts with its ligands unticked, as they are inside its surface.</p>
+
+<h3 id="each-ligand">Each ligand</h3>
+
+<p>Each ligand has a row under the chain it follows, named for its residue code in the PDB file: <code class="language-plaintext highlighter-rouge">ligand: NAD</code>.
+In a chain split into domains it is listed under the domain it follows, and in a copy of a chain under the copy.
+Where a code occurs more than once, the chain and residue number tell them apart: <code class="language-plaintext highlighter-rouge">ligand: HEM A 142</code>.
+Sugars that are linked to each other are one ligand: <code class="language-plaintext highlighter-rouge">ligand: NAG-NAG-BMA</code>.
+Hover over a ligand’s name for its full chemical name and where it is.</p>
+
+<p>Every ligand has its own:</p>
+
+<ul>
+  <li><strong>swatch</strong>: its color</li>
+  <li><strong>pencil</strong>: its name, color, representation and size</li>
+  <li><strong>trash</strong>: deletes it, and Undo brings it back</li>
+  <li><strong>checkbox</strong>: selects it in the viewport, where it can be moved or turned about its own center, and puts it in the next puppet you make</li>
+  <li><strong>eye</strong>: hides or shows it</li>
+</ul>
+
+<p>To show or hide all of a protein’s ligands at once, tick or untick <strong>Ligands</strong> in the protein’s pencil.
+Ticking the protein’s checkbox ticks every one of its ligands, and you can untick any of them.</p>
+
+<p>Color, size and visibility can be keyframed from <strong>Create Keyframe</strong>, which lists each protein’s ligands on one row to key them together, and one by one under that row’s arrow.
+Water and ions start in the one color their swatch shows; ions can be colored by element from their pencil instead.
+A ligand is colored by element, and its swatch is the color of its carbons.</p>
+
+<p>A ligand follows its chain: it moves, turns and hides with the chain, whether you move it by hand, with keyframes, in a puppet or in a pose, and it is copied and deleted with it.
+Ticking a chain ticks its ligands too, so a puppet made from it carries them.
+Untick a ligand before making the puppet and it stays where it is when the puppet moves; it follows its chain again once the chain leaves the puppet.
+A ligand ticked on its own can go in a puppet of its own, apart from its chain.
+In a chain split into domains it follows the domain it touches most, and sugars in a chain of their own follow the protein chain they are attached to.
+Hover over a ligand’s name to see which one that is.
+You can still move a ligand by itself; it follows its chain from where you put it.
+Ions and water follow the whole protein, or the puppet they are put in.
+A protein saved with an earlier version keeps its ligands in one row; import it again to have a row for each.</p>
+
+<h3 id="residues-that-are-part-of-a-chain">Residues that are part of a chain</h3>
+
+<p>A residue the structure file lists in a chain’s sequence is part of that chain, not a ligand, even when it is not a standard amino acid or nucleotide.
+An acetyl cap (<code class="language-plaintext highlighter-rouge">ACE</code>) at the start of a chain, as in 1ATN, is drawn, moved, hidden and split with its chain.
+The file says which residues those are: the chain’s sequence numbering in an mmCIF file, or the residues before the chain’s <code class="language-plaintext highlighter-rouge">TER</code> record in a PDB file.
+Residues numbered before a chain’s first residue, such as a cap at 0, go with the chain’s first domain when it is split.</p>
+
+<p>Water stays where the structure file puts it: it moves with the protein, but not between conformations.
+A protein imported with an earlier version has no water stored, so import it again to show it.</p>
+
+<h2 id="b-factor-motion">B-factor Motion</h2>
+
+<p>Open the protein’s <strong>Edit Protein</strong> dialog and enable <strong>B-factor (Temperature)
+Motion</strong>, then play the timeline. <strong>Motion Intensity</strong> adjusts how much the
+protein jiggles and updates the viewport immediately:</p>
+
+<ul>
+  <li><strong>0</strong>: no jiggle.</li>
+  <li><strong>0.25</strong>: one quarter of the usual movement.</li>
+  <li><strong>1</strong>: the default movement based on the imported B-factors.</li>
+  <li><strong>2</strong>: twice the movement. You can enter values up to <strong>5</strong>.</li>
+</ul>
+
+<p>This controls the amplitude of an illustrative animation, not a physical
+temperature in kelvin. Atoms with missing or zero B-factors remain still.
+Cartoon ribbons keep their connections during the motion, while gaps already
+present in the structure remain open. The setting applies to the protein’s
+chains, domains and Morphset outputs, and is retained when you change styles,
+turn motion off and back on, or save and reopen the project.</p>
 
 <h2 id="independent-domain-styling">Independent Domain Styling</h2>
 
 <p>One of ProteinBlender’s powerful features is <strong>independent domain styling</strong>:</p>
 
 <ol>
-  <li>Split a chain into domains (see Domain Maker panel)</li>
-  <li>Select individual domains</li>
-  <li>Apply different colors and styles to each domain</li>
+  <li>Split a chain into domains with the <strong>pencil</strong> on its chain row</li>
+  <li>Open each domain’s own <strong>pencil</strong></li>
+  <li>Give each one its own color and style</li>
 </ol>
 
 <p>Example: Show an active site as ball-and-stick while keeping the rest as cartoon.</p>
 
-<h2 id="combining-colors-and-styles">Combining Colors and Styles</h2>
+<h2 id="pivot-point">Pivot Point</h2>
 
-<p>You can apply both colors and styles together:</p>
+<p>The same dialog sets what the item rotates about:</p>
+
+<ul>
+  <li><strong>Start</strong> - the first residue (N-terminus)</li>
+  <li><strong>Center</strong> - the centroid of the item’s alpha carbons</li>
+  <li><strong>End</strong> - the last residue (C-terminus)</li>
+</ul>
+
+<p>A protein gets a <em>single</em> pivot shared by all of its chains and domains, so the
+whole molecule swings about one point.</p>
+
+<h3 id="edit-pivot">Edit Pivot</h3>
+
+<p>To place a pivot by hand, use the <strong>pivot</strong> button on the outliner row rather
+than the dialog - it needs the viewport for as long as you are dragging, and a
+dialog would close over it.</p>
 
 <ol>
-  <li>Select your target (protein/chain/domain)</li>
-  <li>Choose a color</li>
-  <li>Choose a style</li>
-  <li>Apply both (or apply one at a time)</li>
+  <li>Click the <strong>pivot</strong> button on the row. An orange helper appears on the
+item’s current pivot and the Move tool activates</li>
+  <li>Drag the helper where you want the pivot</li>
+  <li>Click the <strong>pivot</strong> button again. The helper’s position becomes the pivot
+and the helper disappears</li>
 </ol>
+
+<p>The button stays pressed for as long as the mode is open, so you can orbit,
+select other things and come back - only the button ends it. Opening and
+closing it without dragging changes nothing.</p>
+
+<p>Clicking another row’s pivot button applies the one you are holding and moves
+on to that row. Choosing Start, Center or End abandons an open placement.</p>
+
+<h2 id="membrane-force-field">Membrane Force Field</h2>
+
+<p>Turn <strong>Membrane Force Field</strong> on to make the lipids of any membrane part around
+the item, and set how far they stand off with <strong>Spacing</strong>.</p>
+
+<p>To open a hole with no protein in it, see <a href="membranes.html">Membrane Holes</a>.</p>
 
 <h2 id="tips-and-best-practices">Tips and Best Practices</h2>
 
@@ -180,9 +339,8 @@
 <h3 id="color-doesnt-change">Color Doesn’t Change</h3>
 
 <ul>
-  <li>Make sure you clicked <strong>Apply Color</strong> after selecting the color</li>
-  <li>Check that the correct item is selected in the outliner</li>
-  <li>If domain is in a puppet, color the puppet instead</li>
+  <li>Check you opened the pencil on the row you meant - the dialog names the item</li>
+  <li>If the domain is in a puppet, color the puppet instead</li>
 </ul>
 
 <h3 id="style-doesnt-update">Style Doesn’t Update</h3>
@@ -211,7 +369,8 @@
   <li>ProteinBlender creates unique materials per domain</li>
 </ol>
 
-<p>Note: Manual material edits may be overwritten if you use Apply Color again.</p>
+<p>Note: Manual material edits may be overwritten the next time you pick a color
+in the dialog.</p>
 
 <h2 id="next-steps">Next Steps</h2>
 

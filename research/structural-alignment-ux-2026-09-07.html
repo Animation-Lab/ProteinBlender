@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Structural alignment and playback: UI decisions | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Structural alignment and playback: UI decisions" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/research/structural-alignment-ux-2026-09-07.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/research/structural-alignment-ux-2026-09-07.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Structural alignment and playback: UI decisions" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Structural alignment and playback: UI decisions","url":"https://animation-lab.github.io/ProteinBlender/research/structural-alignment-ux-2026-09-07.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Structural alignment and playback: UI decisions</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="structural-alignment-and-playback-ui-decisions">Structural alignment and playback: UI decisions</h1>
+
+<p>Reviewed official documentation on 2026-09-07. This is a documentation comparison
+and a tested ProteinBlender implementation, not a usability study with biochemists
+or a runtime comparison of the other applications.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Tool</th>
+      <th>Documented workflow</th>
+      <th>Design implication for ProteinBlender</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="https://www.cgl.ucsf.edu/chimerax/docs/user/commands/matchmaker.html">ChimeraX Matchmaker</a></td>
+      <td>Sequence-guided chain pairing, optional explicit chain pairs, iterative fitting, RMSD and sequence-alignment output.</td>
+      <td>Show actual chain assignments and matched-residue coverage next to fit quality; separate core-fit RMSD from all-pair RMSD.</td>
+    </tr>
+    <tr>
+      <td><a href="https://www.rbvi.ucsf.edu/chimerax/docs/user/commands/morph.html">ChimeraX morph</a></td>
+      <td>Superpose structures first, then create a morph trajectory; a slider provides playback. Supports more sophisticated rigid-group/internal-coordinate interpolation.</td>
+      <td>Combine preparation and creation, then provide an immediately usable scrubber. Clearly describe our initial Cartesian interpolation and its geometric limits.</td>
+    </tr>
+    <tr>
+      <td><a href="https://pymol.org/tutorials/moviemaking/">PyMOL movie tutorial</a></td>
+      <td>Object actions first align, then generate a morph toward another object. The resulting multistate object participates in movie animation.</td>
+      <td>Keep creation accessible from the protein, and give the resulting transition its own persistent identity and contextual controls.</td>
+    </tr>
+    <tr>
+      <td><a href="https://molstar.org/viewer-docs/tips/measurements/">Mol* measurements</a> and <a href="https://molstar.org/viewer-docs/managing-the-display/">display management</a></td>
+      <td>Structure-oriented tools and components put actions near molecular objects and selections.</td>
+      <td>Put playback under the relevant protein rather than adding another global management panel.</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="chosen-flow">Chosen flow</h2>
+
+<p><strong>Choose endpoints → review correspondence → create → scrub/play.</strong> One action in
+existing Animate Scene makes the feature discoverable; an Edit Protein shortcut
+seeds its start structure. The creation popup names the biological intent (start
+and end conformations) before presenting alignment controls. Whole-protein matching
+is the default; explicit chain pairing is available without a separate wizard.</p>
+
+<p>The popup computes the match without altering the scene. It presents sequence
+identity, matched/total residues, chain assignment, and two clearly named RMSDs.
+This removes the need to consult a console before deciding whether a match makes
+sense. Invalid input leaves the scene untouched and explains what to change.</p>
+
+<p>On creation, a separate transition becomes a child of the starting protein and
+opens a playback popup automatically. It preserves input structures and owns its
+own animation. Endpoint buttons make comparison quick; a synchronized scrubber
+supports inspection; repeating forward/backward preview makes subtle movements
+easier to see. Duration is expressed in seconds, with a start-frame field for
+users integrating it into a larger scene. Optional match details are collapsed
+when revisiting an existing transition.</p>
+
+<h2 id="why-contextual-popups-and-where-they-stop-helping">Why contextual popups, and where they stop helping</h2>
+
+<p>Popups suit short setup and inspection tasks and keep the established PB workspace
+compact. A popup alone is insufficient for a persistent object: users need a
+stable way to find the result later. The Outliner child supplies that anchor.</p>
+
+<p>Blender’s modal dialog temporarily limits free viewport interaction. Done closes
+it so users can rotate the view, then reopen from the same child. This is an
+accepted first-version tradeoff, not evidence that popups are universally better.
+If user observation shows frequent close/rotate/reopen friction, the next step
+should be a small floating viewport playback control, retaining the same Outliner
+entry and avoiding a permanent settings panel.</p>
+
+<p>Potential improvements over copying competitors’ flows are design hypotheses:
+fewer separate setup actions, immediate correspondence feedback, biological
+endpoint names, seconds-based timing, and contextual rediscovery. The Blender
+harness verifies behavior and visibility, but these still need evaluation with
+biochemists before claiming improved usability.</p>
+
+<h2 id="scientific-boundaries-and-later-extensions">Scientific boundaries and later extensions</h2>
+
+<p>Our first implementation uses <a href="https://www.biotite-python.org/latest/apidoc/biotite.sequence.align.align_optimal.html">Biotite’s protein sequence alignment</a>
+and a proper Kabsch fit (see the <a href="https://www.biotite-python.org/latest/apidoc/biotite.structure.superimpose.html">Biotite superposition reference</a>).
+It supports protein chains with a sufficient sequence match. It does not attempt
+ChimeraX’s secondary-structure scoring, distant-fold alignment, internal-coordinate
+morphs, multi-endpoint trajectories, or dynamics simulation. The shipped dialog
+identifies interpolated motion rather than suggesting mechanistic certainty.</p>
+
+<p>Next extensions should follow observed needs: manually editable multichain pairing,
+explicit anchor-residue/domain selection, paired sequence inspection, and
+rigid-group/internal-coordinate interpolation for large hinge motions. They should
+share the same contextual entry point rather than becoming separate panels.</p>
+
+<p>Regression coverage includes rigid transformations, independent adenylate kinase
+superposition, renumbering/insertion codes, missing residues and substitutions,
+stable-core retention, actual geometry and rendered changes at three frames,
+visibility ownership, deletion, save/reopen, native popup cancellation, synchronized
+scrubbing/playback, and undo/redo. See <a href="/ProteinBlender/conformations.html">the user guide</a>.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

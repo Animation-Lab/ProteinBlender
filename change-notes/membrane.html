@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Membrane force fields | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Membrane force fields" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/change-notes/membrane.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/change-notes/membrane.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Membrane force fields" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Membrane force fields","url":"https://animation-lab.github.io/ProteinBlender/change-notes/membrane.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Membrane force fields</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="membrane-force-fields">Membrane force fields</h1>
+
+<p>Branch: <code class="language-plaintext highlighter-rouge">fix/weekly-membrane-force-fields</code>, based on <code class="language-plaintext highlighter-rouge">alpha</code> (<code class="language-plaintext highlighter-rouge">7ca96f0</code>).</p>
+
+<h2 id="reproduced-defect">Reproduced defect</h2>
+
+<p>A protein’s selected force field targeted its controller, even when a chain had moved elsewhere. The new regression measured lipid clearance around the displayed chain before and after selecting the protein: both were 0.025575 Blender units. The target assignment succeeded but the membrane did not part around the chain.</p>
+
+<h2 id="changes">Changes</h2>
+
+<p>Protein targets now expand to their displayed chains/domains. Duplicate selections are deduplicated, and the picker checks the resulting object count against field capacity. Geometry nodes derive each field’s center and bounding sphere from evaluated geometry in membrane coordinates, including points and instances. Edited pivots no longer determine the field center. Spacing remains membrane-specific; legacy per-protein spacing is inherited by its displayed chains.</p>
+
+<p>The membrane node-tree version advances to 39 so old saved trees rebuild through the existing migration path. The old Radius socket remains for compatibility, while active field size comes from geometry plus the new Spacing input. The gap remains a geometric illustration based on bounding spheres, not a molecular force simulation.</p>
+
+<h2 id="demonstration">Demonstration</h2>
+
+<ol>
+  <li>Import ubiquitin and create a flat membrane.</li>
+  <li>Move its chain sideways, then choose the whole protein in the membrane’s force-field picker. The gap follows the displayed chain.</li>
+  <li>Set the chain pivot to its first residue. The protein stays still and so does the gap.</li>
+  <li>Lift the chain well above the membrane. The gap closes; lower it and the gap returns.</li>
+  <li>Add a second membrane and assign targets only to the first. The second remains unchanged. Clear the first target list to restore it.</li>
+</ol>
+
+<h2 id="verification">Verification</h2>
+
+<p>The original geometry regression failed before the change. The 34-test Blender 5.2 membrane suite passes after the fix, covering target isolation, splits, rename, clear, moved chains, pivot invariance, height, existing builders and overlapping fields. Background tests process only the refresh scheduled by the actual depsgraph handler because background Blender does not tick timers. Foreground verification additionally observes movement through the real event loop. Final aggregate/version/persistence results are in the weekly demo notes.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Stable B-factor cartoons and motion intensity | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Stable B-factor cartoons and motion intensity" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/change-notes/thermal-motion.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/change-notes/thermal-motion.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Stable B-factor cartoons and motion intensity" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Stable B-factor cartoons and motion intensity","url":"https://animation-lab.github.io/ProteinBlender/change-notes/thermal-motion.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Stable B-factor cartoons and motion intensity</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="stable-b-factor-cartoons-and-motion-intensity">Stable B-factor cartoons and motion intensity</h1>
+
+<ul>
+  <li>Rename the lighting option to <strong>Turn Off Other Lights</strong>.</li>
+  <li>Add <strong>Motion Intensity</strong> beneath the protein’s B-factor checkbox. The default
+is 1; 0 stops the jiggle, 0.25 gives quarter amplitude, and 2 doubles it.
+The slider offers 0–2, with typed values up to 5. This is an illustrative
+amplitude control, not a calibrated temperature.</li>
+  <li>Preserve cartoon ribbon connections during motion. MolecularNodes uses
+distance thresholds both when building the backbone and when splitting
+sheet, helix and loop splines. Thermal displacement could cross those
+thresholds and repeatedly remove sections. The motion modifier now carries
+the unjiggled positions into those decisions; the geometry itself follows
+the moving atoms. Original structural gaps stay open. Ribbon orientation
+corrections use the same stable reference mechanism as Morphsets.</li>
+  <li>Apply intensity to the protein, its chains/domains and existing Morphset
+outputs without rebuilding animation on each slider edit. New domains and
+rebuilt Morphset outputs inherit it. Saved settings persist; older enabled
+motion is upgraded on load.</li>
+</ul>
+
+<p>Validation includes the reproduced 1UBQ failure, four-chain hemoglobin,
+an imported backbone gap, independently measured atom displacement, domain
+splits, imported-model Morphsets, saved-file migration, save/reopen, and the
+real Blender edit/lighting dialogs. See <code class="language-plaintext highlighter-rouge">tests/integration/test_thermal_motion.py</code>
+and the <code class="language-plaintext highlighter-rouge">thermal-motion</code> UI scenario.</p>
+
+<h2 id="validation-results">Validation results</h2>
+
+<ul>
+  <li>Final full Windows Blender 5.2 suite: <strong>803 passed, 7 skipped, 1 xfailed</strong>.
+Skips and the modal-pose expected failure are pre-existing.</li>
+  <li>Final thermal regressions: <strong>8 passed</strong> in each of Blender <strong>5.0, 5.1, 5.2</strong>.</li>
+  <li>Fresh normal installations of 5.1 and 5.2: <strong>28 UI steps passed</strong> each.</li>
+  <li>New and previous-release <code class="language-plaintext highlighter-rouge">.blend</code> scenes reopened in separate installed 5.1
+and 5.2 processes. All four checks preserved the cartoon’s 3,466 vertices
+during playback, retained motion/intensity, and accepted subsequent edits.</li>
+  <li>All 153 product Python files byte-verified in each normal installation;
+normal preferences remained unchanged.</li>
+</ul>
+
+<p>Blender 5.0 used an isolated profile with compatible bundled wheels because
+the machine’s normal Python dependencies have existing DLL import failures.
+The broader 5.1/5.2 runs printed native diagnostics in render/save tests, as
+seen in earlier validation, but completed successfully. The final targeted
+thermal and installed UI/reopen checks passed without Python/draw errors.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

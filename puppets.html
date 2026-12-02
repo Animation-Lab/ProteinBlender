@@ -25,7 +25,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#157878">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=e402dc733e91e6a662bd1348ab80ceb193017c1f">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
     <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
 
 <!-- Setup Google Analytics -->
@@ -63,7 +63,7 @@
 
 <h2 id="what-is-a-puppet">What is a Puppet?</h2>
 
-<p>A <strong>puppet</strong> is a collection of protein chains and/or domains grouped together. Puppets allow you to:</p>
+<p>A <strong>puppet</strong> groups protein chains, domains, ligands, ions, water and Morphsets. Puppets allow you to:</p>
 <ul>
   <li>Move multiple parts as a single unit</li>
   <li>Apply transformations to groups</li>
@@ -80,7 +80,9 @@
 <ol>
   <li><strong>Select items</strong> in the Protein Outliner
     <ul>
-      <li>Click checkboxes next to chains or domains you want to group</li>
+      <li>Click checkboxes next to chains, domains, ligands, ions, water or whole Morphsets you want to group</li>
+      <li>Ticking a row ticks everything listed under it, hidden or not: a chain ticks its domains and its ligands, a protein ticks all of its parts</li>
+      <li>Untick anything under it that should stay out of the puppet</li>
       <li>You can select multiple items from the same or different proteins</li>
     </ul>
   </li>
@@ -98,11 +100,23 @@
 
 <p>The puppet will now appear in the outliner with all selected items as members.</p>
 
+<h3 id="ligands-in-a-puppet">Ligands in a puppet</h3>
+
+<ul>
+  <li>A chain’s ligands that are ticked with it ride on the chain inside the puppet.</li>
+  <li>A ligand left unticked stays where it is when the puppet moves.
+It follows its chain again once the chain leaves the puppet or the puppet is deleted.</li>
+  <li>A ligand ticked on its own goes in the puppet on its own and moves with the puppet, not with its chain.
+It is still listed under its chain, and deleting the chain deletes it.</li>
+  <li>Ions and water go in whole, and go back to their protein when they leave the puppet.</li>
+</ul>
+
 <h2 id="puppet-membership-rules">Puppet Membership Rules</h2>
 
 <ul>
-  <li><strong>Exclusive membership</strong>: Each chain/domain can only belong to ONE puppet</li>
-  <li><strong>Cannot puppet proteins</strong>: Only chains and domains can be puppeted</li>
+  <li><strong>Exclusive membership</strong>: Each chain, domain, ligand, ions, water or Morphset can belong to only one puppet</li>
+  <li><strong>Morphsets stay together</strong>: Add the Morphset itself. Its children remain controlled by that Morphset. For a partially morphed split chain, select its remaining individual domains separately.</li>
+  <li><strong>Cannot puppet proteins</strong>: Tick the protein to tick all of its parts instead</li>
   <li><strong>Cannot puppet other puppets</strong>: Puppets cannot contain other puppets</li>
 </ul>
 
@@ -127,14 +141,26 @@
 
 <h3 id="adding-members-to-a-puppet">Adding Members to a Puppet</h3>
 
-<p>Currently, you must:</p>
 <ol>
-  <li>Delete the existing puppet</li>
-  <li>Select all desired items (including new ones)</li>
-  <li>Create a new puppet</li>
+  <li>Click the puppet’s <strong>Edit</strong> pencil in the PB Outliner.</li>
+  <li>Check or uncheck chains, domains, ligands, ions, water and Morphsets in <strong>Puppet Members</strong>.</li>
+  <li>Click <strong>OK</strong>. Members keep their current positions when joining or leaving.</li>
 </ol>
 
-<p>(Future versions will support editing puppet membership)</p>
+<p>Items already assigned to another puppet are disabled with an explanation.</p>
+
+<h3 id="animate-a-morphset-inside-a-puppet">Animate a Morphset inside a Puppet</h3>
+
+<ol>
+  <li>Create a <a href="morphsets.html">Morphset</a> from a protein with imported models, such as <strong>1D3Z</strong>.</li>
+  <li>Add that Morphset to a new or existing puppet. Other chains, domains, and Morphsets can share the puppet.</li>
+  <li>In <strong>Create/Edit Keyframe</strong>, check the puppet to capture its movement and pose. Check the Morphset separately to choose its model at that frame.</li>
+  <li>At a later frame, move the puppet and choose another model. Both animations play together; each Morphset can use its own timing.</li>
+</ol>
+
+<p>The Morphset remains under its protein and also appears as an expandable reference under the puppet, with its chains/domains beneath it. The reference controls edit the same Morphset and members.</p>
+
+<p>The puppet’s eye hides or shows its Morphset members too. Deleting the puppet keeps the Morphset and its model keys. Removing the Morphset releases its chains/domains into the puppet, keeping the puppet’s movement keys.</p>
 
 <h3 id="removing-a-puppet">Removing a Puppet</h3>
 
@@ -144,7 +170,7 @@
   <li>Confirm deletion</li>
 </ol>
 
-<p><strong>Note</strong>: Deleting a puppet removes the grouping but keeps all member chains/domains.</p>
+<p><strong>Note</strong>: Deleting a puppet removes the grouping but keeps all member chains, domains, and Morphsets at their current positions.</p>
 
 <h2 id="puppet-hierarchy-in-outliner">Puppet Hierarchy in Outliner</h2>
 
@@ -232,7 +258,7 @@
 
 <ul>
   <li><strong>Items already in puppet</strong>: Remove from existing puppet first</li>
-  <li><strong>Nothing selected</strong>: Select at least one chain or domain</li>
+  <li><strong>Nothing selected</strong>: Select at least one chain, domain, or whole Morphset</li>
   <li><strong>Protein selected</strong>: Cannot puppet entire proteins, select chains/domains</li>
 </ul>
 

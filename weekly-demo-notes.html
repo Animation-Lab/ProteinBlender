@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Weekly improvements and demonstration notes | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Weekly improvements and demonstration notes" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/weekly-demo-notes.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/weekly-demo-notes.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Weekly improvements and demonstration notes" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Weekly improvements and demonstration notes","url":"https://animation-lab.github.io/ProteinBlender/weekly-demo-notes.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Weekly improvements and demonstration notes</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="weekly-improvements-and-demonstration-notes">Weekly improvements and demonstration notes</h1>
+
+<h2 id="work-organization">Work organization</h2>
+
+<p>The work is divided into independent branches from <code class="language-plaintext highlighter-rouge">alpha</code> at <code class="language-plaintext highlighter-rouge">7ca96f0</code>. Each implementation branch includes its tests and a change note. <strong><code class="language-plaintext highlighter-rouge">demo/weekly-improvements</code> is the combined working version.</strong> Review individual branches by topic; use the combined branch to rehearse and merge the complete result. It also contains integration fixes for flat-shader fades and morph-context opacity, plus the normal-profile UI test harness.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Branch / topic commit</th>
+      <th>Scope</th>
+      <th>Change note</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">fix/weekly-outliner</code> · <code class="language-plaintext highlighter-rouge">314af13</code></td>
+      <td>Four-color swatches, three-color divider, Edit Chain pivots, labeled right-click actions</td>
+      <td><a href="/ProteinBlender/change-notes/outliner.html">Outliner</a></td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">fix/weekly-lighting</code> · <code class="language-plaintext highlighter-rouge">d884b10</code></td>
+      <td>Flat illustration, contours, Apply without closing</td>
+      <td><a href="/ProteinBlender/change-notes/lighting.html">Lighting</a></td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">fix/weekly-membrane-force-fields</code> · <code class="language-plaintext highlighter-rouge">860822f</code></td>
+      <td>Reproduced missing-gap defect; displayed geometry and moving-chain fields</td>
+      <td><a href="/ProteinBlender/change-notes/membrane.html">Membrane</a></td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">feat/weekly-morph-workflow</code> · <code class="language-plaintext highlighter-rouge">58c8269</code></td>
+      <td>Independent morphs, frame timing, alignment control, context, breathing, captured conformations</td>
+      <td><a href="/ProteinBlender/change-notes/morphing.html">Morphing</a></td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">docs/weekly-motion-research</code> · <code class="language-plaintext highlighter-rouge">4b13883</code></td>
+      <td>Sculpting, ChimeraX, Markov models, MolecularNodes trajectories, next milestones</td>
+      <td><a href="/ProteinBlender/research/protein-motion-workflows.html">Research report</a></td>
+    </tr>
+  </tbody>
+</table>
+
+<p>The exploratory items are treated as research and implementation planning. The report distinguishes proposed capabilities from implemented behavior. It recommends trajectory playback and restrained endpoint editing before a full molecular sculpting engine.</p>
+
+<p>The follow-up <strong><code class="language-plaintext highlighter-rouge">feat/conformation-library</code></strong> branch builds on the combined
+version and adds the persistent PDB ensemble browser, comparison controls,
+library pose capture, and two-state animation. See its
+<a href="/ProteinBlender/change-notes/conformation-library.html">demo and change notes</a>.</p>
+
+<h2 id="todo-coverage">Todo coverage</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Requested item</th>
+      <th>Work</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Multi-color width, maximum four colors, three-color divider</td>
+      <td>Native equal-width bands; underlying colors remain intact</td>
+    </tr>
+    <tr>
+      <td>Remove Start / Center / End from Edit Chain</td>
+      <td>Removed from original-chain and copied-chain dialogs</td>
+    </tr>
+    <tr>
+      <td>PB Outliner right-click menu with spelled-out actions</td>
+      <td>Shared row-action implementation with clicked-row context</td>
+    </tr>
+    <tr>
+      <td>Investigate membrane force field</td>
+      <td>Reproduced actual unchanged lipid clearance around a moved chain; geometry-based fix</td>
+    </tr>
+    <tr>
+      <td>Bright Illustration should look 2D, inspired by ChimeraX</td>
+      <td>Flat colors and optional surface contours; exact contour-method difference documented</td>
+    </tr>
+    <tr>
+      <td>Lighting Apply without closing</td>
+      <td>Dedicated Apply operator; modal lifecycle checked</td>
+    </tr>
+    <tr>
+      <td>Rename Align &amp; Animate</td>
+      <td>Align &amp; Morph</td>
+    </tr>
+    <tr>
+      <td>Morph as a sibling with no children</td>
+      <td>Independent top-level object; endpoint data owned by the morph</td>
+    </tr>
+    <tr>
+      <td>Start/end frames</td>
+      <td>Frame-based timing, with hidden duration compatibility for existing scripts</td>
+    </tr>
+    <tr>
+      <td>Explain 30% and three-residue restriction</td>
+      <td>Exact algorithm and thresholds documented below and in research report</td>
+    </tr>
+    <tr>
+      <td>Highlight morph regions and fade other areas</td>
+      <td>Colored morph with optional translucent surrounding geometry and preview</td>
+    </tr>
+    <tr>
+      <td>Control alignment</td>
+      <td>Stable core, all matched residues, chosen anchor region, current placement</td>
+    </tr>
+    <tr>
+      <td>Research Chimera alignment/morph UX</td>
+      <td>Comparison and proposed interaction model in research report</td>
+    </tr>
+    <tr>
+      <td>Morph back like breathing</td>
+      <td>Return frame and repeatable keyed cycle</td>
+    </tr>
+    <tr>
+      <td>Multiple chunks/chains</td>
+      <td>Residue ranges, explicit chain mapping, multiple independent morph objects</td>
+    </tr>
+    <tr>
+      <td>Create a new conformation from a puppet-like workflow</td>
+      <td>Capture native chain/domain poses as an independent endpoint</td>
+    </tr>
+    <tr>
+      <td>Sculpt atoms</td>
+      <td>Detailed feasibility, restraint/worker architecture, preparation and validation plan</td>
+    </tr>
+    <tr>
+      <td>Markov-model movement</td>
+      <td>Viable with state/transition data; distinguish authored weights from measured kinetics</td>
+    </tr>
+    <tr>
+      <td>PDB-defined morph menu</td>
+      <td>Named imported/captured endpoint workflow; PDBs alone do not specify a kinetic model</td>
+    </tr>
+    <tr>
+      <td>MolecularNodes trajectory shortcut</td>
+      <td>Verified documented topology-plus-trajectory loader and existing vendored code; exact intended video/shortcut remains unidentified</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="suggested-demo-order">Suggested demo order</h2>
+
+<ol>
+  <li><strong>Outliner usability:</strong> use three colored domains to show the uninterrupted center band. Add more domains to show the four-color preview cap. Right-click a protein and a chain, then open Edit Chain.</li>
+  <li><strong>Lighting:</strong> choose Bright Illustration, press Apply, toggle Outlines, and Apply again. Switch to Studio to show restored depth shading. Close after applying.</li>
+  <li><strong>Membrane:</strong> move a chain off its protein origin, select the whole protein as the membrane target, and show the gap around the actual chain. Change its pivot, lift it above the membrane, and lower it again.</li>
+  <li><strong>Morph:</strong> use bundled adenylate kinase structures <code class="language-plaintext highlighter-rouge">tests/data/1ake.pdb</code> and <code class="language-plaintext highlighter-rouge">tests/data/4ake.pdb</code>, chain A. Leave residue fields empty and choose <code class="language-plaintext highlighter-rouge">1-40</code> as an anchor to compare fitting. Then select <code class="language-plaintext highlighter-rouge">122-159</code> in both residue fields, choose All paired residues, and preview the colored region with faded context. Anchors must belong to the selected matched region. Cancel the preview to show restoration.</li>
+  <li><strong>Animation:</strong> clear the residue fields to morph chain A, create it at frames 10–30, return at 50, enable Repeat, and disable Ease in and out. Scrub frames 10, 20, 30, 40, 50, 60, and 70 to show 0%, 50%, 100%, 50%, 0%, 50%, and 100%. The popup slider covers the forward leg; use Play to observe the repeat.</li>
+  <li><strong>Independence:</strong> collapse the proteins and show that the morph remains visible as its own row. Create another morph for a different region. Delete one morph and retain the other.</li>
+  <li><strong>Authored conformation:</strong> split a protein, pose one domain, capture a named conformation, and choose it as an endpoint. Explain the current capture scope: native chain/domain poses, without arbitrary deformers or ambiguous duplicate copies.</li>
+  <li><strong>Research discussion:</strong> show the motion-workflow report. Emphasize externally supplied trajectories as the first extension, then restrained conformation editing. Keep Markov state scheduling separate from atom-path generation.</li>
+</ol>
+
+<h2 id="exact-threshold-explanation">Exact threshold explanation</h2>
+
+<p>Thirty percent is <strong>sequence identity among aligned nongap residue pairs</strong>, checked per chain pair. It is not structural overlap, motion amplitude, or confidence. Three residues means at least three paired amino-acid residues; a rigid fit additionally needs three non-collinear alpha carbons. Stable-core fitting excludes distant pairs above 2 Å while retaining at least half the matched residues and at least three points.</p>
+
+<p>The existing interpolation is Cartesian atom-position interpolation between corresponding endpoints. Easing changes timing; it does not enforce molecular geometry. Intermediate frames may distort bonds or contain clashes. The research report explains the algorithm, omitted atoms, homomer ambiguity, and alternatives in detail.</p>
+
+<h2 id="verification-record">Verification record</h2>
+
+<ul>
+  <li>Broad offline checks: 708 passed per version in Blender 5.1 and 5.2. A modal-instance policy finding was resolved and its contract checks rerun; existing skips and platform diagnostics are detailed in the <a href="/ProteinBlender/change-notes/verification.html">verification record</a>.</li>
+  <li>Final affected checks: 46 lighting/morph/save-reopen tests passed in Blender 5.2; 55 including keyframes passed in Blender 5.1. An additional 28 contract/keyframe checks passed in Blender 5.2.</li>
+  <li>Blender 5.0: 85 focused tests passed for morphing, lighting, membranes, and outliner colors. The final Blender 5.1 contract rerun passed all 19 checks.</li>
+  <li>Foreground UI: 75 combined source scenarios passed per version. The expanded set of 79 scenarios passed against the enabled installed copies in fresh normal Blender 5.1 and 5.2 profiles.</li>
+  <li>The membrane regression failed before the fix and passed afterward. Real rendered pixels verify flat shading, contours, molecular color, morph geometry, and swatch width. Seven save/reopen cases include breathing, capture, and illustration morphs.</li>
+  <li>Deployment byte-verified 144 Python files per installed copy. The demonstration branch is ready locally; no branches were pushed or published.</li>
+</ul>
+
+<p>The long test runs emitted Windows environment-variable diagnostics that also reproduce on unchanged <code class="language-plaintext highlighter-rouge">alpha</code>. The focused final checks and installed-profile UI checks did not emit them. See the verification record for exact commands, counts, and limitations.</p>
+
+<h2 id="follow-up-boundaries">Follow-up boundaries</h2>
+
+<p>The first implementation supports multiple independent morphs and multiple regions/chains. An ordered multi-state A→B→C trajectory editor is a separate next milestone. Atom sculpting, molecular simulation, Markov-state import, and a PB trajectory-import UI are researched proposals, not shipped implementations. A specific source for the intended shortcut would allow a more exact comparison.</p>
+
+<p>Bright Illustration contours depend on surface curvature; they do not exactly match ChimeraX’s constant-width depth-buffer silhouettes. Molecular geometry and color are validated through the tested supported materials. Arbitrary custom artist shader graphs remain outside the automatic flat-material conversion.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

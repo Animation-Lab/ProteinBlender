@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Weekly verification record | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Weekly verification record" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/change-notes/verification.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/change-notes/verification.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Weekly verification record" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Weekly verification record","url":"https://animation-lab.github.io/ProteinBlender/change-notes/verification.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Weekly verification record</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="weekly-verification-record">Weekly verification record</h1>
+
+<p>The changes were exercised inside real Blender processes, using bundled offline
+structures and the public ProteinBlender operators. Source tests and installed
+normal-profile tests cover different loading paths.</p>
+
+<h2 id="results">Results</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Check</th>
+      <th>Result</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Initial focused baseline, Blender 5.2</td>
+      <td>42 passed</td>
+    </tr>
+    <tr>
+      <td>Outliner topic, Blender 5.2</td>
+      <td>52 passed; foreground swatch pixels and right-click target checked</td>
+    </tr>
+    <tr>
+      <td>Lighting topic, Blender 5.2</td>
+      <td>17 passed, including flat/outlined/Studio renders</td>
+    </tr>
+    <tr>
+      <td>Membrane topic, Blender 5.1 and 5.2</td>
+      <td>34 passed per version; missing-gap regression failed before the fix</td>
+    </tr>
+    <tr>
+      <td>Morph topic, Blender 5.2</td>
+      <td>21 passed; four fresh-process save/reopen cases passed</td>
+    </tr>
+    <tr>
+      <td>Broad combined offline suites, Blender 5.1 and 5.2</td>
+      <td>708 passed per version, 7 skipped, 1 expected failure; one modal-identity policy finding resolved as described below</td>
+    </tr>
+    <tr>
+      <td>Final lighting + morph + relevant save/reopen, Blender 5.2</td>
+      <td>46 passed</td>
+    </tr>
+    <tr>
+      <td>Same final set plus keyframes, Blender 5.1</td>
+      <td>55 passed</td>
+    </tr>
+    <tr>
+      <td>Final repository/persistence contracts + keyframes, Blender 5.2</td>
+      <td>28 passed</td>
+    </tr>
+    <tr>
+      <td>Final repository/persistence contracts, Blender 5.1</td>
+      <td>19 passed</td>
+    </tr>
+    <tr>
+      <td>Affected morph, lighting, membrane, and outliner tests, Blender 5.0</td>
+      <td>85 passed</td>
+    </tr>
+    <tr>
+      <td>Combined factory-profile UI, Blender 5.1 and 5.2</td>
+      <td>75 scenarios passed per version</td>
+    </tr>
+    <tr>
+      <td>Installed normal-profile UI, Blender 5.1 and 5.2</td>
+      <td>79 scenarios passed per version, including four additional preview-confirmation checks</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>The seven final save/reopen cases cover membrane, lighting, ordinary morph,
+surface morph, breathing morph, captured conformation, and illustration morph.
+They reopen the saved file in a new Blender process and compare actual scene,
+node, material, animation, and registry state. The illustrative alpha test also
+checks evaluated animated opacity at an intermediate frame.</p>
+
+<p>The broad run’s single finding was the repository’s ban on Python <code class="language-plaintext highlighter-rouge">is</code> comparisons
+for Blender data. The creation dialog intentionally compares its own Python
+operator instance to the active modal slot, matching an already permitted pattern
+in the keyframe dialog. A narrow documented exemption was added. The real UI test
+then confirmed a preview through the parent dialog and verified that it created
+exactly one permanent morph, removed the preview, and released the active slot.
+The contract rerun passed. The seven skips are panels without their own <code class="language-plaintext highlighter-rouge">poll()</code>;
+the expected failure is an existing background-only pose-dialog limitation. The
+foreground suite exercises the actual registered panels and modal dialogs.</p>
+
+<h2 id="windows-test-environment-diagnostics">Windows test-environment diagnostics</h2>
+
+<p>The long combined runs printed Windows access-violation diagnostics while pytest
+updated its current-test environment variable (<code class="language-plaintext highlighter-rouge">&lt;frozen os&gt;.__setitem__</code>), and
+continued running. These diagnostics also reproduced on unchanged <code class="language-plaintext highlighter-rouge">alpha</code> at
+<code class="language-plaintext highlighter-rouge">7ca96f0</code>, including during unit-test teardown. The baseline comparison was stopped
+after reproducing the issue; it is not counted as a completed baseline suite.</p>
+
+<p>The final focused lighting/morph/persistence runs and the normal-profile UI runs
+did not report these diagnostics. Treat the broad assertion counts alongside
+this platform limitation; they are not evidence of an entirely clean native
+runtime. No test suppresses these diagnostics.</p>
+
+<h2 id="installed-copies">Installed copies</h2>
+
+<p><code class="language-plaintext highlighter-rouge">scripts/deploy_normal_blender.py</code> copied and byte-verified 144 Python files per
+installed copy, preserving dependency wheels. It updated legacy and extension
+copies for Blender 5.2, 5.1, and 5.0. Normal-profile tests launched fresh foreground
+processes without <code class="language-plaintext highlighter-rouge">--factory-startup</code>, rejected source-tree package loading, and
+used the enabled installed package:</p>
+
+<ul>
+  <li>Blender 5.2: <code class="language-plaintext highlighter-rouge">scripts/addons/proteinblender</code>.</li>
+  <li>Blender 5.1: <code class="language-plaintext highlighter-rouge">extensions/animation_lab_github_io/proteinblender</code>.</li>
+</ul>
+
+<p>The test processes dismissed the startup splash, exercised public operators and
+window events, and exited without saving their test scenes or preferences. No
+existing user Blender session was closed.</p>
+
+<h2 id="reproduce-the-checks">Reproduce the checks</h2>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>python tests/run_tests.py <span class="nt">--blender</span> <span class="s1">'&lt;blender&gt;'</span> <span class="se">\</span>
+  tests/unit tests/integration tests/roundtrip/test_persistence_contract.py <span class="se">\</span>
+  tests/test_repository_contracts.py tests/test_harness_smoke.py <span class="se">\</span>
+  <span class="nt">-m</span> <span class="s1">'not network and not slow'</span> <span class="nt">-q</span>
+
+python tests/run_tests.py <span class="nt">--blender</span> <span class="s1">'&lt;blender&gt;'</span> <span class="se">\</span>
+  tests/integration/test_lighting.py tests/integration/test_conformations.py <span class="se">\</span>
+  tests/integration/test_keyframes.py tests/roundtrip/test_saveload.py <span class="se">\</span>
+  <span class="nt">-k</span> <span class="s1">'not saveload or conformation or lighting or membrane'</span> <span class="nt">-q</span>
+
+python tests/run_ui_tests.py <span class="nt">--blender</span> <span class="s1">'&lt;blender&gt;'</span> <span class="nt">--timeout</span> 300
+python scripts/deploy_normal_blender.py
+python tests/run_ui_tests.py <span class="nt">--normal-profile</span> <span class="nt">--blender</span> <span class="s1">'&lt;blender&gt;'</span> <span class="se">\</span>
+  <span class="nt">--artifact-dir</span> /tmp/pb-week-ui <span class="nt">--timeout</span> 300
+</code></pre></div></div>
+
+<p>Session logs are retained under <code class="language-plaintext highlighter-rouge">/tmp/pb-week-*.log</code>. Final normal-profile reports
+and screenshots are in <code class="language-plaintext highlighter-rouge">/tmp/pb-week-normal-51/</code> and <code class="language-plaintext highlighter-rouge">/tmp/pb-week-normal-52/</code>.
+The source suites intentionally exclude network fetches. A full installed-ZIP
+release build, CI matrix, and external live-MCP suite were not run for this local
+weekly demonstration.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

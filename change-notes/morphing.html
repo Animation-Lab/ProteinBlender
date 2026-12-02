@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Alignment, morphing, and captured conformations | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Alignment, morphing, and captured conformations" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/change-notes/morphing.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/change-notes/morphing.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Alignment, morphing, and captured conformations" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Alignment, morphing, and captured conformations","url":"https://animation-lab.github.io/ProteinBlender/change-notes/morphing.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Alignment, morphing, and captured conformations</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="alignment-morphing-and-captured-conformations">Alignment, morphing, and captured conformations</h1>
+
+<p>Branch: <code class="language-plaintext highlighter-rouge">feat/weekly-morph-workflow</code>, based on <code class="language-plaintext highlighter-rouge">alpha</code> at <code class="language-plaintext highlighter-rouge">7ca96f0</code>.</p>
+
+<h2 id="changes-and-reasons">Changes and reasons</h2>
+
+<ul>
+  <li><strong>Align &amp; Morph</strong> replaces the old label. Start/end frames replace seconds in
+the visible controls; legacy scripts using duration remain supported.</li>
+  <li>Morphs own endpoint data and appear beside proteins with no children. They
+survive deletion of either endpoint. Old parented morphs are migrated while
+preserving world placement.</li>
+  <li>Inclusive residue ranges support multiple chunks and chains. Explicit chain
+pairs and a chosen anchor region supplement automatic stable-core/all-residue
+fitting. Current placement allows authored motion without a new superposition.</li>
+  <li>The creation dialog previews selected regions. Blue moving geometry and gray,
+translucent surrounding source regions make scope visible. Context visibility
+and opacity are adjustable. Cancel removes the preview and restores visibility,
+the frame, and the scene range.</li>
+  <li>A return frame and repeat option create saved breathing animation. Playback
+respects forward-only, return, and repeat choices. Invalid frame order leaves
+an existing animation intact.</li>
+  <li><strong>Capture Conformation</strong> records the current native chain/domain pose as a
+named independent endpoint. Source transforms and mesh coordinates stay intact.</li>
+  <li>Multiple independent morphs can share endpoints; visibility restoration is
+reference-counted, and deleting one cleans up only its own data.</li>
+</ul>
+
+<h2 id="verification">Verification</h2>
+
+<p>Blender 5.2: 21 integration tests passed, including independent geometry against
+Biotite superposition, evaluated shape-key interpolation, multiple-chain/region
+matching, chosen anchors, current placement, breathing samples, deletion and
+visibility, real geometry/rendering, capture against Blender’s evaluated atom
+positions, and a simulated old-file reload. Four fresh-process save/load cases
+passed: ordinary, surface, breathing, and captured conformations. The combined
+verification record and foreground UI results are in the weekly demo notes.</p>
+
+<p>The old-file regression exposed a node-group dependency stall in surrounding
+geometry; each context now owns its cartoon group so migration of the shared
+cartoon template cannot invalidate it.</p>
+
+<h2 id="demonstration">Demonstration</h2>
+
+<p>See <a href="/ProteinBlender/conformations.html">the user guide</a> for controls, examples, and exact
+algorithm details. Show a partial region preview and cancel it; then create a
+10→30→50 breathing cycle. Create a second morph, remove one, and show the remaining
+object still works. Pose a split domain, capture it, and use it as a new endpoint.</p>
+
+<h2 id="boundaries">Boundaries</h2>
+
+<p>The 30% requirement is per-chain sequence identity over nongap residue pairs;
+three amino acids means at least three matched residue pairs, with non-collinear
+Cα atoms required for a rigid fit. Cartesian interpolation is illustrative and
+can distort molecular geometry. Surrounding context remains in the source pose.
+Capture rejects duplicate or arbitrarily deformed geometry. An ordered multi-state
+editor, atom sculpting, simulation, and trajectory import remain research follow-ups.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

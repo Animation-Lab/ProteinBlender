@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>One Morph interface | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="One Morph interface" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/change-notes/unified-morph.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/change-notes/unified-morph.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="One Morph interface" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"One Morph interface","url":"https://animation-lab.github.io/ProteinBlender/change-notes/unified-morph.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">One Morph interface</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="one-morph-interface">One Morph interface</h1>
+
+<p>Branch: <code class="language-plaintext highlighter-rouge">feat/conformation-library</code>.</p>
+
+<p>The protein conformation icon, Animate Scene → Morph, the protein visual editor,
+and an existing morph’s pencil now open the same contextual popup. The initial
+view contains From, To, start/end frames, optional return motion, Apply, and one
+collapsed Advanced section. Creating a morph no longer opens a separate playback
+dialog.</p>
+
+<p><img src="/ProteinBlender/images/unified-morph.png" alt="Compact Morph popup" /></p>
+
+<h2 id="demo">Demo</h2>
+
+<ol>
+  <li>Import <strong>1D3Z</strong> and click its Outliner conformation icon. The From endpoint is
+the currently displayed model. Proteins with only one state still have no
+conformation icon; Morph remains available in Animate Scene and their visual
+editor.</li>
+  <li>Choose <strong>Model 1</strong> and <strong>Model 8</strong> as From and To. The eye beside either selector
+shows that state on the protein without moving the playhead or creating an
+animation.</li>
+  <li>Set frames <strong>10 → 30</strong>. Enable Return to start at <strong>50</strong>, and Repeat for a
+breathing cycle. Click <strong>Apply</strong>. Scrub From → To or press Play in this popup.</li>
+  <li>Change the timing and Apply again. Invalid settings keep the last valid
+preview. Cancel removes a new preview and restores the opening frame/range and
+original visibility. States explicitly shown with the eye buttons stay applied.</li>
+  <li>Reopen, Apply, and <strong>Create Morph</strong>. The preview becomes one independent
+Outliner object with no children. No second popup appears.</li>
+  <li>Open its pencil. The same popup contains stored From/To labels, timing,
+playback, Apply, and Advanced. Apply commits edits without closing; Done
+applies and closes. Cancel keeps earlier Apply results and discards pending
+fields. Deleting the source protein leaves this editing/playback workflow usable.</li>
+  <li>For two separate proteins, open Morph from Animate Scene and choose them from
+the same From/To menus. Named states from different proteins can be paired as
+well. Current structure uses the displayed coordinates; named states use their
+stored coordinates.</li>
+</ol>
+
+<p><img src="/ProteinBlender/images/unified-morph-playback.png" alt="The same popup editing and playing a saved morph" /></p>
+
+<h2 id="optional-tools">Optional tools</h2>
+
+<p>Advanced holds chain/residue selection, alignment, easing, surrounding-region
+opacity, representation, color, source visibility, and match details. Stored
+morph endpoints remain fixed; create another morph to choose a different pair.</p>
+
+<p>When comparing two states of one protein, transparent reference and motion
+markers use From as their fixed reference, matching the morph’s alignment.
+Use the To eye button for comparison. Library tools inside Advanced retain naming, provenance,
+file/PDB additions, pose capture, and extraction for the From protein.</p>
+
+<h2 id="implementation-and-regression-notes">Implementation and regression notes</h2>
+
+<ul>
+  <li>A single registered Morph dialog supplies all public UI entry points. Existing
+scripted creation, editing, state-switching, and capture operators remain usable.</li>
+  <li>Preview confirmation keeps the preview’s object and shape keys. It creates no
+duplicate and schedules no additional dialog. Playback stops on either exit.</li>
+  <li>Preview replacement is built before the prior preview is removed. Rejected
+settings preserve the last valid preview. Original visibility uses the existing
+ownership tracking so other morphs remain isolated. Shortening a preview also
+releases its prior timeline extension.</li>
+  <li>Apply on an existing morph uses the undoable editing operator; its coordinates
+remain owned by the morph and do not require source proteins to exist.</li>
+  <li>Stored endpoint matching now supports states from different protein objects,
+including a stored state paired with a currently displayed structure. Partial
+morph context uses the selected start coordinates.</li>
+  <li>The foreground source-deletion scenario exposed a stale domain-mask node cache.
+The cache now stores names, and cleanup resolves each node immediately before
+deleting it. This avoids dereferencing freed Blender node wrappers.</li>
+</ul>
+
+<h2 id="verification">Verification</h2>
+
+<ul>
+  <li>Final installed normal-profile foreground suite: <strong>102/102 passed on Blender
+5.1 and 102/102 on 5.2</strong>, with no Python/draw exceptions. Each run launched a
+fresh window, imported the enabled installed package, and closed only its own
+test window. Reports: <code class="language-plaintext highlighter-rouge">/tmp/pb-unified-normal51/ui-report.json</code> and
+<code class="language-plaintext highlighter-rouge">/tmp/pb-unified-normal52/ui-report.json</code>.</li>
+  <li>Blender 5.2 integration, domain/deletion, repository-contract, and persistence
+checks: <strong>124 passed, 1 network test deselected</strong>.</li>
+  <li>Blender 5.1 conformation and fresh-process save/reopen checks: <strong>42 passed</strong>.</li>
+  <li>Blender 5.0 conformation and domain/deletion checks: <strong>55 passed, 1 network
+test deselected</strong>. The final focused foreground Morph workflow also passed
+<strong>24/24 scenarios</strong> on Blender 5.0 and 5.2.</li>
+  <li>The cross-protein state test failed on the previous restriction before the
+matching change. Foreground regressions separately failed before fixing the
+stale node cache, old preview range, reversed reference frame, and hidden chain
+pairing. The final foreground runs include all of these scenarios.</li>
+  <li>The deployer byte-verified <strong>148 Python files in each of six installed copies</strong>
+across Blender 5.0, 5.1, and 5.2. Restart an already-open Blender to load them.</li>
+  <li>Full Blender 5.2 offline suite: <strong>758 passed, 7 skipped, 2 network tests
+deselected, 1 existing xfail</strong>, exit 0, in 672.90 seconds. Log:
+<code class="language-plaintext highlighter-rouge">/tmp/pb-unified-full52.log</code>.</li>
+  <li><strong>Test-run caveat:</strong> the full suite emitted 81 Windows access-violation
+diagnostics while pytest updated its current-test environment variable and
+continued to completion. Earlier full-suite runs have recorded this class of
+diagnostic; its cause remains unresolved. The focused regression runs and
+foreground runs did not emit these diagnostics. The full suite also reported
+714 warnings, primarily Blender API deprecations.</li>
+</ul>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

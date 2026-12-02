@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Protein state authoring: patterns from Blender add-ons | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Protein state authoring: patterns from Blender add-ons" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/research/state-authoring-blender-patterns-2026-09-24.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/research/state-authoring-blender-patterns-2026-09-24.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Protein state authoring: patterns from Blender add-ons" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Protein state authoring: patterns from Blender add-ons","url":"https://animation-lab.github.io/ProteinBlender/research/state-authoring-blender-patterns-2026-09-24.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Protein state authoring: patterns from Blender add-ons</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="protein-state-authoring-patterns-from-blender-add-ons">Protein state authoring: patterns from Blender add-ons</h1>
+
+<p>Research date: 2026-09-24. This is a review of primary documentation and the
+current ProteinBlender source. The third-party tools were not installed or
+benchmarked. Recommendations below are design proposals, not measured usability
+results or shipped ProteinBlender features.</p>
+
+<h2 id="recommendation">Recommendation</h2>
+
+<p>Build a persistent <strong>Protein States</strong> editor, opened for a protein or chain.
+It prepares named conformations for the existing Morphset/keyframe workflow.
+The central task is: choose a state, inspect or edit its coordinates, save it,
+then choose that state in Create/Edit Keyframe.</p>
+
+<p>Separate three operations in both terminology and implementation:</p>
+
+<ol>
+  <li><strong>Match:</strong> identify corresponding chains, residues, and atoms.</li>
+  <li><strong>Align:</strong> rotate and translate an existing conformation into a reference
+coordinate frame. This preserves its internal shape.</li>
+  <li><strong>Author:</strong> change internal coordinates to make an additional conformation.</li>
+</ol>
+
+<p>Alignment can add a state obtained from another structure to a working library.
+Alignment alone does not invent a new conformation or determine the transition
+path between conformations. State creation and animation timing should remain
+separate tasks.</p>
+
+<h2 id="the-most-useful-precedents-outside-molecular-graphics">The most useful precedents outside molecular graphics</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Tool</th>
+      <th>Documented behavior</th>
+      <th>Proposed application to ProteinBlender</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="https://faceit-doc.readthedocs.io/en/latest/expressions/">Faceit: Expressions</a></td>
+      <td>A named expression list gives access to poses; expressions support posing, corrective sculpting, and restoration of original values.</td>
+      <td>A list of Open, Closed, and user-named states, with preview, duplicate, edit, and reset. Adapt its state organization while keeping authoring independent of the scene timeline.</td>
+    </tr>
+    <tr>
+      <td><a href="https://extensions.blender.org/add-ons/pose-shape-keys/">Pose Shape Keys, Blender Studio</a></td>
+      <td>Stores sculpted target shapes separately and reapplies them after rig/weight changes, provided topology remains unchanged. Supports masks for component shapes.</td>
+      <td>Preserve reference coordinates and editable targets separately from the temporary control rig. Domain selections define which atoms an edit affects.</td>
+    </tr>
+    <tr>
+      <td><a href="https://www.lucky3d.fr/auto-rig-pro/doc/remap_doc.html">Auto-Rig Pro: Remap</a></td>
+      <td>Generates a source-to-target bone mapping, permits correction, synchronizes selection with the viewport, and saves mapping presets.</td>
+      <td>Suggest chain/residue correspondences, highlight the paired parts on hover, and reveal mapping controls when the match is ambiguous. Protein mapping needs sequence and atom identity rather than bone-name heuristics.</td>
+    </tr>
+    <tr>
+      <td><a href="https://keentools.io/help/faqs-and-links">KeenTools FaceBuilder</a> and <a href="https://keentools.io/products/geotracker-for-blender">GeoTracker</a></td>
+      <td>FaceBuilder adjusts its solution from user pins; GeoTracker offers object alignment and masks that exclude geometry from tracking.</td>
+      <td>Pick corresponding residues or a domain in the viewport; show exactly which atoms contribute to fitting. Landmark controls are a useful interaction precedent, although image fitting and molecular superposition require different solvers.</td>
+    </tr>
+    <tr>
+      <td><a href="https://docs.retopoflow.com/v4/general.html">RetopoFlow 4</a></td>
+      <td>Integrates task-specific tools into Edit Mode, adjusts viewport/selection settings automatically, and restores previous settings when leaving its tools.</td>
+      <td>Enter a focused state-editing session with reference ghosts, residue selection, and relevant handles. Keep view rotation available. Restore the regular PB scene when finished.</td>
+    </tr>
+    <tr>
+      <td><a href="https://github.com/patmo141/object_alignment">Object Alignment</a></td>
+      <td>Offers picked-point/iterative closest point alignment and can carry other objects along with a fitted object. Its README documents Blender 3.2.2 support.</td>
+      <td>Useful scan-registration interaction precedent. Fit a selected molecular core and apply the resulting transform to the entire intended mobile group. Modern Blender compatibility was not verified.</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>The strongest combination is Faceit’s named targets, Auto-Rig Pro’s visible
+correspondence, and RetopoFlow’s focused viewport interaction.</p>
+
+<p>Closest-surface alignment is insufficient for molecular identity: a close point
+on a ribbon or surface need not represent the corresponding residue. Rendered
+mesh topology also depends on representation and settings. Fit molecular atom
+coordinates and regenerate the visualization from the resulting coordinates.</p>
+
+<h2 id="molecular-precedents-and-the-actual-competitive-bar">Molecular precedents and the actual competitive bar</h2>
+
+<ul>
+  <li><a href="https://www.cgl.ucsf.edu/chimerax/docs/user/commands/matchmaker.html">ChimeraX Matchmaker</a>
+already combines sequence/secondary-structure correspondence with fitting,
+explicit chain pairing, iterative removal of poorly fitting pairs, and fit
+statistics. Its
+<a href="https://chimerax.readthedocs.io/en/release-v1.8/modules/core/commands/user_commands.html#morph">documented morph API</a>
+includes hinged rigid groups and internal-coordinate interpolation that
+preserves bond lengths. A basic Cartesian shape-key morph would not improve
+on those molecular capabilities.</li>
+  <li><a href="https://tristanic.github.io/isolde/">ISOLDE</a> is a ChimeraX extension for
+molecular model building. Its
+<a href="https://tristanic.github.io/isolde/features-main/features-interactive-md/index.html">interactive molecular dynamics</a>
+and <a href="https://tristanic.github.io/isolde/features-main/interactive-restraints/index.html">restraints</a>
+are relevant precedents for manipulating molecular structures with chemical
+constraints. Its focus is model building/refinement; our proposed focus is
+preparing reusable states for animation.</li>
+  <li><a href="https://clarafi.com/tools/mmaya/">Molecular Maya</a> is a particularly close
+precedent in another animation application. Its documented kits include
+chain alignment, gap modeling, molecular rigs, domain handles, elastic
+networks, and target-conformation morphing. The page lists older Maya version
+support, so treat it as a feature/workflow reference, not verified current
+installation guidance.</li>
+  <li><a href="https://arxiv.org/abs/1009.4801">BioBlender’s original work</a> explicitly
+explored all-atom morphing with Blender’s former game engine. Its later
+<a href="https://www.bioblender.org/2020/10/19/new-version-of-bioblender-2/">Blender 2.8 port notes</a>
+say that simulation capability was unavailable in that port. This establishes
+historical precedent, not a ready backend for current Blender.</li>
+</ul>
+
+<p>A credible advantage would be faster preparation, clearer state ownership,
+direct editing, and integration with PB animation. Claims of more accurate
+alignment, more plausible motion, or easier use require comparative evidence.</p>
+
+<h2 id="proposed-editor">Proposed editor</h2>
+
+<p>Entry point: <strong>Edit States…</strong> on a protein, with a chain/domain selection carried
+into the editor when invoked from that member. A single-conformation protein
+must be able to enter this editor so a second state can be added.</p>
+
+<div class="language-text highlighter-rouge"><div class="highlight"><pre class="highlight"><code>Protein States — Adenylate kinase / Chain A
+
+STATES                 VIEWPORT                     SELECTED STATE
+Open                   Active state                 Name: Closed
+Closed                 Reference ghost              Source: 1AKE / A
+Partly closed          Pick residues/domains         Align to: Open
+                                                    Fit using: Core
++ Add from structure                                [Align]
+  Duplicate                                         [Save State]
+</code></pre></div></div>
+
+<p>This is a layout sketch, not a requirement for three separate Blender editors.
+A persistent panel and viewport tools can provide it without a custom editor
+type or a chain of modal popups. A compact sequence strip can appear when the
+user needs to inspect pairing or choose an anchor region.</p>
+
+<h3 id="add-from-another-structure">Add from another structure</h3>
+
+<ol>
+  <li>Choose a file, PDB entry, or already imported structure/model.</li>
+  <li>Suggest a corresponding chain and expose ambiguity clearly.</li>
+  <li>Choose an alignment reference and fit region: whole matched chain, automatic
+core, or a selected domain/residue region.</li>
+  <li>Preview the reference as a ghost and the proposed state as solid geometry.</li>
+  <li>Show coverage, missing atoms/residues, substitutions, and fit statistics.
+Distinguish RMSD over the fitted atoms from deviation across all matched
+atoms; RMSD is a geometric distance measure, not a biological confidence score.</li>
+  <li>Name and save the state; retain source coordinates, mapping, transform, and
+provenance so the operation can be revisited.</li>
+</ol>
+
+<p>The correspondence details should expand when needed. A clean, unambiguous match
+should not require working through a large form. All states use one stable
+reference frame; repeated alignment to whichever state happened to be viewed
+last would introduce drift and surprising changes.</p>
+
+<h3 id="author-a-state-later">Author a state later</h3>
+
+<p>Duplicate a state, pin a core domain, and manipulate another domain with a
+rotation handle. Show which region is fixed and which can adapt. Save the result
+with an <strong>Authored</strong> origin label; show the derived source and editing method in
+its details.</p>
+
+<p>Blender can provide handles, selections, armatures, masks, undo, and display.
+Maintaining a peptide chain across a moving hinge requires additional molecular
+handling. Generic deformation weights can stretch bonds or distort residues.
+A future solver should operate on molecular coordinates, preserve chosen rigid
+regions, constrain linkage geometry, and report clashes. Energy minimization can
+help repair local geometry, but it does not establish a biologically occupied
+state or the physical transition pathway.</p>
+
+<p>Free sculpting is a possible advanced illustrative tool. It should not be the
+default mechanism for generating atomic conformations. Shape keys can store
+results; they do not supply molecular validation.</p>
+
+<h2 id="a-concrete-design-exercise-adenylate-kinase">A concrete design exercise: adenylate kinase</h2>
+
+<p><a href="https://www.rcsb.org/structure/4AKE">4AKE</a> provides unligated adenylate kinase;
+<a href="https://www.rcsb.org/structure/1AKE">1AKE</a> provides the inhibitor-bound complex.
+Use one corresponding protein chain from each entry to explore open/closed
+domain motion. Treat ligands as separate components of the scene.</p>
+
+<p>Proposed experience:</p>
+
+<ol>
+  <li>Import 4AKE chain A and name its state <strong>Open</strong>.</li>
+  <li>Add 1AKE chain A as <strong>Closed</strong>; inspect mapping and alternate locations before
+creating a compatible state.</li>
+  <li>Fit on a chosen core region and observe the remaining domain displacement.</li>
+  <li>Save and create/use a Morphset for that chain.</li>
+  <li>Choose Open at frame 1, Closed at frame 60, and Open at frame 120 in the usual
+Create/Edit Keyframe dialog.</li>
+  <li>In a later authoring version, duplicate a state and make a <strong>Partly closed</strong>
+illustrative state with a domain handle. Keep its authored origin visible.</li>
+</ol>
+
+<p>This is a proposed acceptance scenario, not a claim that current PB can execute
+the cross-PDB state-creation steps. The research did not run this new workflow
+or verify full atom compatibility between those files.</p>
+
+<h2 id="decisions-required-for-a-trustworthy-implementation">Decisions required for a trustworthy implementation</h2>
+
+<ul>
+  <li><strong>Fit region and moved group are separate.</strong> Aligning one core may move a
+whole chain or assembly with one rigid transform. Fitting every chain
+independently can erase a real change in subunit arrangement.</li>
+  <li><strong>Atom correspondence is a hard boundary.</strong> Chain labels, residue numbering,
+insertion codes, alternate locations, missing loops, mutations, and ligands
+need explicit handling. Do not fabricate absent coordinates silently.</li>
+  <li><strong>Partial compatibility needs an explicit scope.</strong> A fully matched domain
+may be usable when the whole protein is not. Report that domain scope. A
+backbone-only animation would be a separately identified representation;
+it must not imply complete all-atom states.</li>
+  <li><strong>Preserve stable state identities.</strong> Renaming/reordering should not alter
+keys. Editing a state should identify which animation uses it. Duplicate is
+the natural operation for making a variant without altering existing shots.</li>
+  <li><strong>Keep placement independent.</strong> State coordinates are local to the molecule;
+puppet motion and scene placement remain separate transforms.</li>
+  <li><strong>Keep molecular coordinates authoritative.</strong> Display style, ribbon smoothing,
+and B-factor motion must not be accidentally baked into an imported state.</li>
+  <li><strong>Preserve provenance.</strong> Imported, transformed, interpolated, and manually
+authored coordinates carry different evidence. An NMR MODEL index by itself
+supplies no temporal ordering.</li>
+</ul>
+
+<h2 id="relationship-to-current-proteinblender">Relationship to current ProteinBlender</h2>
+
+<p>Source inspection shows useful groundwork:</p>
+
+<ul>
+  <li><code class="language-plaintext highlighter-rouge">core/conformation_library.py</code> stores protein-owned coordinate sets with
+stable IDs and source metadata. <code class="language-plaintext highlighter-rouge">compatible_coordinates()</code> currently requires
+exact atom identities across the complete molecule; <code class="language-plaintext highlighter-rouge">add_coordinates()</code>
+requires a position for every atom.</li>
+  <li><code class="language-plaintext highlighter-rouge">core/structural_alignment.py</code> contains sequence pairing, rigid Kabsch fitting,
+core fitting, explicit chain pairing, and anchor-region support.</li>
+  <li><code class="language-plaintext highlighter-rouge">core/model_morphsets.py</code> captures the protein’s available models as snapshots
+and the existing keyframe UI selects them by identity.</li>
+  <li>The current user workflow in <code class="language-plaintext highlighter-rouge">docs/morphsets.md</code> still requires multiple
+imported models and external alignment. Older state-authoring operators are
+deliberately absent from the registered interface, as checked by
+<code class="language-plaintext highlighter-rouge">tests/integration/test_conformation_library.py</code>.</li>
+</ul>
+
+<p>These are reusable foundations, not a completed authoring feature. Adding or
+editing library states also needs deliberate synchronization of existing
+Morphset snapshots while preserving keys, member controls, and puppet parenting.
+The older research document describes a previous UI that the user rejected;
+its proposed interface should not be treated as a current product requirement.</p>
+
+<h2 id="recommended-scope-and-evaluation">Recommended scope and evaluation</h2>
+
+<p><strong>First milestone:</strong> named state library; add an existing compatible chain
+conformation; explicit chain mapping; rigid alignment to a common reference or
+selected core; clear mismatch feedback; save/reopen; existing Morphset keyframes.</p>
+
+<p><strong>Second milestone:</strong> duplicate and edit states through domain handles, with
+molecular linkage constraints and geometry checks. Keep it within the same
+state editor. This is a substantial modeling feature with its own validation.</p>
+
+<p>Evaluate with real users on three tasks: a compatible pair, a pair with missing
+residues/alternate locations, and a multichain assembly whose relative geometry
+must survive fitting. Compare completion time, incorrect chain assignments,
+recovery from mismatches, and whether users understand what each keyframe
+selects. Inspect intermediate molecular geometry separately from interface
+usability. Test chain ownership, independent domain timing, puppet transforms,
+undo/cancel, source immutability, and saved-file restoration.</p>
+
+<p>The product hypothesis is that a named state library with direct viewport
+editing makes molecular animation preparation understandable. Test that small
+workflow before expanding into general molecular modeling.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

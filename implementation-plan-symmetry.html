@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Symmetry in ProteinBlender - goals, research notes and proposal | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Symmetry in ProteinBlender - goals, research notes and proposal" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/implementation-plan-symmetry.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/implementation-plan-symmetry.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Symmetry in ProteinBlender - goals, research notes and proposal" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Symmetry in ProteinBlender - goals, research notes and proposal","url":"https://animation-lab.github.io/ProteinBlender/implementation-plan-symmetry.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Symmetry in ProteinBlender - goals, research notes and proposal</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="symmetry-in-proteinblender---goals-research-notes-and-proposal">Symmetry in ProteinBlender - goals, research notes and proposal</h1>
+
+<p>Research response to the meeting notes on symmetry (BioMT, “symmetry builder should only show up if symmetry is present”, “check with Molecular Nodes on symmetry”).
+Everything in the “What we already have” section was verified empirically against Blender 5.2 with the embedded MolecularNodes, not read off the source.</p>
+
+<hr />
+
+<h1 id="part-i---goals">Part I - Goals</h1>
+
+<h2 id="the-goal">The goal</h2>
+
+<p><strong>ProteinBlender can show and animate the real biological assembly of a structure - the capsid, the ring, the filament - not just the asymmetric unit the file happens to contain.
+Where the file does not describe an assembly, the user can build one.</strong></p>
+
+<p>The emphasis on <em>animate</em> is deliberate.
+ChimeraX and Mol* already display assemblies well and we will not beat them at static display.
+Nobody animates assembly formation, that is precisely what ProteinBlender is for, and Finding 4 below shows the machinery for it already runs.</p>
+
+<h2 id="what-we-are-building">What we are building</h2>
+
+<p>Three capabilities, sharing one underlying representation (a list of transform matrices applied as instances).</p>
+
+<p><strong>1. Deposited assemblies.</strong>
+When an imported structure carries a biological assembly containing real symmetry, offer to build it.
+Let the user choose which assembly - entries like 1cd3 carry six - and name what it is (“Icosahedral (I), 60 copies”).
+The controls appear only when the file genuinely describes something beyond the asymmetric unit, per the non-identity test in Finding 5.</p>
+
+<p><strong>2. A generative symmetry builder.</strong>
+Always available, independent of the file.
+Point groups Cn, Dn, T, O and I, plus helical (rise, twist, copy count), applied about a user-specified axis and centre.
+This covers designed assemblies, structures whose deposited assembly is absent or wrong, and filaments the PDB does not describe as such.
+Icosahedral orientation convention is an explicit option, not a hardcoded assumption - see the ChimeraX notes.</p>
+
+<p><strong>3. Assembly animation.</strong>
+A keyframeable assemble/disassemble factor, so a capsid can form on the timeline.
+Optional per-copy stagger so subunits arrive in sequence rather than all at once.
+Composable with the Brownian motion we already ship, so subunits jitter in from solution and lock into the lattice.</p>
+
+<p>Supporting these, a <strong>realize copies</strong> operator that converts instances into real geometry, mirroring ChimeraX’s <code class="language-plaintext highlighter-rouge">copies true</code>, for when a user needs to select, color or simulate subunits individually.</p>
+
+<h2 id="non-goals">Non-goals</h2>
+
+<p>Stating these explicitly because each is a plausible-sounding place to lose months.</p>
+
+<ul>
+  <li><strong>Crystallographic symmetry and unit-cell packing.</strong>
+A different feature for a different audience, as argued in Part II section 1.</li>
+  <li><strong>Symmetry <em>detection</em>.</strong>
+We read the point group from file annotations or from what the user asks for.
+We do not infer symmetry from coordinates - that is a hard problem RCSB solves offline, and their annotations are available to us.</li>
+  <li><strong>Editing or refining assemblies.</strong>
+We build what the file or the user specifies. We do not fit, dock or optimise.</li>
+  <li><strong>Per-copy structural divergence.</strong>
+Every copy is the same geometry under a different transform. Copies that differ internally are out of scope.</li>
+</ul>
+
+<h2 id="definition-of-done">Definition of done</h2>
+
+<p>Concrete and testable.
+Per the repo’s testing rules, expected values come from independent ground truth, never from the code under test.</p>
+
+<ol>
+  <li>Importing 1cd3 as either <code class="language-plaintext highlighter-rouge">.pdb</code> or <code class="language-plaintext highlighter-rouge">.cif</code> and building assembly 1 yields 60 transforms without raising.</li>
+  <li>A monomer (1ubq) shows no deposited-assembly controls, because its only transform is the identity.</li>
+  <li>Applying generative C7 to a monomer produces 7 copies at 360/7 degree intervals, checked against hand-computed positions rather than against our own transform code.</li>
+  <li>Helical with a given rise and twist produces a filament whose measured rise per subunit matches the input.</li>
+  <li>Keyframing the assembly factor 0 to 1 renders frames showing progressive assembly, verified through the existing render-coverage approach rather than by trusting the node graph.</li>
+  <li>The full suite is green on Blender 5.0, 5.1 and 5.2.</li>
+</ol>
+
+<h2 id="phasing">Phasing</h2>
+
+<p>The scope above is large, so it is sequenced to be shippable at each step rather than delivered as one drop.</p>
+
+<ul>
+  <li><strong>Phase 0 - unblock.</strong>
+Fix the PDB assembly parser contract and switch the remote format default to <code class="language-plaintext highlighter-rouge">cif</code>.
+Small, well-understood, has a clean red/green test, and everything else depends on it.</li>
+  <li><strong>Phase 1 - deposited assemblies.</strong>
+Build, assembly selection, the non-identity gating, and the point-group label.</li>
+  <li><strong>Phase 2 - animation.</strong>
+The assemble/disassemble factor, stagger, and Brownian composition.</li>
+  <li><strong>Phase 3 - generative builder.</strong>
+Cn and Dn first, then helical, then the cubic groups T/O/I with orientation conventions.</li>
+  <li><strong>Phase 4 - polish.</strong>
+Realize copies, symmetry axes as renderable objects, contact/range filtering, capsid cutaway.</li>
+</ul>
+
+<p>Phases 0 to 2 deliver the differentiating feature.
+Phase 3 is the largest single chunk of new code and is deliberately sequenced after we have something working end to end.</p>
+
+<h2 id="open-risks">Open risks</h2>
+
+<p>Carried forward from the integration notes in Part II section 5, and worth revisiting at each phase boundary.
+The two that most affect design are that instances are not real geometry, and that a domain edit propagates into every copy.</p>
+
+<hr />
+
+<h1 id="part-ii---research">Part II - Research</h1>
+
+<h2 id="1-two-different-things-are-called-symmetry">1. Two different things are called “symmetry”</h2>
+
+<p>Getting this distinction right up front decides most of the scope.</p>
+
+<p><strong>Biological assembly symmetry (point groups).</strong>
+The biologically meaningful oligomer: the dimer, the ring, the capsid, the filament.
+Stored as <code class="language-plaintext highlighter-rouge">REMARK 350</code> / <code class="language-plaintext highlighter-rouge">BIOMT</code> matrices in legacy PDB files, and as <code class="language-plaintext highlighter-rouge">pdbx_struct_assembly_gen</code> + <code class="language-plaintext highlighter-rouge">pdbx_struct_oper_list</code> in mmCIF.
+Described by point groups: Cn (cyclic), Dn (dihedral), T, O, I (cubic/icosahedral), H (helical), C1 (asymmetric).
+This is what the meeting notes are about, and it is where essentially all of the visual payoff is.</p>
+
+<p><strong>Crystallographic symmetry (space groups).</strong>
+Unit-cell packing from <code class="language-plaintext highlighter-rouge">CRYST1</code> and the space group.
+This is PyMOL’s <code class="language-plaintext highlighter-rouge">symexp</code>, ChimeraX’s <code class="language-plaintext highlighter-rouge">crystalcontacts</code>, Chimera’s “Unit Cell” tool.
+It answers “how did the molecules stack in the crystal”, which is a crystallographer’s question, not a storytelling one.</p>
+
+<p><strong>Recommendation: build the first, skip the second.</strong>
+ProteinBlender’s audience wants a virus capsid or an actin filament, not a unit cell.
+Crystal packing can come later as a small separate tool if anyone asks.</p>
+
+<h2 id="2-how-the-established-viewers-do-it">2. How the established viewers do it</h2>
+
+<h3 id="chimerax---the-sym-command">ChimeraX - the <code class="language-plaintext highlighter-rouge">sym</code> command</h3>
+
+<p>The most complete model, and the one worth borrowing from.</p>
+
+<ul>
+  <li><strong>Deposited assemblies</strong>: <code class="language-plaintext highlighter-rouge">sym #1 assembly 1</code>, or <code class="language-plaintext highlighter-rouge">sym #1 biomt</code> to use the BIOMT records directly.</li>
+  <li><strong>Generative symmetry</strong>, for when no assembly is deposited: cyclic <code class="language-plaintext highlighter-rouge">Cn</code>, dihedral <code class="language-plaintext highlighter-rouge">Dn</code>, tetrahedral <code class="language-plaintext highlighter-rouge">T</code>, octahedral <code class="language-plaintext highlighter-rouge">O</code>, icosahedral <code class="language-plaintext highlighter-rouge">I</code>, helical <code class="language-plaintext highlighter-rouge">H</code> (rise, angle per subunit, copy count), pure translation (<code class="language-plaintext highlighter-rouge">shift</code>), and products of groups multiplied together.</li>
+  <li><strong>Icosahedral orientation conventions</strong> matter and are explicit: <code class="language-plaintext highlighter-rouge">222</code> (default), <code class="language-plaintext highlighter-rouge">2n5</code>, <code class="language-plaintext highlighter-rouge">n25</code>, <code class="language-plaintext highlighter-rouge">2n3</code>, plus rotated <code class="language-plaintext highlighter-rouge">r</code> variants.
+Different databases orient capsids differently, so a builder that hardcodes one convention will silently misplace subunits.</li>
+  <li><strong><code class="language-plaintext highlighter-rouge">copies true|false</code></strong> - the single most transferable idea.
+Copies are either full atomic models or lightweight <em>graphical clones</em>, and the default flips at 12 copies so viral capsids get clones automatically.
+This is exactly Blender’s instances-vs-realized-geometry tradeoff.</li>
+  <li><strong><code class="language-plaintext highlighter-rouge">contact</code> / <code class="language-plaintext highlighter-rouge">range</code> filters</strong> - drop copies that have no atoms within a distance of the original, or whose centres are too far away.
+This is how you show “the local neighbourhood of one capsid protein” instead of the whole shell.</li>
+  <li><strong><code class="language-plaintext highlighter-rouge">surfaceOnly</code></strong> - show only surfaces for the copies, for cheap capsid renders.</li>
+</ul>
+
+<h3 id="mol--rcsb---the-presentation-layer">Mol* / RCSB - the presentation layer</h3>
+
+<p>The “Assembly Symmetry” panel colors subunits by <strong>symmetry cluster</strong> and draws the <strong>symmetry axes and a polyhedral cage</strong> over the assembly.
+RCSB annotates every entry with global symmetry, local symmetry and pseudosymmetry, giving a point group symbol (<code class="language-plaintext highlighter-rouge">C2</code>, <code class="language-plaintext highlighter-rouge">D7</code>, <code class="language-plaintext highlighter-rouge">I</code>) plus subunit stoichiometry.
+That annotation is a ready-made source for a human-readable label in our UI.</p>
+
+<h3 id="pymol">PyMOL</h3>
+
+<p><code class="language-plaintext highlighter-rouge">set assembly, 1</code> before loading gives the biological unit from mmCIF; <code class="language-plaintext highlighter-rouge">symexp</code> covers crystal mates.
+Less to borrow here, but it confirms the same split as above.</p>
+
+<h2 id="3-what-we-already-have-all-verified-in-blender-52">3. What we already have (all verified in Blender 5.2)</h2>
+
+<p>The embedded MolecularNodes contains a complete biological-assembly pipeline that ProteinBlender never turns on.</p>
+
+<ul>
+  <li>Parsers for both formats: <code class="language-plaintext highlighter-rouge">PDBAssemblyParser</code> (REMARK 350/BIOMT) and <code class="language-plaintext highlighter-rouge">CIFAssemblyParser</code> (<code class="language-plaintext highlighter-rouge">pdbx_struct_assembly_gen</code>), in <code class="language-plaintext highlighter-rouge">utils/molecularnodes/entities/molecule/</code>.</li>
+  <li>The parsed transforms are stored as JSON on <code class="language-plaintext highlighter-rouge">obj.mn.biological_assemblies</code>.</li>
+  <li>A data object holds per-chain, per-transform quaternion + translation.</li>
+  <li>A geometry-nodes group splits the molecule into centred per-chain instances and instances them onto the transforms, inserted <strong>last</strong> in the node tree.</li>
+</ul>
+
+<h3 id="finding-1---the-feature-is-switched-off">Finding 1 - the feature is switched off</h3>
+
+<p><code class="language-plaintext highlighter-rouge">build_assembly=False</code> is hardcoded in <code class="language-plaintext highlighter-rouge">proteinblender/core/molecule_manager.py:40</code>.
+That is the “commented out biological unit” from the meeting notes.</p>
+
+<h3 id="finding-2---the-pdb-path-is-broken-and-it-is-our-default">Finding 2 - the PDB path is broken, and it is our default</h3>
+
+<p><code class="language-plaintext highlighter-rouge">PDBAssemblyParser.get_transformations</code> returns <code class="language-plaintext highlighter-rouge">(chain_ids, matrix)</code> <strong>tuples</strong>, while the consumer <code class="language-plaintext highlighter-rouge">array_quaternions_from_dict</code> expects <strong>dicts</strong> with <code class="language-plaintext highlighter-rouge">chain_ids</code> / <code class="language-plaintext highlighter-rouge">matrix</code> / <code class="language-plaintext highlighter-rouge">pdb_model_num</code> keys.
+<code class="language-plaintext highlighter-rouge">CIFAssemblyParser</code> returns the correct dict form.
+The embedded snapshot is mid-refactor: mmCIF was updated, PDB was not, and the abstract docstring in <code class="language-plaintext highlighter-rouge">assembly.py</code> still documents the old tuple contract.</p>
+
+<p>Verified end to end:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Path</th>
+      <th>Result</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">.pdb</code> + <code class="language-plaintext highlighter-rouge">build_assembly=True</code></td>
+      <td><code class="language-plaintext highlighter-rouge">TypeError: list indices must be integers or slices, not str</code></td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">.cif</code> + <code class="language-plaintext highlighter-rouge">build_assembly=True</code></td>
+      <td>Builds correctly, <code class="language-plaintext highlighter-rouge">Assembly &lt;name&gt;</code> node group created</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>This is a real defect in the repo source, not a stale installed copy - the installed and repo files are byte-identical.</p>
+
+<p><strong>And <code class="language-plaintext highlighter-rouge">remote_format</code> defaults to <code class="language-plaintext highlighter-rouge">'pdb'</code></strong> (<code class="language-plaintext highlighter-rouge">properties/protein_props.py:174</code>).
+So the default import path is the broken one, and simply flipping <code class="language-plaintext highlighter-rouge">build_assembly=True</code> would ship a crash.</p>
+
+<h3 id="finding-3---scale-is-a-non-issue">Finding 3 - scale is a non-issue</h3>
+
+<p>Built the icosahedral capsid 1cd3 (60 transforms) through the CIF path:</p>
+
+<ul>
+  <li>build time <strong>1.6 s</strong></li>
+  <li>base mesh <strong>9,755 vertices - atoms stored once</strong>, not duplicated 60 times</li>
+  <li><strong>420 instances</strong> (60 transforms x 7 chains)</li>
+  <li>depsgraph evaluation effectively instant</li>
+</ul>
+
+<p>Instancing is the right primitive and it comfortably handles capsids.
+This is the same call ChimeraX makes with graphical clones.</p>
+
+<h3 id="finding-4---we-get-an-assembledisassemble-animation-almost-for-free">Finding 4 - we get an assemble/disassemble animation almost for free</h3>
+
+<p>The assembly node exposes <code class="language-plaintext highlighter-rouge">Rotation</code>, <code class="language-plaintext highlighter-rouge">Translation</code> and <code class="language-plaintext highlighter-rouge">assembly_id</code> inputs.
+The <strong><code class="language-plaintext highlighter-rouge">Rotation</code> factor is a working 0 -&gt; 1 assembly control</strong>, verified by measuring instance positions on 1cd3:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Rotation</th>
+      <th>Unique instance positions</th>
+      <th>Mean radius</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>0.0</td>
+      <td>7 (collapsed onto the asymmetric unit)</td>
+      <td>0.311</td>
+    </tr>
+    <tr>
+      <td>0.5</td>
+      <td>420</td>
+      <td>1.077</td>
+    </tr>
+    <tr>
+      <td>1.0</td>
+      <td>420 (full shell)</td>
+      <td>1.386</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Keyframing that one value animates a capsid assembling from a single subunit.</p>
+
+<p>The <code class="language-plaintext highlighter-rouge">Translation</code> factor is a no-op <em>for 1cd3 specifically</em> - that entry’s BIOMT operators are pure rotations with an all-zero translation column, so there is nothing for it to scale.
+It is not a bug; it will matter for assemblies whose operators carry real translations.</p>
+
+<h3 id="finding-5---is-symmetry-present-is-subtler-than-it-looks">Finding 5 - “is symmetry present” is subtler than it looks</h3>
+
+<p>The meeting note says the builder should only appear when symmetry is present.
+Presence of an assembly record is <strong>not</strong> a usable test.
+All four of our offline fixtures (1ubq, 1aki, 4hhb, 1atn) contain a <code class="language-plaintext highlighter-rouge">REMARK 350</code> assembly with exactly <strong>one identity transform</strong> - the assembly is just the asymmetric unit.</p>
+
+<p>Gating on “has assemblies” would show the builder on every monomer and have it do nothing.
+The correct test is <strong>“has at least one non-identity transform”</strong>, i.e. applying the assembly actually creates geometry that is not already there.
+Legacy PDB format also cannot represent a large capsid at all (99,999 atom and 62 chain ceilings), which is an independent reason to move to mmCIF.</p>
+
+<h2 id="4-proposal">4. Proposal</h2>
+
+<h3 id="tier-1---make-deposited-assemblies-work">Tier 1 - make deposited assemblies work</h3>
+
+<ol>
+  <li>Fix <code class="language-plaintext highlighter-rouge">PDBAssemblyParser.get_transformations</code> to return the dict form, and correct the stale contract docstring in <code class="language-plaintext highlighter-rouge">assembly.py</code> so both parsers agree.</li>
+  <li>Switch the <code class="language-plaintext highlighter-rouge">remote_format</code> default from <code class="language-plaintext highlighter-rouge">pdb</code> to <code class="language-plaintext highlighter-rouge">cif</code>.
+Needed for assemblies, needed for large structures, and the modern default anyway.</li>
+  <li>Expose “Build biological assembly” as an import option and as a toggle in the molecule panel, gated on the non-identity-transform test from Finding 5.</li>
+  <li>Show the assembly identity in the UI - point group and stoichiometry, e.g. “Icosahedral (I), 60 copies”, optionally enriched from RCSB’s symmetry annotations.</li>
+</ol>
+
+<h3 id="tier-2---animate-it-this-is-where-we-beat-the-other-tools">Tier 2 - animate it (this is where we beat the other tools)</h3>
+
+<p>ChimeraX and Mol* <em>display</em> assemblies.
+Nobody animates them well, and animation is what ProteinBlender is for.</p>
+
+<ul>
+  <li><strong>Self-assembly animation</strong> - keyframe the <code class="language-plaintext highlighter-rouge">Rotation</code> factor 0 -&gt; 1. Already works today.</li>
+  <li><strong>Staggered assembly</strong> - subunits arriving in sequence rather than all at once, driven by a per-instance delay derived from <code class="language-plaintext highlighter-rouge">transform_id</code>. More interesting than the uniform version and a genuinely new capability.</li>
+  <li><strong>Compose with Brownian motion</strong> - subunits jitter in from solution and lock into the lattice. This combines two features we already own and is the single most compelling demo I can imagine for the add-on.</li>
+  <li><strong>Explode / implode</strong> for showing subunit interfaces.</li>
+</ul>
+
+<h3 id="tier-3---the-generative-symmetry-builder">Tier 3 - the generative symmetry builder</h3>
+
+<p>For designed assemblies, structures with no deposited assembly, and teaching.
+Mirror ChimeraX’s vocabulary: Cn, Dn, T, O, I, and helical.</p>
+
+<p><strong>Helical deserves priority</strong> - filaments (actin, microtubules, amyloid) are rise + twist + copy count, they are visually spectacular, and they fit the vocabulary of the DNA helix and membrane builders we already ship.</p>
+
+<p>Note the UI consequence: a <em>generative</em> builder is a construction tool and should always be available, whereas the <em>deposited assembly</em> controls are the part that should be conditional on the file.
+That resolves the ambiguity in the meeting note.</p>
+
+<p>If we implement icosahedral generation, follow ChimeraX and make the orientation convention an explicit option rather than a hardcoded assumption.</p>
+
+<h3 id="tier-4---visualisation">Tier 4 - visualisation</h3>
+
+<ul>
+  <li><strong>Symmetry axes as real objects</strong> (Mol* style) - the C5/C3/C2 axes of an icosahedron. Excellent for figures and teaching, and trivially renderable once they are Blender objects.</li>
+  <li><strong>Color by symmetry cluster / transform id.</strong></li>
+  <li><strong>Contact and range filtering</strong>, per ChimeraX - show only the subunits touching a chosen one.</li>
+  <li><strong>Capsid cutaway</strong> - hide a hemisphere to reveal the interior. This is <em>the</em> canonical virus figure and is natural in Blender.</li>
+</ul>
+
+<h2 id="5-integration-risks-worth-deciding-early">5. Integration risks worth deciding early</h2>
+
+<ul>
+  <li><strong>Instances are not real geometry.</strong>
+Per-copy selection, per-copy color and physics will not work on them.
+Mirror ChimeraX’s <code class="language-plaintext highlighter-rouge">copies true</code> with a “Realize copies” operator for when a user needs to treat subunits individually.</li>
+  <li><strong>Domain edits propagate to every copy.</strong>
+The assembly node is inserted last, so upstream domain masks and colors flow into all instances - almost certainly the behaviour we want, but it means a domain pivot moves that chain in all 60 copies.
+Worth confirming that is the intended semantics before building UI on top of it.</li>
+  <li><strong>The transforms data object is an extra <code class="language-plaintext highlighter-rouge">bpy</code> object</strong> that <code class="language-plaintext highlighter-rouge">scene_manager</code> does not currently know about.
+It needs to be tracked for delete and undo/redo alongside the molecule.</li>
+  <li><strong>Per-chain centred instances interact with the pivot rules</strong> in <code class="language-plaintext highlighter-rouge">core/domain_space.py</code>.
+Any code reading assembly-instanced coordinates must respect the existing “never <code class="language-plaintext highlighter-rouge">matrix_world @ co</code>” rule.</li>
+</ul>
+
+<h2 id="6-suggested-next-step">6. Suggested next step</h2>
+
+<p>Tier 1 item 1 is a small, well-understood fix with a clear red/green test available (build the assembly from a <code class="language-plaintext highlighter-rouge">.pdb</code> fixture and assert it does not raise), and it unblocks everything else.
+Doing that plus the <code class="language-plaintext highlighter-rouge">cif</code> default turns a crash into a working feature, after which the animation work in Tier 2 is mostly UI over machinery that already runs.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

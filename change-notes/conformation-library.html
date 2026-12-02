@@ -1,0 +1,251 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Conformation library and browser | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Conformation library and browser" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/change-notes/conformation-library.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/change-notes/conformation-library.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Conformation library and browser" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Conformation library and browser","url":"https://animation-lab.github.io/ProteinBlender/change-notes/conformation-library.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Conformation library and browser</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="conformation-library-and-browser">Conformation library and browser</h1>
+
+<p>Branch: <code class="language-plaintext highlighter-rouge">feat/conformation-library</code>, based on <code class="language-plaintext highlighter-rouge">demo/weekly-improvements</code>.</p>
+
+<p>The browser and morph dialogs have since been consolidated. See the
+<a href="/ProteinBlender/change-notes/unified-morph.html">current unified Morph demo notes</a> for the interface to demonstrate.
+The notes below record the earlier library and compact-browser revisions.</p>
+
+<p>One protein owns a library of named coordinate sets. Its <strong>conformations icon</strong>
+opens a compact popup scoped to that protein. The icon appears only on protein
+rows with multiple states; it has no text label. Switching states preserves the
+playhead, transforms, styling, and domain layout. The library supplies two
+endpoints to the existing independent morph workflow.</p>
+
+<p><img src="/ProteinBlender/images/conformation-browser.png" alt="Compact conformation popup with Apply and morph controls" /></p>
+
+<h2 id="demo">Demo</h2>
+
+<ol>
+  <li>Import <strong>1D3Z</strong> from PDB, or the bundled <code class="language-plaintext highlighter-rouge">tests/data/1d3z.pdb.gz</code>. Its Outliner
+row has a conformations icon. A single-state protein such as <strong>1UBQ</strong> has none.</li>
+  <li>Click the icon. Choose <strong>Model 8</strong> and click <strong>Apply</strong>. The popup remains open;
+<strong>Showing</strong> updates to Model 8 and the current scene frame remains unchanged.</li>
+  <li>Choose <strong>Morph to → Model 1</strong>, then <strong>Create Morph…</strong>. Set frames <strong>10 → 30</strong>,
+enable Return to start at <strong>50</strong>, and enable Repeat breathing cycle. Create
+the morph. Its independent Outliner entry has no children; its pencil opens
+playback.</li>
+  <li>For comparison, reopen the protein popup and expand <strong>Alignment &amp; comparison</strong>.
+Choose Reference Model 1 and Stable core. Enable the transparent reference and
+orange motion markers, set the threshold to <strong>0.5 Å</strong>, then <strong>Apply</strong>. Use
+Cartoon representation to see the markers clearly.</li>
+  <li><strong>Library tools</strong> reveals renaming, provenance, Add from File/PDB, Capture Pose,
+and Extract as Protein. Extraction places the copy at the same location; move
+it for side-by-side use.</li>
+  <li><strong>Apply &amp; Close</strong> commits pending view fields. Cancel/Escape keeps earlier
+Apply results and discards pending view fields. Either exit removes temporary
+comparison helpers. Optional sections start collapsed when reopened.</li>
+  <li>Save and reopen. Named coordinate sets, including inactive ones, are stored in
+the <code class="language-plaintext highlighter-rouge">.blend</code> without needing the input file.</li>
+</ol>
+
+<h2 id="popup-simplification">Popup simplification</h2>
+
+<p>The everyday interface now contains one state selector, Apply, and a morph
+destination. Alignment, comparison, and library management remain available in
+collapsed sections. The persistent panel beneath the Outliner, duplicate browsing
+controls, and separate Set as Start/End buttons were removed from the interface.
+The selected conformation and Morph to now define the animation endpoints.
+Apply and Apply &amp; Close follow the Lighting dialog’s committed-change behavior.
+Invalid alignment restores the previously applied view and settings together.
+A failed confirmation also removes temporary comparison helpers when it closes.</p>
+
+<h2 id="implementation-notes">Implementation notes</h2>
+
+<ul>
+  <li>Coordinate meshes belong to the protein controller and are referenced through
+persistent Blender properties. Domain objects share the live atom mesh but
+do not inherit their own libraries. Protein duplication can share immutable
+coordinate sets safely; extraction creates a one-state library.</li>
+  <li>MolecularNodes’ implicit frame animation is bypassed when an ensemble enters
+the library. Browsing and explicit morph animation have separate timing.</li>
+  <li>Every state aligns to the selected immutable reference. Revisiting a model
+does not accumulate alignment drift.</li>
+  <li>Comparison helpers follow native chain/domain transforms, preserve source
+materials, and stay out of renders and the PB Outliner. Captured pose states
+compensate for existing domain transforms when displayed.</li>
+  <li>Added-file batches require exact atom identities, including ligands. Atom
+order may differ. A mismatch reports missing/additional atoms before changing
+the library; separate imports retain the existing partial-match morph route.</li>
+  <li>PDB/mmCIF experiment metadata identifies NMR ensembles. Legacy assembly
+filenames identify simultaneous copies. Ambiguous local model records need
+an explicit interpretation in the import dialog.</li>
+  <li>The new badge exposed Outliner layout stretching. Right-aligned controls
+preserve equal total widths for solid and mixed-color swatches.</li>
+  <li>A partial morph’s surrounding context uses its chosen start state, even when
+a different model is currently displayed in the browser.</li>
+</ul>
+
+<h2 id="verification">Verification</h2>
+
+<p>Popup revision checks cover targeting the clicked protein while another protein
+is active; applying exact coordinates; rejecting invalid alignment without
+partial changes; icon visibility; compact and expanded layouts; Apply remaining
+open; Cancel preserving applied changes and discarding pending fields; Apply &amp;
+Close; cleanup; and opening a morph dialog from the popup.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Popup revision validation</th>
+      <th>Result</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Blender 5.2: library, morph, and repository contracts</td>
+      <td>44 passed; one network test excluded</td>
+    </tr>
+    <tr>
+      <td>Blender 5.1: conformation library</td>
+      <td>13 passed; one network test excluded</td>
+    </tr>
+    <tr>
+      <td>Blender 5.2: focused foreground popup workflow</td>
+      <td>31 scenarios passed</td>
+    </tr>
+    <tr>
+      <td>Blender 5.2: final library and repository contracts, including failed-confirmation cleanup</td>
+      <td>23 passed; one network test excluded</td>
+    </tr>
+    <tr>
+      <td>Final deployed build: full foreground UI, Blender 5.1 normal profile</td>
+      <td>109/109 scenarios passed</td>
+    </tr>
+    <tr>
+      <td>Final deployed build: full foreground UI, Blender 5.2 normal profile</td>
+      <td>109/109 scenarios passed</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>The following matrix records the original library implementation.</p>
+
+<p>Regression coverage includes deposited PDB/mmCIF ensembles, a legacy assembly,
+ambiguous imports, raw coordinate endpoints, rendered atom geometry, fixed
+alignment references, invalid anchors, comparison cleanup, named endpoints,
+breathing cycles, append rejection, pose capture, extraction, and deletion.
+Foreground scenarios exercise the Outliner icon, popup, Apply/Cancel/confirmation,
+collapsed tools, undo/redo, and nested morph dialog.
+The save/reopen lane checks every stored coordinate mesh and switches states
+again after reconstructing the scene in a fresh process.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Validation</th>
+      <th>Result</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Blender 5.2: affected integration suites, all save/reopen cases, persistence and repository contracts</td>
+      <td>112 passed; one network test excluded</td>
+    </tr>
+    <tr>
+      <td>Blender 5.2: final library and existing morph tests, including PDB downloads and partial-region context</td>
+      <td>34 passed</td>
+    </tr>
+    <tr>
+      <td>Blender 5.1: conformation integration and save/reopen cases</td>
+      <td>37 passed</td>
+    </tr>
+    <tr>
+      <td>Blender 5.0: library compatibility and PDB download path</td>
+      <td>11 passed</td>
+    </tr>
+    <tr>
+      <td>Final installed build: foreground UI, Blender 5.1 normal profile</td>
+      <td>94/94 scenarios passed</td>
+    </tr>
+    <tr>
+      <td>Final installed build: foreground UI, Blender 5.2 normal profile</td>
+      <td>94/94 scenarios passed</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>The broader Blender 5.2 run emitted the same Windows access-violation diagnostics
+inside pytest’s environment-variable bookkeeping documented in the earlier
+<a href="/ProteinBlender/change-notes/verification.html">verification notes</a>. It continued to completion with exit code
+zero and all 112 tests passing. The final focused run completed
+without those diagnostics. The 5.1 and 5.0 runs also completed without them.</p>
+
+<p>The final code was deployed and byte-verified in all six local addon copies
+(legacy and extension installations for Blender 5.0, 5.1, and 5.2). Validation
+uses fresh normal-profile windows; an already-running user session needs a
+restart to load the new code. No user session was closed.</p>
+
+<h2 id="scope">Scope</h2>
+
+<p>This release provides browsing and two-state morph creation. Ordered multi-state
+sequence editing remains a follow-up. NMR model numbering supplies no motion
+timing. Morph interpolation remains illustrative and can distort intermediate
+atomic geometry. Comparison markers show backbone displacement; use Cartoon to
+see them clearly. Exact file/PDB append and sequence-based partial morph matching
+are deliberately different operations, with their compatibility rules visible
+in the relevant error message.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Morphsets | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Morphsets" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/morphsets.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/morphsets.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Morphsets" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Morphsets","url":"https://animation-lab.github.io/ProteinBlender/morphsets.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Morphsets</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="morphsets">Morphsets</h1>
+
+<p>A <strong>Morphset</strong> identifies the chains/domains that change shape together.
+<strong>Keyframes</strong> choose their model and the frame at which they reach it.
+The available models come from the imported protein; you do not define
+Start/End pairs or add individual morphs.</p>
+
+<h2 id="create-a-morphset">Create a Morphset</h2>
+
+<ol>
+  <li>Import a protein containing multiple conformation models, such as <strong>1D3Z</strong>.</li>
+  <li>Check its chains/domains in the PB Outliner, or choose them in the next dialog.</li>
+  <li>In <strong>Builders</strong>, click <strong>Create Morphset</strong>, below <strong>Create New Assembly</strong>.</li>
+  <li>Choose the protein, check the members, and give the Morphset a name.</li>
+  <li>Click <strong>OK</strong>. The Morphset appears <strong>under that protein</strong>, with the selected
+chains/domains beneath it. Its models are immediately available in keyframes.</li>
+</ol>
+
+<h3 id="a-morph-or-trajectory-file-is-grouped-for-you">A morph or trajectory file is grouped for you</h3>
+
+<p>A morph saved from ChimeraX, or any file whose models do not say what they are, can be imported any way you like: <strong>Import Local File</strong>, File &gt; Import, or dragging it onto Blender.
+It is read as states (as if you chose <strong>States for Morphsets</strong> under <strong>Multiple models in the file</strong>), and ProteinBlender makes the Morphset for you, named after the protein (for example <strong>morph conformations</strong>), with every chain as a member.
+Its models are ready to choose in keyframes, so you can skip steps 2 to 5.
+Use <strong>Edit Morphset</strong> to rename it or change its members.</p>
+
+<p><strong>Detect from file</strong> reads an NMR ensemble such as 1D3Z as states too, but makes no Morphset, so you can split domains before grouping them.</p>
+
+<p>Members in one Morphset use the same model and timing. Use separate Morphsets
+for chains/domains that need independent timing. Each member can belong to one
+Morphset; selecting a chain and an overlapping domain is not allowed.</p>
+
+<p>The dialog explains unavailable members. This workflow requires at least two
+imported models, matching atom identities, and valid coordinates for the selected
+members. Puppet-controlled members must be removed from their puppet first.
+ProteinBlender preserves the supplied coordinates; prepare alignment externally.
+Adding or authoring new states is outside this workflow.</p>
+
+<h2 id="choose-a-model-at-each-keyframe">Choose a model at each keyframe</h2>
+
+<ol>
+  <li>Go to a frame and click <strong>Create/Edit Keyframe</strong>.</li>
+  <li>Check the Morphset’s row and select its model.</li>
+  <li>Confirm, then repeat at another frame.</li>
+</ol>
+
+<p>For <strong>1D3Z</strong>, one Morphset can use:</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Frame</th>
+      <th>Model</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>1</td>
+      <td>Model 1</td>
+    </tr>
+    <tr>
+      <td>50</td>
+      <td>Model 3</td>
+    </tr>
+    <tr>
+      <td>75</td>
+      <td>Model 8</td>
+    </tr>
+    <tr>
+      <td>100</td>
+      <td>Model 9</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>The chain interpolates directly between these choices, including Model 3 to
+Model 8 between frames 50 and 75. Intermediate model numbers are not visited
+unless you key them. The dialog shows the previous and next keys for a checked
+Morphset. Creating keys in a different order produces the same animation.</p>
+
+<ul>
+  <li>Before the first key and after the last key, the endpoint model holds.</li>
+  <li>One key holds one model. Two different keyed models create a transition.</li>
+  <li>To pause, key the same model at two frames.</li>
+  <li>To reverse, choose an earlier model at a later frame.</li>
+  <li>Edit a key to change its model; remove it to interpolate between its neighbors.</li>
+  <li>An unchecked row leaves that Morphset’s existing animation alone.</li>
+</ul>
+
+<p>The eye controls visibility at that frame. Expand the arrow to control individual
+members. Visibility changes at the keyed frame and holds until its next key.
+The keyframe checkbox records animation; it does not hide or show the protein.</p>
+
+<h2 id="cycle-through-conformations">Cycle through conformations</h2>
+
+<p>In <strong>Create/Edit Keyframe</strong>, check the Morphset and click <strong>Cycle through
+Conformations</strong> beside it. Choose the Morphset, start and end frames, and the
+number of frames between keys. <strong>In order, repeating</strong> loops through the models;
+<strong>Random</strong> chooses a model at each position. The random seed makes a sequence
+repeatable.</p>
+
+<p>For example, frames 1–200 with a spacing of 5 create keys at 1, 6, 11, …, 196.
+The end frame is included only when the spacing lands on it. <strong>Keep existing
+keys</strong> preserves manually authored keys. <strong>Replace keys in range</strong> replaces only
+this Morphset’s keys within the chosen interval. Keys outside it and other
+Morphsets are preserved.</p>
+
+<p>Generated keys are ordinary editable Morphset keys and the whole operation can
+be undone. You can move, scale, duplicate, or delete the timeline keys, then add
+another Morphset key without restoring their former frame numbers. Move the
+Morphset’s control and geometry keys together when retiming the animation.</p>
+
+<h2 id="edit-or-remove-a-morphset">Edit or remove a Morphset</h2>
+
+<p>Each child chain/domain keeps its <strong>color swatch</strong>, <strong>Edit Pivot</strong> control,
+<strong>Edit</strong> pencil, <strong>Select</strong> checkbox, and <strong>eye</strong>. The swatch recolors the chain
+directly. Edit Pivot places its rotation origin without moving the atoms; the
+pivot survives keyframe edits, membership changes, and save/reopen.
+Edit changes its name, color, and representation, including its animated
+geometry. Select targets that visible geometry. The Outliner eye hides the member
+in the viewport and render across the timeline; showing it again restores its
+keyframed visibility without changing the keys.</p>
+
+<p>Right-click a Morphset for <strong>Edit</strong>, which opens its name and membership dialog.
+The menu omits Blender’s property-editing commands (drivers, keyframes, and
+defaults); Blender still supplies its standard Online Manual link.</p>
+
+<p>Its Outliner pencil edits the name and members. Membership changes apply to all
+its existing keyframes. Remaining members keep their visibility keys; newly added
+members follow the group’s visible/hidden state. Removed members return to their
+protein. Models and keyed times retain their identities.</p>
+
+<p>Moving the parent protein moves the Morphset. Protein style and temperature-motion
+controls apply to its animated members. Removing the Morphset removes its shape
+animation and restores its members to the protein, or releases them into their
+puppet when the Morphset belongs to one. Undo restores the Morphset and
+its keys. Membership, snapshots, hierarchy, and animation save in the <code class="language-plaintext highlighter-rouge">.blend</code>.</p>
+
+<p>Existing projects using the older morph-pair format retain their saved states
+and animation. Those states remain selectable in Create/Edit Keyframe. New
+Morphsets use the member-and-model workflow described here.</p>
+
+<h2 id="use-a-morphset-in-a-puppet">Use a Morphset in a puppet</h2>
+
+<p>Select the whole Morphset in the PB Outliner and click <strong>Create New Puppet</strong>,
+or add it using an existing puppet’s <strong>Edit</strong> pencil. You can combine several
+Morphsets with ordinary chains and domains. The puppet controls their placement;
+each Morphset’s model is still chosen separately in <strong>Create/Edit Keyframe</strong>.
+See <a href="puppets.html#animate-a-morphset-inside-a-puppet">Protein Puppets</a> for the workflow.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

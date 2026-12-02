@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Morphset Outliner controls | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Morphset Outliner controls" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/change-notes/morphset-outliner-controls.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/change-notes/morphset-outliner-controls.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Morphset Outliner controls" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Morphset Outliner controls","url":"https://animation-lab.github.io/ProteinBlender/change-notes/morphset-outliner-controls.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Morphset Outliner controls</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="morphset-outliner-controls">Morphset Outliner controls</h1>
+
+<p>Morphset child chains/domains have Edit, Select and eye controls. Edit opens
+name, color and representation settings and applies appearance changes to the
+animated output as well as the source. Appearance persists when keys regenerate
+that output. Select targets the animated output.</p>
+
+<p>The eye overrides visibility across the timeline in both viewport and render.
+It retains the visibility stored in the keyframes; showing the member restores
+those choices. The override survives save/reopen and key edits. Removing the
+Morphset releases the override while retaining the current manual visibility,
+so ordinary chain controls work again.</p>
+
+<p>The Morphset row’s right-click menu supplies only Edit, targeting the hovered
+Morphset even when another row is active. A read-only UIList cursor suppresses
+Blender’s generic property editing commands. Blender retains its native Online
+Manual link. Other PB row actions remain available.</p>
+
+<h2 id="validation">Validation</h2>
+
+<ul>
+  <li>New/legacy Morphset integration and save/reopen: 35 checks each in Blender
+5.1 and 5.2. Final cleanup changes also passed the 11 model-Morphset tests on
+5.1 and the focused visibility regression on 5.2.</li>
+  <li>Unit and new/legacy Morphset integration suite: 165 passed on 5.2.</li>
+  <li>Real foreground menus and live appearance callbacks: 22 focused UI steps
+passed in a fresh installed 5.1 profile and in a source-backed 5.2 window.</li>
+  <li>The broader UI suite passed all 151 steps in a fresh installed 5.2 profile,
+including the new Outliner checks and existing selection, color, keyframe,
+membership, Undo, style and temperature-motion workflows.</li>
+  <li>All 151 product Python files verified against all six installed copies.</li>
+</ul>
+
+<p>Run the focused UI checks with:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>python tests/run_ui_tests.py <span class="nt">--normal-profile</span> <span class="nt">--scenario</span> morph-outliner <span class="nt">--blender</span> <span class="s1">'&lt;blender&gt;'</span>
+</code></pre></div></div>
+
+<h2 id="chain-color-and-pivot-follow-up">Chain color and pivot follow-up</h2>
+
+<p>The child row also has its original color swatch and Edit Pivot button. The
+swatch updates both source and animated geometry, and stays synchronized with
+the parent protein and member editor. The pivot tool targets the displayed
+chain, preserves its atom positions, and keeps the chosen origin through key
+edits, member reordering, and save/reopen. First/Center/Last presets read the
+current interpolated model. Source pivots stay synchronized for returning the
+chain to its protein.</p>
+
+<p>The missing controls were reproduced before product changes: the swatch test
+failed, and both keyed/unkeyed pivot operations returned CANCELLED. After the
+fix, 86 related integration tests passed on Blender 5.2, and the four focused
+cases also passed on 5.0 and 5.1. Save/reopen passed on 5.1 and 5.2; the latter
+also covered legacy Morphsets with temperature motion. The snapshot comparison
+now refreshes Blender’s cached transforms for hidden animated outputs through
+the dependency graph, restoring visibility before sampling. No persistent
+fields or transform differences were excluded.</p>
+
+<p>All 152 product Python files were verified in all six installed copies.
+Fresh installed-profile UI verification passed 36 focused steps on Blender 5.1
+and 165 broader steps on Blender 5.2, including actual swatch/pivot clicks and
+geometry checks after adding another key. Both runs exited without Python
+tracebacks or draw errors.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

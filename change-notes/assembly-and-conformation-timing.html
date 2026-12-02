@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en-US">
+  <head>
+    <meta charset="UTF-8">
+
+<!-- Begin Jekyll SEO tag v2.8.0 -->
+<title>Assemblies and conformation timing | ProteinBlender Documentation</title>
+<meta name="generator" content="Jekyll v3.9.5" />
+<meta property="og:title" content="Assemblies and conformation timing" />
+<meta property="og:locale" content="en_US" />
+<meta name="description" content="Create stunning protein visualizations and animations in Blender" />
+<meta property="og:description" content="Create stunning protein visualizations and animations in Blender" />
+<link rel="canonical" href="https://animation-lab.github.io/ProteinBlender/change-notes/assembly-and-conformation-timing.html" />
+<meta property="og:url" content="https://animation-lab.github.io/ProteinBlender/change-notes/assembly-and-conformation-timing.html" />
+<meta property="og:site_name" content="ProteinBlender Documentation" />
+<meta property="og:type" content="website" />
+<meta name="twitter:card" content="summary" />
+<meta property="twitter:title" content="Assemblies and conformation timing" />
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"WebPage","description":"Create stunning protein visualizations and animations in Blender","headline":"Assemblies and conformation timing","url":"https://animation-lab.github.io/ProteinBlender/change-notes/assembly-and-conformation-timing.html"}</script>
+<!-- End Jekyll SEO tag -->
+
+    <link rel="preconnect" href="https://fonts.gstatic.com">
+    <link rel="preload" href="https://fonts.googleapis.com/css?family=Open+Sans:400,700&display=swap" as="style" type="text/css" crossorigin>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#157878">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
+    <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
+
+<!-- Setup Google Analytics -->
+
+
+
+<!-- You can set your favicon here -->
+<!-- link rel="shortcut icon" type="image/x-icon" href="/ProteinBlender/favicon.ico" -->
+
+<!-- end custom head snippets -->
+
+  </head>
+  <body>
+    <a id="skip-to-content" href="#content">Skip to the content.</a>
+
+    <header class="page-header" role="banner">
+      <h1 class="project-name">Assemblies and conformation timing</h1>
+      <h2 class="project-tagline">Create stunning protein visualizations and animations in Blender</h2>
+      
+        <a href="https://github.com/Animation-Lab/ProteinBlender" class="btn">View on GitHub</a>
+      
+      
+    </header>
+
+    <main id="content" class="main-content" role="main">
+      <h1 id="assemblies-and-conformation-timing">Assemblies and conformation timing</h1>
+
+<p>September 25, 2026. Implements the assembly and Morphset feedback from the team channel.</p>
+
+<h2 id="changes">Changes</h2>
+
+<ul>
+  <li><strong>Create New Assembly</strong> opens on <strong>PDB-defined Assembly</strong> when definitions
+are available. It includes all six 1STM definitions, preserves deposited
+descriptions, and keeps the chosen entry through Apply and dialog reopening.</li>
+  <li>Blender invokes the dialog’s <code class="language-plaintext highlighter-rouge">check()</code> before its enum update callback.
+Synchronizing from the old assembly ID during that check was resetting a
+freshly selected entry. The picker value now wins during UI checks.</li>
+  <li>Deposited transformations retain their chain lists. Identity-only assemblies
+can select a chain subset, and each chain receives only its own transformations.
+Description and label-to-author chain metadata are stored with the protein.
+Older projects without that metadata need a fresh structure import to acquire
+the deposited descriptions.</li>
+  <li><strong>Assembly progress</strong> and <strong>Copy delay</strong> replace the ambiguous labels. The
+Assembly Controls popup explains the endpoints and why delay changes motion
+between them.
+Maximum delay now completes every placement at progress 1.</li>
+  <li><strong>Realize Copies</strong> preserves each source chain’s evaluated placement and pivot,
+including intermediate progress and delay, instead of reusing the first
+chain’s placement offsets for every source.</li>
+  <li>Morphset key timing follows Blender’s editable curves. State and visibility
+records travel with those keys through moves, scaling, duplication and
+deletion; subsequent key edits no longer restore obsolete frame numbers.
+Older saved state curves are upgraded when edited. Unrelated transform
+animation on the Morphset controller is preserved.</li>
+  <li><strong>Cycle through Conformations</strong> creates editable keys using start/end frames,
+spacing, sequential repetition or seeded random selection. Existing keys can
+be kept or replaced within the chosen range. It is available beside a checked
+Morphset in Create/Edit Keyframe, and supports undo/redo.</li>
+</ul>
+
+<h2 id="verification">Verification</h2>
+
+<p>The bundled <a href="../../tests/data/assembly-fixtures.md">1STM fixture</a> supplies an
+offline reproduction of the deposited assembly definitions.
+<code class="language-plaintext highlighter-rouge">tests/integration/test_feedback_regressions.py</code> checks chain placements,
+realization, animation retiming, cycling, legacy keys, metadata persistence,
+and whole-protein assemblies without separate domain objects.</p>
+
+<p>The final Blender 5.2 combined assembly and Morphset run passed <strong>160 tests</strong>.
+A separate symmetry dialog/builder/realization/cutaway/bend run passed <strong>84
+tests</strong> (with some dialog coverage shared between those runs). The focused
+Blender 5.1 regressions also passed, including both updated legacy-retiming cases.</p>
+
+<p>The real-dialog scenario passed <strong>48 steps each in Blender 5.1 and 5.2</strong>,
+including mouse selection of assembly entries, Apply, confirm, reopen, Cancel,
+assembly sliders, cycling confirmation, and undo/redo. Run it with:</p>
+
+<div class="language-sh highlighter-rouge"><div class="highlight"><pre class="highlight"><code>python tests/run_ui_tests.py <span class="nt">--blender</span> /path/to/blender <span class="nt">--scenario</span> assembly-conformations
+</code></pre></div></div>
+
+<p>Blender 5.0’s existing dependency environment fails the harness preflight with
+DLL import errors in MDAnalysis and starfile. No result is claimed for 5.0.
+The initial checks used the source tree. Following the installed-copy mismatch,
+both normal Blender 5.2 add-on locations were updated, with all 154 Python files
+verified against the source. The same <strong>48 UI steps passed in a fresh normal
+5.2 profile</strong>, loading the installed legacy add-on and showing assemblies 1–6
+with deposited descriptions. The previous installed copies were backed up;
+preferences and the startup file retained their original hashes. Blender 5.1
+and 5.0 installations were not changed during this follow-up.</p>
+
+<h2 id="disappearing-assemblies-when-changing-source">Disappearing assemblies when changing source</h2>
+
+<p>A second reproduction with <code class="language-plaintext highlighter-rouge">1stm</code> and <code class="language-plaintext highlighter-rouge">1stm_001</code> exposed a separate cleanup
+bug: changing the first protein from generated to deposited symmetry removed
+the second protein’s placement objects because both names matched the same
+prefix. The second assembly then evaluated to no visible geometry.</p>
+
+<p>Assembly point clouds and node groups now carry an explicit owner reference.
+Cleanup follows the assembly’s node references, including the Object Info
+references in older saved builds, and removes only that assembly’s resources.
+In-place operator updates also use exact references so bending one assembly
+cannot move another similarly named protein’s copies.</p>
+
+<p>The regression failed before the fix and passed afterward. The related Blender
+5.2 run passed <strong>102 tests</strong>, including switching/clearing assemblies, older
+saved-build layouts, three molecular representations, copy realization, and
+bend updates. The foreground scenario now starts with two generated 1STM
+assemblies, changes the source through the real dropdown, and verifies the
+second protein’s evaluated atom positions after previews and cancellation.
+All <strong>51 UI steps passed in both source and normal installed Blender 5.2</strong>.
+Both installed 5.2 copies were updated and verified; preferences and the startup
+file were unchanged.</p>
+
+<p>An already affected assembly can be rebuilt by applying its assembly settings
+again; the cleanup bug removed placement data, not the imported protein atoms.</p>
+
+<p>Assembly controls now open from the sliders icon beside the assembly row’s pencil,
+or <strong>Assembly Controls</strong> in that row’s drop-down menu. No selection-dependent
+panel appears. The popup targets the row directly, including when another protein
+is selected, and its live slider edits support Undo.</p>
+
+<p>The installed Blender 5.2 popup workflow passes 35 real UI steps, including
+clicking the icon and row-menu entry, editing both sliders, Undo/Redo, reopening,
+and helical bend controls. Run with <code class="language-plaintext highlighter-rouge">--scenario assembly-controls --normal-profile</code>.</p>
+
+
+      <footer class="site-footer">
+        
+          <span class="site-footer-owner"><a href="https://github.com/Animation-Lab/ProteinBlender">ProteinBlender</a> is maintained by <a href="https://github.com/Animation-Lab">Animation-Lab</a>.</span>
+        
+        <span class="site-footer-credits">This page was generated by <a href="https://pages.github.com">GitHub Pages</a>.</span>
+      </footer>
+    </main>
+  </body>
+</html>

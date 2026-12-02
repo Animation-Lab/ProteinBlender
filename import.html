@@ -25,7 +25,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#157878">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=e402dc733e91e6a662bd1348ab80ceb193017c1f">
+    <link rel="stylesheet" href="/ProteinBlender/assets/css/style.css?v=2bc5bb1f9d7666fd6579c41d822918c94caba0bf">
     <!-- start custom head snippets, customize with your own _includes/head-custom.html file -->
 
 <!-- Setup Google Analytics -->
@@ -65,7 +65,7 @@
 
 <p>ProteinBlender supports importing proteins from:</p>
 <ul>
-  <li>Local PDB or mmCIF files</li>
+  <li>Local PDB or mmCIF files (button, File &gt; Import, or drag and drop)</li>
   <li>RCSB Protein Data Bank (online)</li>
   <li>AlphaFold Database (online)</li>
 </ul>
@@ -73,29 +73,67 @@
 <h2 id="opening-the-importer">Opening the Importer</h2>
 
 <ol>
-  <li>Open Blender and make sure ProteinBlender is installed</li>
-  <li>The ProteinBlender workspace should open automatically</li>
-  <li>Look for the <strong>Importer</strong> panel on the right side</li>
-  <li>If you don’t see it, press <strong>N</strong> in the 3D viewport to open the sidebar</li>
+  <li>Open Blender and make sure ProteinBlender is installed.</li>
+  <li>The <strong>Protein Blender</strong> workspace opens automatically.
+If it does not, choose it from the workspace tabs along the top of the window.</li>
+  <li>The <strong>Protein Import</strong> box is at the top of the Scene Properties editor on the right.
+It has a <strong>Method</strong> menu and an ID field, then two buttons: <strong>Download</strong> and <strong>Import Local File</strong>.</li>
 </ol>
 
 <h2 id="import-from-file">Import from File</h2>
 
-<h3 id="step-by-step">Step-by-Step</h3>
+<p>There are three ways to open a structure file from your computer.</p>
+
+<h3 id="import-local-file-button">Import Local File button</h3>
 
 <ol>
-  <li>In the <strong>Importer</strong> panel, locate the <strong>Import from File</strong> section</li>
-  <li>Click the <strong>folder icon</strong> to browse for a file</li>
-  <li>Navigate to your PDB or mmCIF file</li>
-  <li>Select the file and click <strong>Import</strong></li>
-  <li>Wait for the import to complete (progress shown in bottom left)</li>
+  <li>In the <strong>Protein Import</strong> box, click <strong>Import Local File</strong>.</li>
+  <li>Blender’s file browser opens.
+Navigate to your PDB or mmCIF file.</li>
+  <li>Click the file, then click <strong>Import</strong>.
+Select several files (Ctrl-click or Shift-click) to import them all at once.</li>
+  <li>The protein appears in the 3D viewport and in the <strong>Protein Outliner</strong> panel.</li>
 </ol>
+
+<h3 id="file--import">File &gt; Import</h3>
+
+<p>Choose <strong>File &gt; Import &gt; Protein Structure (.pdb, .cif, .mmcif)</strong>.
+This opens the same file browser as the button.</p>
+
+<h3 id="drag-and-drop">Drag and drop</h3>
+
+<p>Drag one or more structure files from your file manager onto the Blender window.
+They are imported straight away.
+Compressed files (such as <code class="language-plaintext highlighter-rouge">.cif.gz</code>) can’t be dropped.
+Open those with the button or <strong>File &gt; Import</strong>.</p>
+
+<blockquote>
+  <p><strong>Note:</strong> Blender’s own <strong>File &gt; Open</strong> only opens <code class="language-plaintext highlighter-rouge">.blend</code> files.
+Use one of the three routes above for protein structures.</p>
+</blockquote>
+
+<h3 id="importing-the-same-file-twice">Importing the same file twice</h3>
+
+<p>Importing a file that is already loaded adds a second, independent protein.
+The copy is named with a numeric suffix, such as <code class="language-plaintext highlighter-rouge">4hhb_002</code>.</p>
+
+<h3 id="files-with-several-models">Files with several models</h3>
+
+<p>A file that holds several models (for example an NMR ensemble or a molecular dynamics snapshot) needs to be read one of two ways.
+Models that are alternative states of one protein are loaded as states for Morphsets.
+Models that are simultaneous copies forming one assembly are loaded as assembly copies.
+ProteinBlender detects NMR ensembles and <code class="language-plaintext highlighter-rouge">.pdb1</code>-style assembly files by itself.
+Any other multi-model file, such as a morph saved from ChimeraX, is read as states, and a Morphset of all its chains is made for you.
+If its models are really copies drawn together, set <strong>Multiple models</strong> to <strong>Assembly copies</strong> in the file browser’s options panel before clicking <strong>Import</strong>.</p>
 
 <h3 id="supported-file-formats">Supported File Formats</h3>
 
 <ul>
-  <li><strong>.pdb</strong> - Protein Data Bank format</li>
-  <li><strong>.cif</strong> / <strong>.mmcif</strong> - Macromolecular Crystallographic Information File</li>
+  <li><strong>.pdb</strong>, <strong>.ent</strong> - Protein Data Bank format</li>
+  <li><strong>.cif</strong>, <strong>.mmcif</strong>, <strong>.pdbx</strong> - Macromolecular Crystallographic Information File</li>
+  <li><strong>.bcif</strong> - Binary CIF</li>
+  <li><strong>.pdb1</strong>, <strong>.pdb2</strong>, … - biological assembly files from the RCSB (drag and drop covers up to <strong>.pdb30</strong>)</li>
+  <li>Any of these compressed as <strong>.gz</strong></li>
 </ul>
 
 <h2 id="import-from-online-database">Import from Online Database</h2>
@@ -103,10 +141,10 @@
 <h3 id="from-rcsb-pdb">From RCSB PDB</h3>
 
 <ol>
-  <li>In the <strong>Importer</strong> panel, find the <strong>Import from PDB</strong> section</li>
-  <li>Enter a <strong>4-character PDB ID</strong> (e.g., 1CRN, 6LU7, 7BV2)</li>
-  <li>Click <strong>Fetch from PDB</strong></li>
-  <li>The structure will be downloaded and imported automatically</li>
+  <li>In the <strong>Protein Import</strong> box, set <strong>Method</strong> to <strong>PDB</strong> (or <strong>mmCIF</strong> to download the mmCIF file).</li>
+  <li>Enter a <strong>4-character PDB ID</strong> (e.g., 1CRN, 6LU7, 7BV2).</li>
+  <li>Click <strong>Download</strong>.</li>
+  <li>The structure will be downloaded and imported automatically.</li>
 </ol>
 
 <p><strong>Popular PDB IDs to try:</strong></p>
@@ -119,10 +157,10 @@
 <h3 id="from-alphafold">From AlphaFold</h3>
 
 <ol>
-  <li>In the <strong>Importer</strong> panel, find the <strong>Import from AlphaFold</strong> section</li>
-  <li>Enter a <strong>UniProt ID</strong> (e.g., P69905, Q9Y6K9)</li>
-  <li>Click <strong>Fetch from AlphaFold</strong></li>
-  <li>The predicted structure will be downloaded and imported</li>
+  <li>In the <strong>Protein Import</strong> box, set <strong>Method</strong> to <strong>AlphaFold</strong>.</li>
+  <li>Enter a <strong>UniProt ID</strong> (e.g., P69905, Q9Y6K9).</li>
+  <li>Click <strong>Download</strong>.</li>
+  <li>The predicted structure will be downloaded and imported.</li>
 </ol>
 
 <h2 id="after-import">After Import</h2>
@@ -145,6 +183,21 @@
   <li>Use the outliner to select and manage individual proteins</li>
 </ol>
 
+<h2 id="deleting">Deleting</h2>
+
+<p>Delete a protein, a chain or a domain with the trash on its row, or select it and press <strong>X</strong> in the 3D viewport.
+Either way it takes what is listed under it:</p>
+
+<ul>
+  <li><strong>A protein</strong> takes its chains, ligands, ions and water.</li>
+  <li><strong>A chain</strong> takes its domains and its ligands, the symmetry built on it, its linkers and its place in puppets.
+Its copies are chains of their own, and stay.</li>
+  <li><strong>A domain</strong> leaves its ligands to the rest of its chain.</li>
+</ul>
+
+<p>Deleting a protein’s last chain deletes the protein.
+Undo brings it all back.</p>
+
 <h2 id="troubleshooting">Troubleshooting</h2>
 
 <h3 id="import-fails">Import Fails</h3>
@@ -152,6 +205,8 @@
 <ul>
   <li>Check your internet connection (for online imports)</li>
   <li>Verify the PDB ID or UniProt ID is correct</li>
+  <li>For a local file, make sure it ends in one of the supported extensions above</li>
+  <li>If the error mentions multiple models, import the file with <strong>Import Local File</strong> and set <strong>Multiple models</strong></li>
   <li>Check the Blender console for error messages</li>
 </ul>
 
