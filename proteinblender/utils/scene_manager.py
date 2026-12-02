@@ -21,8 +21,9 @@ from typing import Dict, Optional, List, Set
 from ..core.molecule_manager import MoleculeManager, MoleculeWrapper
 from .blender_utils import is_object_valid, ensure_object_mode
 from .chain_utils import (chain_author_id, chain_copy_group_key,
-                          chain_copy_groups, default_domain_name,
-                          domain_chain_author_id, is_default_domain_name)
+                          chain_copy_groups, chain_row_members,
+                          default_domain_name, domain_chain_author_id,
+                          domain_spans_whole_chain, is_default_domain_name)
 
 logger = logging.getLogger(__name__)
 
@@ -631,6 +632,92 @@ def prune_emptied_puppets(context) -> List[str]:
     if emptied:
         prune_empty_poses(scene)
     return emptied
+
+
+def strip_domains_from_puppets(scene, molecule, molecule_id, domain_ids) -> None:
+    """Take deleted domains out of every puppet's members, and with the last of
+    a chain's domains the chain itself.
+
+    Call it once the domains are deleted, before the outliner is rebuilt: the
+    rebuild keeps a member for as long as its row could exist.
+    """
+    prefix = f"{molecule_id}_chain_"
+    gone = set(domain_ids)
+    for item in scene.outliner_items:
+        if item.item_type != 'PUPPET' or not item.puppet_memberships:
+            continue
+        item.puppet_memberships = ','.join(
+            member for member in item.puppet_memberships.split(',')
+            if member and member not in gone
+            and not (member.startswith(prefix)
+                     and not chain_row_members(molecule, member[len(prefix):])))
+
+
+def _symmetry_source(molecule):
+    """(settings, row id, ids of the row's domains) of a symmetry built on part
+    of a protein, or None."""
+    from ..core import assembly as assembly_core
+
+    params = assembly_core.built_build_params(molecule) or {}
+    source = params.get("source_item_id", molecule.identifier)
+    if source == molecule.identifier:
+        return None
+    prefix = f"{molecule.identifier}_chain_"
+    domain = molecule.domains.get(source)
+    if domain is not None and not getattr(domain, "is_copy", False):
+        return params, source, [source]
+    token = source[len(prefix):] if source.startswith(prefix) else source
+    return params, source, [member for member, _domain in chain_row_members(molecule, token)]
+
+
+def _follow_symmetry_source(molecule, built) -> None:
+    """After a deletion, clear the symmetry built on what was deleted."""
+    from ..core import assembly as assembly_core
+    from ..core import symmetry_axes, symmetry_bend
+
+    if built is None:
+        return
+    params, source, members = built
+    left = [member for member in members if member in molecule.domains]
+    if not left:
+        assembly_core.clear_assembly(molecule)
+        symmetry_axes.clear_symmetry_axes(molecule)
+        symmetry_bend.remove_bend(molecule)
+    elif source in members and source not in left:
+        # A chain copy's row goes by its first domain's id.
+        assembly_core.record_build_params(molecule, {**params, "source_item_id": left[0]})
+
+
+def delete_domains(context, molecule_id, domain_ids, reason="domain deleted") -> bool:
+    """Delete domains the user deleted, with all that is only theirs.
+
+    The single entry point behind every route that deletes a chain or a domain:
+    their trash, and X in the viewport. Their atoms and ligands go, the
+    symmetry built on them, their place in puppets, the puppets they leave
+    empty and the linkers they carry, and the protein with its last domain.
+
+    Returns whether the protein went too.
+    """
+    scene_manager = ProteinBlenderScene.get_instance()
+    molecule = scene_manager.molecules[molecule_id]
+    scene_manager.refresh_domain_refs_before_destructive_op(molecule_id)
+
+    symmetry = _symmetry_source(molecule)
+    for domain_id in domain_ids:
+        molecule.remove_domain_from_scene(domain_id)
+    strip_domains_from_puppets(context.scene, molecule, molecule_id, domain_ids)
+    prune_emptied_puppets(context)
+    if delete_molecule_if_empty(context, molecule_id):
+        return True
+    _follow_symmetry_source(molecule, symmetry)
+
+    build_outliner_hierarchy(context)
+    try:
+        from ..linkers.linker_handlers import prune_dangling_linkers
+        prune_dangling_linkers(context.scene, reason)
+    except Exception:
+        logger.exception("could not prune the linkers of %s", molecule_id)
+    return False
 
 
 def delete_molecule_cascade(context, molecule_id) -> bool:
@@ -1481,6 +1568,52 @@ def purge_orphaned_molecules(verbose: bool = True) -> int:
         return 0
 
 
+#: Proteins whose own object was gone, but not their chains, when the file was
+#: opened: its chains stay until they are deleted themselves.
+_headless = set()
+
+
+def _left_the_scene(molecule) -> bool:
+    """Whether a protein's object was deleted in the viewport: it stays in the
+    file, held by its list row, in no collection."""
+    return _is_molecule_valid(molecule) and not molecule.object.users_collection
+
+
+def _domains_that_left(molecule) -> List[str]:
+    """Ids of the domains deleted in the viewport and, of a chain deleted whole,
+    of what else its row lists: the copies of its domains."""
+    gone = [domain_id for domain_id, domain in molecule.domains.items()
+            if domain.object is None or not domain.object.users_collection]
+    for chain in {domain_chain_author_id(molecule, molecule.domains[domain_id].chain_id)
+                  for domain_id in gone}:
+        listed = [(domain_id, domain) for domain_id, domain in molecule.domains.items()
+                  if chain_copy_group_key(molecule, domain_id, domain) is None
+                  and domain_chain_author_id(molecule, domain.chain_id) == chain]
+        own = [(domain_id, domain) for domain_id, domain in listed if not domain.is_copy]
+        whole = len(own) > 1 or any(domain_spans_whole_chain(molecule, d) for _id, d in own)
+        if whole and all(domain_id in gone for domain_id, _domain in own):
+            gone += [domain_id for domain_id, _domain in listed if domain_id not in gone]
+    return gone
+
+
+def delete_what_left_the_scene() -> bool:
+    """Finish the deletion of proteins, chains and domains whose objects were
+    deleted in the viewport, as their trash would have. Returns whether any."""
+    scene_manager = ProteinBlenderScene.get_instance()
+    context, any_left = bpy.context, False
+    for molecule_id, molecule in list(scene_manager.molecules.items()):
+        left = _domains_that_left(molecule)
+        standing = len(left) < len(molecule.domains)
+        if _left_the_scene(molecule) and not (standing and molecule_id in _headless):
+            delete_molecule_cascade(context, molecule_id)
+        elif left:
+            delete_domains(context, molecule_id, left, "deleted in the viewport")
+        else:
+            continue
+        any_left = True
+    return any_left
+
+
 # Object-count baseline for the depsgraph-based deletion detector.
 _object_count_cache = [None]
 
@@ -1490,10 +1623,19 @@ def _object_counts(scene):
     return len(bpy.data.objects), scene.name, len(scene.objects)
 
 
+def _schedule_molecule_purge():
+    if not bpy.app.timers.is_registered(_deferred_molecule_purge):
+        bpy.app.timers.register(_deferred_molecule_purge, first_interval=0.0)
+
+
 def _deferred_molecule_purge():
     """One-shot timer body — runs the purge in a context where modifying
     Blender data is safe (a depsgraph handler is not such a context)."""
     purge_orphaned_molecules()
+    try:
+        delete_what_left_the_scene()
+    except Exception:
+        logger.exception("could not finish a deletion made in the viewport")
     return None  # returning None unregisters the timer
 
 
@@ -1512,9 +1654,7 @@ def detect_deleted_molecules(scene, depsgraph):
         _object_count_cache[0] = count
         if prev is not None and (count[0] < prev[0]
                                  or (count[1] == prev[1] and count[2] < prev[2])):
-            if not bpy.app.timers.is_registered(_deferred_molecule_purge):
-                bpy.app.timers.register(_deferred_molecule_purge,
-                                        first_interval=0.0)
+            _schedule_molecule_purge()
     except Exception:
         pass
 
@@ -1542,6 +1682,11 @@ def _deferred_reconstruct_on_load():
                 follow_chains(molecule)
             if restored:
                 build_outliner_hierarchy(bpy.context)
+            # Or with chains deleted in the viewport still listed.
+            _headless.clear()
+            _headless.update(molecule_id for molecule_id, molecule
+                             in scene_manager.molecules.items() if _left_the_scene(molecule))
+            delete_what_left_the_scene()
             # Membrane targets are stable protein/chain/domain IDs. Their
             # earlier load timer cannot resolve them until this registry has
             # been reconstructed, so refresh the dependent fields now.
@@ -1621,6 +1766,14 @@ def sync_molecule_list_after_undo(*args):
         # (domains may have been added/removed without molecule-level changes)
         print("\nRebuilding outliner hierarchy...")
         build_outliner_hierarchy(bpy.context)
+
+        # A deletion made in the viewport is finished after its undo step, so
+        # this step can be one where it is not.
+        from ..core.hetero_groups import follow_chains
+        for molecule in scene_manager.molecules.values():
+            molecule.restore_domain_masks()
+            follow_chains(molecule)
+        _schedule_molecule_purge()
         print("========== UNDO/REDO HANDLER COMPLETE ==========\n")
 
     except Exception as e:

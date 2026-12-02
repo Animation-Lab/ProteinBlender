@@ -134,6 +134,7 @@ class MoleculeWrapper:
                 state = assembly.capture_build(obj)
                 if state is not None:
                     self._carry["assembly"][chain] = state
+            assembly.forget_object(obj)
             enabled = thermal_motion.is_enabled(obj)
             intensity = thermal_motion.intensity_of(obj) if enabled else None
         except ReferenceError:
@@ -1829,9 +1830,10 @@ class MoleculeWrapper:
         # when all domains are deleted. They will persist for future domain creations.
 
     @_restructures
-    def delete_domain(self, domain_id: str, is_cleanup_call: bool = False,
-                      leave_scene: bool = False) -> Optional[str]:
-        """Delete a domain and its object.
+    def delete_domain(self, domain_id: str, is_cleanup_call: bool = False) -> Optional[str]:
+        """Delete a domain and its object, for a re-layout: its residues go back
+        to the protein until new domains cover them. A domain the user deletes
+        goes through ``remove_domain_from_scene``.
 
         If the domain is the last one on its chain, returns "DELETE_CHAIN" to signal
         that the entire chain should be removed.
@@ -1840,9 +1842,6 @@ class MoleculeWrapper:
         Args:
             domain_id (str): The ID of the domain to delete.
             is_cleanup_call (bool): True if called during full molecule cleanup, to suppress UI messages.
-            leave_scene (bool): The user deleted it, so its atoms go too
-                (``remove_domain_from_scene``). Off for a re-layout, whose new
-                domains cover the residues again.
 
         Returns:
             Optional[str]: "DELETE_CHAIN" if this was the last domain on the chain, None otherwise.
@@ -1873,7 +1872,7 @@ class MoleculeWrapper:
         if len(domains_on_this_chain) <= 1 and domain_id in [d[0] for d in domains_on_this_chain]:
             print(f"Last domain on chain {chain_id}. Signaling chain deletion.")
             # Delete the domain first
-            self._delete_domain_for(domain_id, leave_scene)
+            self._delete_domain_direct(domain_id)
             # Return special flag to signal chain deletion
             return "DELETE_CHAIN"
 
@@ -1885,7 +1884,7 @@ class MoleculeWrapper:
 
         # Delete the domain directly without merging or modifying adjacent domains
         print(f"Deleting domain {deleted_domain_name} ({domain_id}).")
-        self._delete_domain_for(domain_id, leave_scene)
+        self._delete_domain_direct(domain_id)
 
         # Reparent child domains to the original parent
         if children_to_reparent:
@@ -3087,12 +3086,6 @@ class MoleculeWrapper:
             return default_domain_name(domain.chain_id, domain.start, domain.end)
         return domain.name
 
-    def _delete_domain_for(self, domain_id: str, leave_scene: bool):
-        if leave_scene:
-            self.remove_domain_from_scene(domain_id)
-        else:
-            self._delete_domain_direct(domain_id)
-
     @_restructures
     def remove_domain_from_scene(self, domain_id: str):
         """Delete a domain the user deleted: its object, and its atoms with it.
@@ -3104,14 +3097,50 @@ class MoleculeWrapper:
         on the protein object is kept instead, under a name no later domain
         can claim, so the atoms stay gone - in a duplicate and after a save
         too, since the mask lives in the protein's node tree. Its ligands go to
-        what is left of its chain, or with the last of it.
+        what is left of its chain, or with the last of it. Domains parented to
+        it stay where they are, and follow what it followed.
         """
         from . import hetero_groups
         hetero_groups.part_with(self, domain_id)
+        self._let_go_of_children(domain_id)
         self._retire_domain_mask_nodes(domain_id)
         self.domains[domain_id].cleanup()
         del self.domains[domain_id]
         self._mirror_domains_to_property_group()
+
+    def _let_go_of_children(self, domain_id: str):
+        """Give the domains parented to one that is being deleted its parent."""
+        from .hetero_groups import attach
+
+        domain = self.domains[domain_id]
+        parent_id = getattr(domain, 'parent_domain_id', None)
+        parent = self.domains.get(parent_id)
+        if parent is None or parent_id == domain_id or parent.object is None:
+            parent_id, parent = None, self.molecule
+        for child_id, child in self.domains.items():
+            if child_id == domain_id:
+                continue
+            if getattr(child, 'parent_domain_id', None) == domain_id:
+                child.parent_domain_id = parent_id
+            if child.object and domain.object and child.object.parent == domain.object:
+                attach(child.object, parent.object)
+
+    def restore_domain_masks(self) -> None:
+        """Undo brings a deleted domain back, but can leave the protein's node
+        tree as the deletion made it: give its mask its own name again."""
+        obj = self.molecule.object
+        modifier = obj.modifiers.get("MolecularNodes") if obj is not None else None
+        if modifier is None or modifier.node_group is None:
+            return
+        nodes = modifier.node_group.nodes
+        for domain_id in self.domains:
+            names = (f"Domain_Chain_Select_{domain_id}", f"Domain_Res_Select_{domain_id}")
+            for name in names:
+                retired = nodes.get(REMOVED_MASK_PREFIX + name[len("Domain_"):])
+                if retired is not None and nodes.get(name) is None:
+                    retired.name = name
+            if all(nodes.get(name) is not None for name in names):
+                self.domain_mask_nodes[domain_id] = names
 
     def _retire_domain_mask_nodes(self, domain_id: str):
         """Keep a deleted domain's mask, renamed out of the domain namespace."""

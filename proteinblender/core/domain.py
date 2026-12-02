@@ -398,8 +398,10 @@ class DomainDefinition:
             # Get current object (with healing if needed)
             obj = self.object
             if obj:
+                from .assembly import forget_object
                 from .conformation_comparison import clear_for_parent
                 clear_for_parent(obj)
+                forget_object(obj)
                 # Clean up node groups from modifiers first
                 try:
                     if obj.modifiers:

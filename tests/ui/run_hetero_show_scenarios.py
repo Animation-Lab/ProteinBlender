@@ -503,6 +503,17 @@ def pick_chain(chain):
             bpy.ops.ed.undo_push(message=f'PB UI chain {chain}')
         data['before'] = centers()
         data['chain_at'] = chain_at(chain)
+        data['chains'] = {r.name[-1]: chain_at(r.name[-1]) for r in bpy.context.scene.outliner_items
+                          if r.item_type == 'CHAIN' and r.object_name and not r.reference_target_id}
+    return run
+
+
+def pick_kept(chain):
+    """Pick another, with where things were as the first one's was noted."""
+    def run():
+        kept = dict(data)
+        pick_chain(chain)()
+        data.update(kept)
     return run
 
 
@@ -519,18 +530,116 @@ def moved_by(chain, distance):
     return run
 
 
-def chain_is_gone(chain):
+def chain_names():
+    return [r.name for r in bpy.context.scene.outliner_items
+            if r.item_type in ('CHAIN', 'DOMAIN') and not r.reference_target_id]
+
+
+def masks_match():
+    """The protein draws no atom of a chain that is listed, under the name by
+    which the next split of that chain looks for what hides it."""
+    wrapper = H.sm().molecules[data['mid']]
+    nodes = wrapper.object.modifiers['MolecularNodes'].node_group.nodes
+    for uid in wrapper.domains:
+        for kind in ('Chain', 'Res'):
+            assert nodes.get(f'Domain_{kind}_Select_{uid}') is not None, uid
+
+
+def chains_gone(*chains, capture='hetero-chain-deleted.png'):
+    """Gone from the outliner and the viewport with their hemes, and only they."""
     def run():
-        assert set(ligand_rows()) == set(HEMES.values()) - {HEMES[chain]}, list(ligand_rows())
-        assert folder().name == 'Ligands (3)'
-        shot('hetero-chain-deleted.png')
+        left = [c for c in 'ABCD' if c not in chains]
+        assert chain_names() == [f'Chain {c}' for c in left], chain_names()
+        assert set(ligand_rows()) == {HEMES[c] for c in left}, list(ligand_rows())
+        assert folder().name == f'Ligands ({len(left)})'
+        kept = {chain_row(c).object_name for c in left}
+        assert {o.name for o in bpy.data.objects if o.name.startswith('Chain ')} == kept
+        for c in left:
+            assert np.allclose(chain_at(c), data['chains'][c], atol=2e-3), c
+        masks_match()
+        shot(capture)
     return run
+
+
+def pick_piece():
+    """Chain A split, and the half of it picked that holds its heme."""
+    with g['ui_override']('VIEW_3D'):
+        assert H.split_domain_from_outliner(data['mid'], 'A', 1, 80) == {'FINISHED'}
+        bpy.ops.ed.undo_push(message='PB UI split')
+        data['piece'] = bpy.data.objects[ligand_rows()[HEMES['A']].object_name].parent.name
+        H.select_only(bpy.data.objects[data['piece']])
+        bpy.ops.ed.undo_push(message='PB UI picked a domain')
+    data['halves'] = [n for n in chain_names() if n.startswith('Chain A: ')]
+    assert len(data['halves']) == 2
+
+
+def heme_changed_hands():
+    assert data['piece'] not in bpy.data.objects
+    left = [n for n in chain_names() if n.startswith('Chain A: ')]
+    assert len(left) == 1 and left[0] in data['halves']
+    all_hemes_are_back()
+    assert bpy.data.objects[ligand_rows()[HEMES['A']].object_name].parent.name != data['piece']
+    shot('hetero-piece-deleted.png')
+
+
+def heme_is_handed_back():
+    assert [n for n in chain_names() if n.startswith('Chain A: ')] == data['halves']
+    all_hemes_are_back()
+    assert bpy.data.objects[ligand_rows()[HEMES['A']].object_name].parent.name == data['piece']
+    masks_match()
+
+
+def puppet_rows():
+    return [r for r in bpy.context.scene.outliner_items
+            if r.item_type == 'PUPPET' and r.controller_object_name]
+
+
+def make_a_puppet():
+    wanted = chain_row('D').item_id
+    for row in bpy.context.scene.outliner_items:
+        row.is_selected = row.item_id == wanted
+    with g['ui_override']('VIEW_3D'):
+        assert bpy.ops.proteinblender.create_puppet('EXEC_DEFAULT', puppet_name='P') == {'FINISHED'}
+        bpy.ops.ed.undo_push(message='PB UI puppet')
+    assert len(puppet_rows()) == 1
+    data['controller'] = puppet_rows()[0].controller_object_name
+
+
+def puppet_is(there):
+    def run():
+        assert len(puppet_rows()) == int(there)
+        assert (data['controller'] in bpy.data.objects) == there
+    return run
+
+
+def pick_the_protein():
+    with g['ui_override']('VIEW_3D'):
+        H.select_only(H.sm().molecules[data['mid']].object)
+        bpy.ops.ed.undo_push(message='PB UI picked the protein')
+
+
+def nothing_is_left():
+    assert not H.sm().molecules and not chain_names() and not ligand_rows()
+    assert not [o.name for o in bpy.data.objects if o.type == 'MESH']
+    shot('hetero-protein-deleted.png')
 
 
 def undo_last():
     with g['ui_override']('VIEW_3D'):
         assert bpy.ops.ed.undo() == {'FINISHED'}
     H.scene_manager_module().sync_molecule_list_after_undo()
+
+
+def redo_last():
+    with g['ui_override']('VIEW_3D'):
+        assert bpy.ops.ed.redo() == {'FINISHED'}
+    H.scene_manager_module().sync_molecule_list_after_undo()
+
+
+def press_x():
+    return [('over the viewport', over_the_viewport), ('settle', idle),
+            ('X', tap('X')), ('settle', idle), ('settle', idle), ('confirm', tap('RET')),
+            *[('settle', idle)] * 3]
 
 
 def all_hemes_are_back():
@@ -601,16 +710,39 @@ g['steps'][:] = [
     ('undo the drag', undo_last), ('settle', idle),
     ('the heme is back with it', moved_by('B', 0)),
     ('pick chain D', pick_chain('D')), ('settle', idle),
-    ('over the viewport', over_the_viewport), ('settle', idle),
-    ('X', tap('X')), ('settle', idle), ('settle', idle), ('confirm', tap('RET')),
-    ('settle', idle), ('settle', idle), ('settle', idle),
-    ('its heme is deleted with it', chain_is_gone('D')),
+    *press_x(),
+    ('it leaves the outliner with its heme', chains_gone('D')),
     ('undo', undo_last), ('settle', idle), ('settle', idle),
-    ('all four are back', all_hemes_are_back),
+    ('all four are back', all_hemes_are_back), ('and the chain', chains_gone()),
+    ('redo', redo_last), *[('settle', idle)] * 3,
+    ('gone again', chains_gone('D')),
+    ('pick chain C', pick_kept('C')), ('settle', idle), *press_x(),
+    ('both are gone', chains_gone('C', 'D', capture='hetero-two-chains-deleted.png')),
+    ('undo', undo_last), *[('settle', idle)] * 3,
+    ('one is back', chains_gone('D')),
+    ('undo the picking', undo_last), *[('settle', idle)] * 3,
+    ('it stays so', chains_gone('D')),
+    ('undo', undo_last), *[('settle', idle)] * 3,
+    ('all four are back', all_hemes_are_back), ('and the chains', chains_gone()),
+    ('make a puppet of chain D', make_a_puppet), ('settle', idle),
+    ('pick chain D', pick_chain('D')), ('settle', idle), *press_x(),
+    ('the chain is gone', chains_gone('D')), ('and its puppet', puppet_is(False)),
+    ('undo', undo_last), *[('settle', idle)] * 3,
+    ('the chain is back', chains_gone()), ('and its puppet', puppet_is(True)),
+    ('undo the picking', undo_last), ('undo the puppet', undo_last), *[('settle', idle)] * 3,
+    ('only the chain is left', puppet_is(False)), ('all four are back', all_hemes_are_back),
     ('delete chain C in the outliner', delete_chain_row('C')), ('settle', idle),
-    ('its heme is deleted too', chain_is_gone('C')),
+    ('its heme is deleted too', chains_gone('C')),
     ('undo', undo_last), ('settle', idle), ('settle', idle),
-    ('all four are back', all_hemes_are_back),
+    ('all four are back', all_hemes_are_back), ('and the chain', chains_gone()),
+    ('pick half of a chain', pick_piece), ('settle', idle), *press_x(),
+    ('the other half has its heme', heme_changed_hands),
+    ('undo', undo_last), *[('settle', idle)] * 3,
+    ('and gives it back', heme_is_handed_back),
+    ('pick the protein', pick_the_protein), ('settle', idle), *press_x(),
+    ('its chains go with it', nothing_is_left),
+    ('undo', undo_last), *[('settle', idle)] * 3,
+    ('all of it is back', heme_is_handed_back),
     ('pick chain C', pick_chain('C')), ('settle', idle),
     *drag_along_x('2', 'TWO'),
     ('it follows as before', moved_by('C', 2)),

@@ -1,10 +1,9 @@
 from bpy.types import Operator
 from bpy.props import StringProperty, IntProperty, BoolProperty, EnumProperty, FloatVectorProperty
 from ..utils.scene_manager import (ProteinBlenderScene, build_outliner_hierarchy,
-                                   delete_molecule_if_empty,
-                                   molecule_would_be_emptied,
-                                   prune_emptied_puppets)
-from ..utils.chain_utils import chain_index_token, chain_token_from_item
+                                   delete_domains,
+                                   molecule_would_be_emptied)
+from ..utils.chain_utils import chain_token_from_item
 from ..utils.animation import (
     keyframe_transforms, 
     refresh_timeline, 
@@ -226,83 +225,21 @@ class MOLECULE_PB_OT_delete_domain(Operator):
             self.report({'ERROR'}, "Domain not found in any molecule")
             return {'CANCELLED'}
 
-        # Capture the chain_id before deletion for potential chain cleanup
-        domain_to_delete = molecule.domains.get(self.domain_id)
-        if not domain_to_delete:
+        if self.domain_id not in molecule.domains:
             self.report({'ERROR'}, "Domain not found")
             return {'CANCELLED'}
 
-        chain_id = domain_to_delete.chain_id
-
-        # Capture state for undo
-        scene_manager.refresh_domain_refs_before_destructive_op(mol_id)
-
-        # Delete the domain and check if chain should be removed
-        # The user deleted it: its atoms leave the scene with it, rather than
-        # falling back to the protein's own object with no row to show them.
-        result = molecule.delete_domain(self.domain_id, leave_scene=True)
-
-        # Nothing may keep pointing at what was just deleted.
-        self._strip_from_puppets(context, molecule, mol_id, chain_id,
-                                 chain_deleted=(result == "DELETE_CHAIN"))
-        if result == "DELETE_CHAIN":
-            self.report({'INFO'}, f"Deleted last domain on chain {chain_id}")
-        else:
-            self.report({'INFO'}, "Domain deleted successfully")
-
-        # That chain may have been the protein's last one, which leaves an
-        # empty protein behind - delete it, cascading to everything built on
-        # it (puppets, poses, keyframes, linkers).
-        prune_emptied_puppets(context)
-        if delete_molecule_if_empty(context, mol_id):
+        # Its atoms leave the scene with it, rather than falling back to the
+        # protein's own object with no row to show them.
+        if delete_domains(context, mol_id, [self.domain_id]):
             self.report({'INFO'},
                         "Deleted the protein's last domain, so the protein "
                         "was deleted too")
             return {'FINISHED'}
 
-        # Rebuild outliner to reflect the deletion
-        build_outliner_hierarchy(context)
-
-        # Cascade: remove any linker left dangling by the domain deletion.
-        try:
-            from ..linkers.linker_handlers import prune_dangling_linkers
-            prune_dangling_linkers(context.scene, "domain deleted")
-        except Exception:
-            pass
-
+        self.report({'INFO'}, "Domain deleted successfully")
         return {'FINISHED'}
 
-    def _strip_from_puppets(self, context, molecule, molecule_id, chain_id,
-                            chain_deleted):
-        """Drop the deleted domain - and the chain row it took with it - from
-        every puppet's membership list.
-
-        The *domain* id has to go, not just the chain row: a puppet can be
-        built on a domain directly, and leaving its id behind means the
-        outliner silently drops the now-memberless puppet on its next rebuild,
-        stranding the poses that referenced it.
-
-        The chain row is resolved through ``chain_index_token`` rather than
-        formatted from ``chain_id``: domains carry the author letter ("A")
-        while outliner rows are keyed by the chain *index*
-        ("<molecule>_chain_0"), so the formatted-name shortcut matched nothing.
-
-        Must run before the outliner is rebuilt, while the rows still exist.
-        """
-        doomed = {self.domain_id}
-        if chain_deleted:
-            index = chain_index_token(molecule, chain_id)
-            doomed.update(item.item_id for item in context.scene.outliner_items
-                          if item.item_type == 'CHAIN'
-                          and item.parent_id == molecule_id
-                          and str(item.chain_id) == index)
-
-        for item in context.scene.outliner_items:
-            if item.item_type != 'PUPPET' or not item.puppet_memberships:
-                continue
-            members = [m for m in item.puppet_memberships.split(',')
-                       if m and m not in doomed]
-            item.puppet_memberships = ','.join(members)
 
 class MOLECULE_PB_OT_keyframe_protein(Operator):
     bl_idname = "molecule.keyframe_protein"

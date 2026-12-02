@@ -591,6 +591,22 @@ def get_chain_domains(molecule: Any, chain_item: Any) -> List[Tuple[str, Any]]:
     return pairs
 
 
+def chain_row_members(molecule: Any, chain_token: Any) -> List[Tuple[str, Any]]:
+    """Every ``(domain_id, domain)`` listed as part of a chain's row.
+
+    ``chain_token`` as :func:`chain_token_from_item` gives it. For a chain: its
+    domains and the copies of single domains among them, but not its chain
+    copies, which are rows of their own. For a chain copy: that copy's domains.
+    """
+    domain = molecule.domains.get(str(chain_token))
+    if domain is not None:
+        members = copy_group_members(molecule, getattr(domain, "copy_group_id", ""))
+        return members or [(str(chain_token), domain)]
+    return [(domain_id, domain) for domain_id, domain in molecule.domains.items()
+            if chain_copy_group_key(molecule, domain_id, domain) is None
+            and domain_in_chain(molecule, chain_token, domain)]
+
+
 def get_chain_objects(molecule: Any, chain_item: Any) -> List[bpy.types.Object]:
     """Return every live Blender object a chain outliner row maps to.
 

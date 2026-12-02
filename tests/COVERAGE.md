@@ -2506,3 +2506,15 @@ The field is part of the form, so OK now does what Download would have done with
   Its row in the molecule list had no chains and no domains to save, so reopened it listed none; a chain copy of the source became a child of the chain it copies and stood twice as far out, the pieces of a split one fell apart, and a chain turned in quaternions or carried by a puppet stood elsewhere than its source (`test_copy_chain.py::test_a_copied_protein_has_its_chain_copies_where_they_were` and `::test_a_copied_protein_has_its_turned_chains_where_they_were`).
 - **A chain copy's eye did nothing, and its original's hid both** (`test_copy_chain.py::test_a_chain_and_its_copy_have_an_eye_each`).
 - **A chain deleted with X was not noticed**: its protein's row holds the object, so it stays in the file, and the watcher counted the objects in the file (`test_ligands_follow_chain.py::test_a_chain_deleted_in_the_viewport_takes_its_ligand`).
+
+- **Deleting a chain deleted its copies.**
+  The chain's row now takes its domains, the copies of single domains listed among them, and its ligands; its chain copies, which are rows of their own, stay with theirs (`chain_utils.chain_row_members`).
+  A domain parented to a deleted one stays where it is.
+- **A chain, a domain or a protein deleted with X stayed in the outliner**, in puppets and in linkers, since its protein's row keeps the object in the file.
+  Both routes go through `scene_manager.delete_domains` now, and a protein deleted with X takes its chains as its trash does.
+  X is finished after its undo step, which can leave the protein's node tree and a ligand's parent as the deletion made them once it is undone, and the chain listed again one step further back: the undo handler puts the three right.
+  A file saved with a deleted chain opens without it, and the chains of one saved without its protein's object stay.
+- **A deleted chain or domain left its symmetry**: a row under the protein with nothing to repeat, and the point cloud of each deleted or split object (`assembly.forget_object`).
+- **A chain deleted domain by domain stayed in its puppet when it had a copy.**
+  All are in `test_delete_chain.py`, which deletes by trash and with X and looks at the objects in the file, the rows and what Blender draws; 23 of its first 29 cases were red on the old code, and each piece was then broken in turn to see a case fail.
+  `--scenario hetero-show` presses X on two chains, a half chain and a protein in a real window, with undo and redo; each of the three undo repairs was left out to see it fail.

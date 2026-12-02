@@ -3,11 +3,10 @@ from bpy.types import Operator
 from bpy.props import StringProperty
 from mathutils import Vector
 from ..utils.scene_manager import (ProteinBlenderScene, build_outliner_hierarchy,
+                                   delete_domains,
                                    delete_molecule_cascade,
-                                   delete_molecule_if_empty,
-                                   molecule_would_be_emptied,
-                                   prune_emptied_puppets)
-from ..utils.chain_utils import copy_group_members, domain_in_chain
+                                   molecule_would_be_emptied)
+from ..utils.chain_utils import chain_row_members
 from ..core import domain_space
 from ..core.visual_style import get_object_style
 
@@ -633,37 +632,22 @@ class MOLECULE_PB_OT_duplicate_protein(Operator):
 
 
 class MOLECULE_PB_OT_delete_chain(Operator):
-    """Delete a chain and all its domains from a protein"""
+    """Delete a chain and all that is part of it, but not its copies"""
     bl_idname = "molecule.delete_chain"
     bl_label = "Delete Chain"
-    bl_description = "Delete this chain and all its domains"
+    bl_description = ("Delete this chain with its domains and its ligands. "
+                      "Its copies stay")
     bl_options = {'REGISTER', 'UNDO'}
 
     chain_id: StringProperty()
     molecule_id: StringProperty()
 
     def _domains_in_chain(self, molecule):
-        """Domain ids belonging to this chain.
-
-        ``self.chain_id`` arrives as the chain *index* ("2") from the outliner
-        row while domains store the chain *letter* ("D"); ``domain_in_chain``
-        resolves both to the same identity.
-
-        A chain *copy*'s row identifies itself by its primary domain id
-        instead. It is still one chain-level thing to delete, so it resolves
-        to every piece of that copy - deleting the copy of a split chain must
-        not leave its other halves behind.
-        """
-        domain = molecule.domains.get(self.chain_id)
-        if domain is not None:
-            group_id = getattr(domain, 'copy_group_id', '')
-            if group_id:
-                return [member_id for member_id, _member
-                        in copy_group_members(molecule, group_id)]
-            return [self.chain_id]
-
-        return [domain_id for domain_id, domain in molecule.domains.items()
-                if domain_in_chain(molecule, self.chain_id, domain)]
+        """Ids of the domains the row stands for: the chain's, with the copies of
+        single domains listed among them, or one chain copy's. A chain's copies
+        are rows of their own, and stay."""
+        return [domain_id for domain_id, _domain
+                in chain_row_members(molecule, self.chain_id)]
 
     def _display_name(self, molecule):
         """What to call this row in a message.
@@ -699,9 +683,6 @@ class MOLECULE_PB_OT_delete_chain(Operator):
             self.report({'ERROR'}, "Molecule not found")
             return {'CANCELLED'}
 
-        # Capture state for undo (reuse existing pattern)
-        scene_manager.refresh_domain_refs_before_destructive_op(self.molecule_id)
-
         label = self._display_name(molecule)
         domains_to_delete = self._domains_in_chain(molecule)
 
@@ -709,64 +690,10 @@ class MOLECULE_PB_OT_delete_chain(Operator):
             self.report({'WARNING'}, f"No domains found for {label}")
             return {'CANCELLED'}
 
-        # Each domain goes with its atoms, as a deleted domain does.
-        for domain_id in domains_to_delete:
-            molecule.remove_domain_from_scene(domain_id)
-
-        # Remove chain from puppet memberships
-        self._remove_chain_from_puppets(context, self.molecule_id, self.chain_id,
-                                        domains_to_delete)
-
-        # A protein with no chains left is not a protein any more: delete it
-        # outright so nothing (puppets, poses, keyframes, linkers) is left
-        # holding on to an empty one.
-        prune_emptied_puppets(context)
-        if delete_molecule_if_empty(context, self.molecule_id):
+        if delete_domains(context, self.molecule_id, domains_to_delete, "chain deleted"):
             self.report({'INFO'}, f"Deleted {label} - the protein's last, "
                                   "so it was deleted too")
             return {'FINISHED'}
 
-        # Rebuild outliner (reuse existing function)
-        build_outliner_hierarchy(context)
-
-        # Cascade: remove any linker left dangling by the chain deletion.
-        try:
-            from ..linkers.linker_handlers import prune_dangling_linkers
-            prune_dangling_linkers(context.scene, "chain deleted")
-        except Exception:
-            pass
-
         self.report({'INFO'}, f"Deleted {label} and {len(domains_to_delete)} domain(s)")
         return {'FINISHED'}
-
-    def _remove_chain_from_puppets(self, context, molecule_id, chain_id,
-                                   domain_ids_in_chain):
-        """Remove chain from any puppet group memberships.
-
-        ``domain_ids_in_chain`` is captured before the deletion - by the time
-        this runs the domains are gone from the molecule, so they can no
-        longer be looked up. A chain copy's row is a domain id rather than a
-        ``<molecule>_chain_<n>`` id, and it reaches puppets through that list.
-        """
-        # The chain's outliner ID is in the format "molecule_id_chain_X"
-        chain_outliner_id = f"{molecule_id}_chain_{chain_id}"
-
-        # Remove from puppet memberships
-        for item in context.scene.outliner_items:
-            if item.item_type == 'PUPPET' and item.puppet_memberships:
-                members = set(item.puppet_memberships.split(','))
-                modified = False
-
-                # Remove chain outliner ID
-                if chain_outliner_id in members:
-                    members.remove(chain_outliner_id)
-                    modified = True
-
-                # Remove any domain IDs from this chain
-                for domain_id in domain_ids_in_chain:
-                    if domain_id in members:
-                        members.remove(domain_id)
-                        modified = True
-
-                if modified:
-                    item.puppet_memberships = ','.join(members) if members else ""

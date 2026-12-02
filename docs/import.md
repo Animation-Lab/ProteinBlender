@@ -115,6 +115,19 @@ You can import multiple proteins into the same scene:
 2. Each protein appears as a separate entry in the Protein Outliner
 3. Use the outliner to select and manage individual proteins
 
+## Deleting
+
+Delete a protein, a chain or a domain with the trash on its row, or select it and press **X** in the 3D viewport.
+Either way it takes what is listed under it:
+
+- **A protein** takes its chains, ligands, ions and water.
+- **A chain** takes its domains and its ligands, the symmetry built on it, its linkers and its place in puppets.
+  Its copies are chains of their own, and stay.
+- **A domain** leaves its ligands to the rest of its chain.
+
+Deleting a protein's last chain deletes the protein.
+Undo brings it all back.
+
 ## Troubleshooting
 
 ### Import Fails

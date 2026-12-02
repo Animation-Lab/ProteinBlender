@@ -461,11 +461,11 @@ def test_a_deleted_copy_takes_its_own_ligand(hemoglobin):
         'EXEC_DEFAULT', molecule_id=mid, chain_id=uid) == {"FINISHED"}
     assert set(_ligands(mid)) == set(HEMES.values())
     assert len([o for o in bpy.data.objects if "pb_ligand" in o]) == 4
-    # Deleting a chain deletes its copies.
+    # Deleting the chain leaves its copy, with the copy's own.
     _copy_chain(mid, "A")
-    assert len(_ligands(mid)) == 5
+    copied, = set(_ligands(mid)) - set(HEMES.values())
     _delete_chain(mid, "A")
-    assert set(_ligands(mid)) == set(HEMES.values()) - {HEMES["A"]}
+    assert set(_ligands(mid)) == set(HEMES.values()) - {HEMES["A"]} | {copied}
 
 
 @pytest.mark.integration

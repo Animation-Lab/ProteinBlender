@@ -665,7 +665,7 @@ def home_domain(wrapper, obj):
     return next((domain for _id, domain in _domains(wrapper) if domain.object == obj.parent), None)
 
 
-def _attach(obj, parent) -> None:
+def attach(obj, parent) -> None:
     """Parent ``obj`` to another object where it stands.
 
     The difference goes into the parent inverse: its own transform may be keyed,
@@ -779,14 +779,14 @@ def follow_chains(wrapper) -> None:
             home = (pieces[0] if len(pieces) == 1
                     else polymer().touched_most(obj, pieces)).object
         if obj.parent != home:
-            _attach(obj, home)
+            attach(obj, home)
 
 
 def release_ligands(wrapper, obj) -> None:
     """Hand a domain object's ligands to the protein, before that object goes.
     :func:`follow_chains` gives them to the domains that replace it."""
     for ligand in ligands_on(obj):
-        _attach(ligand, wrapper.molecule.object)
+        attach(ligand, wrapper.molecule.object)
 
 
 def part_with(wrapper, domain_id) -> None:
@@ -877,7 +877,7 @@ def settle_orphans(wrappers) -> bool:
         homes = {_chain_key(domain_id, domain) for domain_id, domain in _domains(wrapper)}
         for obj in ligands:
             if obj[HOME_PROP] in homes:
-                _attach(obj, wrapper.molecule.object)
+                attach(obj, wrapper.molecule.object)
             else:
                 delete_ligand(obj)
         follow_chains(wrapper)
