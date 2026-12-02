@@ -6,46 +6,11 @@
       "schema_version": "1.0.0",
       "id": "proteinblender_alpha",
       "name": "ProteinBlender (Alpha)",
-      "version": "1.2.8",
+      "version": "1.3.0",
       "tagline": "Alpha test build - disable the release version while testing",
-      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.2.8/proteinblender_alpha-1.2.8-windows_x64.zip",
-      "archive_size": 246287656,
-      "archive_hash": "sha256:6dce86df1538c4bcdf12227a8222c09c0b73c46e1c1f650ed8481cacff1a0dcc",
-      "blender_version_min": "5.0.0",
-      "type": "add-on",
-      "maintainer": "Dillon Lee <dlee123@gmail.com>",
-      "license": [
-        "SPDX:GPL-3.0-or-later"
-      ],
-      "website": "https://github.com/Animation-Lab/ProteinBlender",
-      "platforms": [
-        "windows-x64"
-      ],
-      "python_versions": [
-        "3.11",
-        "3.13"
-      ],
-      "tags": [
-        "Geometry Nodes",
-        "Import-Export"
-      ],
-      "permissions": {
-        "network": "Downloading structural data from the PDB and AFPDB",
-        "files": "Importing data files from disk and caching downloads"
-      },
-      "copyright": [
-        "2024-2025 Dillon Lee"
-      ]
-    },
-    {
-      "schema_version": "1.0.0",
-      "id": "proteinblender_alpha",
-      "name": "ProteinBlender (Alpha)",
-      "version": "1.2.8",
-      "tagline": "Alpha test build - disable the release version while testing",
-      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.2.8/proteinblender_alpha-1.2.8-linux_x64.zip",
-      "archive_size": 308976032,
-      "archive_hash": "sha256:146ff2cb0b7a379e18c0caf933665a9c8a23440bf5a280de57d69ce7c7d8b209",
+      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.3.0/proteinblender_alpha-1.3.0-linux_x64.zip",
+      "archive_size": 309013581,
+      "archive_hash": "sha256:17f6ad87617d2c5eb8a3ffd7276b45114c95ee0c73ee6378cb0549a6a61e94ae",
       "blender_version_min": "5.0.0",
       "type": "add-on",
       "maintainer": "Dillon Lee <dlee123@gmail.com>",
@@ -76,11 +41,46 @@
       "schema_version": "1.0.0",
       "id": "proteinblender_alpha",
       "name": "ProteinBlender (Alpha)",
-      "version": "1.2.8",
+      "version": "1.3.0",
       "tagline": "Alpha test build - disable the release version while testing",
-      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.2.8/proteinblender_alpha-1.2.8-macos_x64.zip",
-      "archive_size": 244965343,
-      "archive_hash": "sha256:62dcb515fbcf27f8af68ebb66c24e6daa4fa5ccb7c74cba79182dd0fccf785a5",
+      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.3.0/proteinblender_alpha-1.3.0-macos_arm64.zip",
+      "archive_size": 229985788,
+      "archive_hash": "sha256:a75fda14766b4a1b559dbf1113e3f738e46e8b309a6a505975c622e65c4ba523",
+      "blender_version_min": "5.0.0",
+      "type": "add-on",
+      "maintainer": "Dillon Lee <dlee123@gmail.com>",
+      "license": [
+        "SPDX:GPL-3.0-or-later"
+      ],
+      "website": "https://github.com/Animation-Lab/ProteinBlender",
+      "platforms": [
+        "macos-arm64"
+      ],
+      "python_versions": [
+        "3.11",
+        "3.13"
+      ],
+      "tags": [
+        "Geometry Nodes",
+        "Import-Export"
+      ],
+      "permissions": {
+        "network": "Downloading structural data from the PDB and AFPDB",
+        "files": "Importing data files from disk and caching downloads"
+      },
+      "copyright": [
+        "2024-2025 Dillon Lee"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "id": "proteinblender_alpha",
+      "name": "ProteinBlender (Alpha)",
+      "version": "1.3.0",
+      "tagline": "Alpha test build - disable the release version while testing",
+      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.3.0/proteinblender_alpha-1.3.0-macos_x64.zip",
+      "archive_size": 245002892,
+      "archive_hash": "sha256:87af29fb70955bc2a55bef7fc47db76a6c9e05975db5d7e3362eab9c5b653b2e",
       "blender_version_min": "5.0.0",
       "type": "add-on",
       "maintainer": "Dillon Lee <dlee123@gmail.com>",
@@ -111,11 +111,11 @@
       "schema_version": "1.0.0",
       "id": "proteinblender_alpha",
       "name": "ProteinBlender (Alpha)",
-      "version": "1.2.8",
+      "version": "1.3.0",
       "tagline": "Alpha test build - disable the release version while testing",
-      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.2.8/proteinblender_alpha-1.2.8-macos_arm64.zip",
-      "archive_size": 229948239,
-      "archive_hash": "sha256:65a07bd2aa43e7d6630ff885c45f9bfe2644301c4b564749b297e24741222d8a",
+      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/alpha-1.3.0/proteinblender_alpha-1.3.0-windows_x64.zip",
+      "archive_size": 246325205,
+      "archive_hash": "sha256:32ff5305924f2c09db3e707fccf13de59e8326946b7c8d1337312b3e06ab0ef3",
       "blender_version_min": "5.0.0",
       "type": "add-on",
       "maintainer": "Dillon Lee <dlee123@gmail.com>",
@@ -124,7 +124,7 @@
       ],
       "website": "https://github.com/Animation-Lab/ProteinBlender",
       "platforms": [
-        "macos-arm64"
+        "windows-x64"
       ],
       "python_versions": [
         "3.11",
