@@ -256,6 +256,9 @@ def filament_bend_follow_handler(scene, depsgraph):
     global _following
     if _following:
         return
+    from ..core.pose_thumbnail import is_thumbnail_rendering
+    if is_thumbnail_rendering():
+        return
 
     moved = {update.id.name for update in depsgraph.updates
              if update.is_updated_transform

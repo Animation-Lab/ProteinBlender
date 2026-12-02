@@ -472,13 +472,17 @@ def build_poses():
 def build_pose_library():
     """The puppet-based pose LIBRARY (``scene.pose_library``).
 
-    Its capture operator is a modal dialog with per-instance Python state and
-    is unreachable headless (see COVERAGE.md), so the rows are written
-    directly. That is legitimate here: this lane tests whether the *data*
-    survives a .blend round trip, not how it was produced.
+    One row is written directly, as an older file would carry it (no uid, no
+    thumbnail): this lane tests whether the *data* survives a .blend round
+    trip, not how it was produced. A second pose is made through Create Pose,
+    as the panel makes it, so its packed thumbnail and full-size UI preview
+    ride along; the verifier checks the reopened pixels against the ones
+    recorded here.
     """
+    import numpy as np
+
     mid = H.import_local("4hhb.pdb", "4hhb")
-    _puppet_id, controller, _chains = _make_puppet(mid, "LibPuppet")
+    puppet_id, controller, _chains = _make_puppet(mid, "LibPuppet")
     controller.location = (1.5, 0.5, -0.5)
 
     scene = bpy.context.scene
@@ -495,7 +499,34 @@ def build_pose_library():
     entry.color = (0.4, 0.7, 0.2, 1.0)
     entry.has_color = True
 
-    assert len(scene.pose_library) == 1
+    assert bpy.ops.proteinblender.create_pose(
+        'EXEC_DEFAULT', pose_name="Thumbnailed", puppet_ids=puppet_id) == {'FINISHED'}
+    made = scene.pose_library[-1]
+    thumb = made.thumbnail
+    assert made.uid, "Create Pose gave the pose no uid"
+    assert thumb is not None, "Create Pose made no thumbnail"
+    assert thumb.packed_file is not None, "the thumbnail is not packed into the file"
+    assert tuple(thumb.size) == (512, 512)
+    assert tuple(thumb.preview.image_size) == (512, 512)
+    w, h = thumb.size
+    pixels = np.empty(w * h * 4, dtype=np.float32)
+    thumb.pixels.foreach_get(pixels)
+    grid = pixels.reshape(h, w, 4)
+    assert float(grid[..., :3].std()) > 0.02, "the thumbnail is a flat colour"
+    quads = [
+        float(grid[:h // 2, :w // 2, :3].mean()),
+        float(grid[:h // 2, w // 2:, :3].mean()),
+        float(grid[h // 2:, :w // 2, :3].mean()),
+        float(grid[h // 2:, w // 2:, :3].mean()),
+    ]
+    scene["pb_rt_pose_thumbnail"] = {
+        "uid": made.uid,
+        "image": thumb.name,
+        "mean": [float(v) for v in grid.reshape(-1, 4).mean(axis=0)],
+        "quads": quads,
+    }
+
+    assert len(scene.pose_library) == 2
     assert len(scene.pose_library[0].transforms) == 1
     assert scene.pose_library[0].name == "Docked"
 

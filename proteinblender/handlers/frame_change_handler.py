@@ -16,6 +16,10 @@ from bpy.app.handlers import persistent
 @persistent
 def update_colors_on_frame_change(scene):
     """Update object colors from custom properties when frame changes"""
+    from ..core.pose_thumbnail import is_thumbnail_rendering
+    if is_thumbnail_rendering():
+        return
+
     # Import here to avoid circular imports
     from ..core.visual_style import apply_color_to_object
 

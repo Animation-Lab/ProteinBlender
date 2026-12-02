@@ -23,13 +23,18 @@ def _strip_puppet_from_pose_library(scene, puppet_id):
     if not hasattr(scene, 'pose_library'):
         return
     for pose in scene.pose_library:
+        stripped = False
         # Drop matching transforms in reverse (collection mutation safety).
         for i in range(len(pose.transforms) - 1, -1, -1):
             if pose.transforms[i].puppet_id == puppet_id:
                 pose.transforms.remove(i)
+                stripped = True
 
         if pose.puppet_ids:
-            ids = [pid for pid in pose.puppet_ids.split(',') if pid and pid != puppet_id]
+            raw_ids = [pid for pid in pose.puppet_ids.split(',') if pid]
+            ids = [pid for pid in raw_ids if pid != puppet_id]
+            if len(ids) != len(raw_ids):
+                stripped = True
             pose.puppet_ids = ','.join(ids)
         # puppet_names is parallel to puppet_ids by index at save time, but
         # it's display-only and the two can drift if older poses were captured
@@ -44,6 +49,8 @@ def _strip_puppet_from_pose_library(scene, puppet_id):
             if t.puppet_name:
                 surviving_names.append(t.puppet_name)
         pose.puppet_names = ', '.join(surviving_names)
+        if stripped and hasattr(pose, "thumbnail_stale"):
+            pose.thumbnail_stale = True
 
 
 class PROTEINBLENDER_OT_create_puppet(Operator):

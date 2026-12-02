@@ -597,6 +597,8 @@ def prune_empty_poses(scene) -> int:
     for i in range(len(scene.pose_library) - 1, -1, -1):
         pose = scene.pose_library[i]
         if len(pose.transforms) == 0 and not pose.puppet_ids:
+            from ..core.pose_thumbnail import cleanup_pose_thumbnail
+            cleanup_pose_thumbnail(pose)
             scene.pose_library.remove(i)
             removed += 1
     if hasattr(scene, 'active_pose_index') and \
@@ -1650,6 +1652,9 @@ def detect_deleted_molecules(scene, depsgraph):
     its protein's list row, so the scene's own count is watched as well.
     """
     try:
+        from ..core.pose_thumbnail import is_thumbnail_rendering
+        if is_thumbnail_rendering():
+            return
         count, prev = _object_counts(scene), _object_count_cache[0]
         _object_count_cache[0] = count
         if prev is not None and (count[0] < prev[0]
