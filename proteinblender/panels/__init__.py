@@ -25,6 +25,7 @@ from .pose_library_panel import (
     PROTEINBLENDER_OT_apply_pose,
     PROTEINBLENDER_OT_capture_pose,
     PROTEINBLENDER_OT_delete_pose,
+    PROTEINBLENDER_OT_preview_pose_thumbnail,
 )
 from .animation_panel import (
     PROTEINBLENDER_KeyframeListItem,
@@ -55,6 +56,7 @@ __all__ = [
     'PROTEINBLENDER_OT_apply_pose',
     'PROTEINBLENDER_OT_capture_pose',
     'PROTEINBLENDER_OT_delete_pose',
+    'PROTEINBLENDER_OT_preview_pose_thumbnail',
     'PROTEINBLENDER_PT_animation',
     'CLASSES',
     'register',
@@ -77,6 +79,7 @@ CLASSES = [
     PROTEINBLENDER_OT_apply_pose,
     PROTEINBLENDER_OT_capture_pose,
     PROTEINBLENDER_OT_delete_pose,
+    PROTEINBLENDER_OT_preview_pose_thumbnail,
     PROTEINBLENDER_OT_anim_delete_keyframe,
     PROTEINBLENDER_OT_jump_to_keyframe,
     PROTEINBLENDER_OT_edit_keyframe,

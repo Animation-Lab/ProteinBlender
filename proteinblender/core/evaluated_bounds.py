@@ -58,17 +58,18 @@ def _local_points(obj):
     return corners, np.zeros(len(corners))
 
 
-def evaluated_bounds(context, owners):
-    """``(low, high)`` world corners of what ``owners`` draw, or None.
+def evaluated_points(context, owners):
+    """Yield ``(owner_name, world_points, local_radii, linear_3x3)`` per drawn instance.
 
-    ``owners``: names of the objects to measure. An instance counts toward its
-    owner - the object whose geometry nodes made it - so an assembly's copies
-    count toward the domain they copy. Viewport-hidden objects never reach the
-    depsgraph's instance list, so they are not measured.
+    Shared depsgraph traversal for :func:`evaluated_bounds` and pose thumbnail
+    framing. ``world_points`` is an ``(N, 3)`` float64 array of finite world
+    coordinates (already through GN pivots, assembly/filament instances, and
+    modifiers); ``local_radii`` is ``(N,)`` float64 local sphere radii (zero for
+    mesh vertices); ``linear_3x3`` is the instance's ``(3, 3)`` world linear
+    transform so callers can project exact ellipsoid support ``r * ||A^T a||``
+    onto any unit axis ``a``.
     """
     context.view_layer.update()
-    low = np.full(3, math.inf)
-    high = np.full(3, -math.inf)
     cache = {}
     for instance in context.evaluated_depsgraph_get().object_instances:
         obj = instance.object
@@ -85,18 +86,32 @@ def evaluated_bounds(context, owners):
         if cache[key] is None:
             continue
         points, radii = cache[key]
-        matrix = np.array(instance.matrix_world)
+        matrix = np.array(instance.matrix_world, dtype=np.float64)
         linear = matrix[:3, :3]
         world = points @ linear.T + matrix[:3, 3]
+        finite = np.isfinite(world).all(axis=1)
+        if not finite.any():
+            continue
+        yield owner.name, world[finite], radii[finite], linear
+
+
+def evaluated_bounds(context, owners):
+    """``(low, high)`` world corners of what ``owners`` draw, or None.
+
+    ``owners``: names of the objects to measure. An instance counts toward its
+    owner - the object whose geometry nodes made it - so an assembly's copies
+    count toward the domain they copy. Viewport-hidden objects never reach the
+    depsgraph's instance list, so they are not measured.
+    """
+    low = np.full(3, math.inf)
+    high = np.full(3, -math.inf)
+    for _owner, world, radii, linear in evaluated_points(context, owners):
         # A local sphere of radius r maps to an ellipsoid whose reach along
         # world axis i is r * |row i of the linear part|: exact under rotation,
         # non-uniform scale and shear alike.
         reach = radii[:, None] * np.linalg.norm(linear, axis=1)[None, :]
-        finite = np.isfinite(world).all(axis=1)
-        if not finite.any():
-            continue
-        low = np.minimum(low, (world - reach)[finite].min(axis=0))
-        high = np.maximum(high, (world + reach)[finite].max(axis=0))
+        low = np.minimum(low, (world - reach).min(axis=0))
+        high = np.maximum(high, (world + reach).max(axis=0))
     if not np.isfinite(low).all():
         return None
     return Vector(low), Vector(high)

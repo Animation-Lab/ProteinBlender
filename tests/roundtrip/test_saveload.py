@@ -189,6 +189,9 @@ def test_saveload_roundtrip(name, tmp_path):
     if name == "bent_filament":
         assert payload.get("filament_hidden_checked"), payload.keys()
         assert payload.get("filament_restyled_checked"), payload.keys()
+    if name == "pose_library":
+        # The reopened thumbnail's pixels and full-size preview were checked.
+        assert payload.get("pose_thumbnail_checked"), payload.keys()
 
 
 @pytest.mark.roundtrip

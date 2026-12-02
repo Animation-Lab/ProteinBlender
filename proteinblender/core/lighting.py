@@ -204,13 +204,42 @@ def _illustration_display(context, enabled, preview, outlines):
             scene[viewport_key] = records
 
 
+def rig_layout(center, radius, rotation, preset='STUDIO', brightness=1.0):
+    """Compute the 4-light layout for ``preset`` around ``(center, radius)``.
+
+    Returns ``(lights, ambient)`` where ``lights`` is a list of light spec dicts
+    (``role``, ``location``, ``rotation``, ``energy``, ``size``, ``use_shadow``,
+    ``specular_factor``) and ``ambient`` is the world background strength.
+    Pure math (no scene mutations), shared by :func:`setup_lighting` and pose
+    thumbnail rendering.
+    """
+    powers, softness, ambient, shadows = PRESETS[preset]
+    center = Vector(center)
+    radius = max(float(radius), 0.001)
+    lights = []
+    for role, offset, power in zip(ROLES, OFFSETS, powers):
+        location = center + rotation @ (Vector(offset) * radius)
+        rot_euler = (center - location).to_track_quat('-Z', 'Y').to_euler()
+        lights.append({
+            "role": role,
+            "location": location,
+            "rotation": rot_euler,
+            "energy": power * radius ** 2 * brightness,
+            "size": softness * radius,
+            "use_shadow": shadows,
+            "specular_factor": 0.35,
+        })
+    return lights, ambient * brightness
+
+
 def setup_lighting(context, preset='STUDIO', brightness=1.0, alignment='AUTO',
                    mute_existing=True, preview=True, outlines=True, outline_width=1, background_color=(1, 1, 1)):
     if preset == 'DEFAULT':
         return remove_lighting(context)
     center, radius = scene_bounds(context)  # Validate before changing the scene.
     rotation = view_rotation(context, alignment)
-    powers, softness, ambient, shadows = PRESETS[preset]
+    lights, ambient_strength = rig_layout(
+        center, radius, rotation, preset=preset, brightness=brightness)
     scene = context.scene
     if 'pb_lighting_original_engine' not in scene:
         scene['pb_lighting_original_engine'] = scene.render.engine
@@ -219,7 +248,8 @@ def setup_lighting(context, preset='STUDIO', brightness=1.0, alignment='AUTO',
     scene['pb_lighting_settings'] = dict(preset=preset, brightness=brightness,
         alignment=alignment, mute_existing=mute_existing, preview=preview,
         outlines=outlines, outline_width=outline_width, background_color=list(background_color))
-    for role, offset, power in zip(ROLES, OFFSETS, powers):
+    for spec in lights:
+        role = spec["role"]
         obj = next((o for o in rig.objects if o.get(TAG) == role and o.type == 'LIGHT'), None)
         if obj is None:
             data = bpy.data.lights.new("PB " + role, 'AREA')
@@ -227,8 +257,8 @@ def setup_lighting(context, preset='STUDIO', brightness=1.0, alignment='AUTO',
             obj[TAG] = role
             rig.objects.link(obj)
         obj.parent = None
-        obj.location = center + rotation @ (Vector(offset) * radius)
-        obj.rotation_euler = (center - obj.location).to_track_quat('-Z', 'Y').to_euler()
+        obj.location = spec["location"]
+        obj.rotation_euler = spec["rotation"]
         obj.scale = (1, 1, 1)
         obj.hide_render = obj.hide_viewport = False
         obj.hide_set(False)
@@ -238,15 +268,15 @@ def setup_lighting(context, preset='STUDIO', brightness=1.0, alignment='AUTO',
         light.shape = 'DISK'
         light.normalize = True
         light.color = (1, 1, 1)
-        light.energy = power * radius ** 2 * brightness
-        light.size = softness * radius
-        light.use_shadow = shadows
-        light.specular_factor = 0.35
+        light.energy = spec["energy"]
+        light.size = spec["size"]
+        light.use_shadow = spec["use_shadow"]
+        light.specular_factor = spec["specular_factor"]
     rig["center"] = list(center)
     rig["radius"] = radius
     rig["preset"] = preset
     _other_lights(context, rig, mute_existing)
-    _world(scene, 1 if preset == 'ILLUSTRATION' else ambient * brightness,
+    _world(scene, 1 if preset == 'ILLUSTRATION' else ambient_strength,
            background_color if preset == 'ILLUSTRATION' else (1, 1, 1))
     from .illustration import set_illustration
     set_illustration(scene, preset == 'ILLUSTRATION', brightness, outlines)

@@ -180,67 +180,72 @@ def apply_filaments(pose) -> int:
 
 
 def capture_pose_preview(context, pose):
-    """Capture a preview image for the pose"""
+    """Backwards-compatible name for :func:`core.pose_thumbnail.capture_pose_thumbnail`.
+
+    The old body screenshotted the 3D view (``bpy.ops.render.opengl``): from
+    the Properties editor that was the scene camera's view of everything, and
+    headless it raised. The thumbnail is now rendered from the pose's own
+    parts alone; see ``core/pose_thumbnail.py``.
+    """
+    from ..core.pose_thumbnail import capture_pose_thumbnail
+    return capture_pose_thumbnail(context, pose)
+
+
+def _capture_thumbnail(context, pose, operator):
+    """Make ``pose``'s thumbnail without ever failing the pose itself.
+
+    A pose is its transforms; the picture is a convenience. Anything that goes
+    wrong making it leaves the pose saved, marked stale, and says so.
+    """
     try:
-        import tempfile
-        from pathlib import Path
-        
-        # Create temp directory for pose previews if it doesn't exist
-        temp_dir = Path(tempfile.gettempdir()) / "proteinblender_poses"
-        temp_dir.mkdir(exist_ok=True)
-        
-        # Generate filename based on pose name and timestamp
-        import time
-        timestamp = str(int(time.time()))
-        safe_name = "".join(c if c.isalnum() or c in "_-" else "_" for c in pose.name)
-        preview_file = temp_dir / f"pose_{safe_name}_{timestamp}.png"
-        
-        # Store current render settings
-        old_path = context.scene.render.filepath
-        old_format = context.scene.render.image_settings.file_format
-        old_res_x = context.scene.render.resolution_x
-        old_res_y = context.scene.render.resolution_y
-        old_percentage = context.scene.render.resolution_percentage
-        
-        # Configure render for thumbnail
-        context.scene.render.filepath = str(preview_file)
-        context.scene.render.image_settings.file_format = 'PNG'
-        context.scene.render.resolution_x = 256
-        context.scene.render.resolution_y = 256
-        context.scene.render.resolution_percentage = 100
-        
-        # Render viewport preview
-        bpy.ops.render.opengl(write_still=True, view_context=True)
-        
-        # Restore render settings
-        context.scene.render.filepath = old_path
-        context.scene.render.image_settings.file_format = old_format
-        context.scene.render.resolution_x = old_res_x
-        context.scene.render.resolution_y = old_res_y
-        context.scene.render.resolution_percentage = old_percentage
-        
-        # Store the preview path in the pose
-        pose.preview_path = str(preview_file)
-        
-        # Load the image into Blender's data so it's available for display
-        # This must be done here, not during drawing
-        try:
-            # Check if image already exists and remove it
-            img_name = f"pose_preview_{safe_name}"
-            if img_name in bpy.data.images:
-                old_img = bpy.data.images[img_name]
-                bpy.data.images.remove(old_img)
-            
-            # Load the new image
-            img = bpy.data.images.load(str(preview_file))
-            img.name = img_name
-            # Generate preview for UI display
-            img.preview_ensure()
-        except Exception as e:
-            print(f"Warning: Could not load preview into Blender: {e}")
-        
-    except Exception as e:
-        print(f"Warning: Could not capture pose preview: {e}")
+        capture_pose_preview(context, pose)
+    except Exception as exc:  # the pose must survive a failed picture
+        pose.thumbnail_stale = True
+        print(f"Warning: could not make the thumbnail of pose '{pose.name}': {exc}")
+    if pose.thumbnail_stale:
+        operator.report({'WARNING'},
+                        f"Pose '{pose.name}' saved, but its thumbnail could not be made")
+
+
+def _ensure_uid(pose):
+    if not pose.uid:
+        import uuid
+        pose.uid = uuid.uuid4().hex
+    return pose.uid
+
+
+def _pose_preview_icon(pose):
+    """The icon id of the pose's thumbnail, or 0 when there is none to draw.
+
+    Read-only: draw() must not write ID data, so a missing preview is never
+    generated here (the capture writes it, at full resolution).
+    """
+    img = getattr(pose, "thumbnail", None)
+    if img is None:
+        return 0
+    preview = img.preview
+    if preview is None:
+        return 0
+    return preview.icon_id
+
+
+def _card_layout(context):
+    """``(columns, icon_scale)`` for the pose cards in this region.
+
+    ``template_icon`` draws ``scale`` UI units square (one unit is 20 px times
+    the interface scale), so the thumbnail is sized from the room each card
+    gets: one wide card per row in a narrow Properties editor, two when each
+    can still keep a large picture.
+    """
+    prefs = getattr(context, "preferences", None)
+    ui_scale = (getattr(getattr(prefs, "system", None), "ui_scale", 1.0) or 1.0)
+    region = getattr(context, "region", None)
+    width = (getattr(region, "width", 0) or 360)
+    units = width / (20.0 * ui_scale)
+    columns = 1 if units < 21.0 else 2
+    # Panel, box and card margins take about 3.5 units off each column.
+    icon_scale = max(6.0, min(24.0, units / columns - 3.5))
+    return columns, icon_scale
 
 class GroupSelectionItem(PropertyGroup):
     """Helper class to store puppet selection state"""
@@ -343,6 +348,7 @@ class PROTEINBLENDER_OT_create_pose(Operator):
 
         pose = scene.pose_library.add()
         pose.name = self.pose_name
+        _ensure_uid(pose)
         pose.puppet_ids = ','.join(p['id'] for p in chosen)
         pose.puppet_names = ', '.join(p['name'] for p in chosen)
         pose.created_timestamp = datetime.now().isoformat()
@@ -350,7 +356,7 @@ class PROTEINBLENDER_OT_create_pose(Operator):
         for puppet in chosen:
             capture_puppet(context, pose, puppet['id'])
         capture_filaments(context, pose)
-        capture_pose_preview(context, pose)
+        _capture_thumbnail(context, pose, self)
 
         if hasattr(scene, 'active_pose_index'):
             scene.active_pose_index = len(scene.pose_library) - 1
@@ -552,9 +558,10 @@ class PROTEINBLENDER_OT_capture_pose(Operator):
 
         # Update timestamp
         pose.modified_timestamp = datetime.now().isoformat()
-        
-        # Update screenshot preview
-        capture_pose_preview(context, pose)
+
+        # A fresh thumbnail of the arrangement just captured.
+        _ensure_uid(pose)
+        _capture_thumbnail(context, pose, self)
         
         self.report({'INFO'}, f"Captured current positions for pose '{pose.name}'")
         return {'FINISHED'}
@@ -584,7 +591,11 @@ class PROTEINBLENDER_OT_delete_pose(Operator):
             return {'CANCELLED'}
         
         pose_name = scene.pose_library[self.pose_index].name
-        
+
+        # Release the pose's own thumbnail image (only if nothing else holds it).
+        from ..core.pose_thumbnail import cleanup_pose_thumbnail
+        cleanup_pose_thumbnail(scene.pose_library[self.pose_index])
+
         # Remove the pose
         scene.pose_library.remove(self.pose_index)
         
@@ -642,112 +653,122 @@ class PROTEINBLENDER_PT_pose_library(Panel):
             return
         
         main_box.separator()
-        
-        # Grid layout for pose cards
+
+        columns, icon_scale = _card_layout(context)
         grid = main_box.grid_flow(
             row_major=True,
-            columns=2,  # 2 columns for better fit
+            columns=columns,
             even_columns=True,
             even_rows=False,
-            align=True
+            align=False,
         )
-        
-        # Display each pose as a card
+        active_idx = getattr(scene, 'active_pose_index', 0)
+
         for idx, pose in enumerate(scene.pose_library):
-            # Create a box for each pose
             pose_box = grid.box()
             pose_col = pose_box.column()
-            
-            # Header with pose name
-            header = pose_col.row()
-            active_idx = getattr(scene, 'active_pose_index', 0)
-            header.label(text=pose.name, icon='LAYER_ACTIVE' if idx == active_idx else 'LAYER_USED')
-            
-            # Puppets label
-            if pose.puppet_names:
-                puppets_box = pose_col.box()
-                puppets_box.scale_y = 0.8
-                puppets_box.label(text="Puppets:", icon='ARMATURE_DATA')
-                # Split long puppet lists into multiple lines
-                puppet_names = pose.puppet_names.split(', ')
-                for i in range(0, len(puppet_names), 2):
-                    row = puppets_box.row()
-                    row.scale_y = 0.8
-                    row.label(text=', '.join(puppet_names[i:i+2]))
-            
-            # Screenshot preview
-            screenshot_box = pose_col.box()
-            
-            # Try to display the preview image
-            preview_shown = False
-            
-            # Look for the image in Blender's loaded images
-            # The image should have been loaded when the pose was created
-            if pose.preview_path:
-                import os
-                # Normalize the preview path for comparison
-                preview_path_normalized = os.path.normpath(pose.preview_path)
-                
-                # Find image by comparing normalized paths
-                for img in bpy.data.images:
-                    # Skip images without filepath
-                    if not img.filepath:
-                        continue
-                    
-                    # Compare normalized paths
-                    img_path_normalized = os.path.normpath(img.filepath)
-                    
-                    if preview_path_normalized == img_path_normalized:
-                        # Found the image!
-                        if img.preview and img.preview.icon_id > 0:
-                            # Use template_icon for a single large preview
-                            # This method is designed specifically for displaying large icons
-                            screenshot_box.template_icon(icon_value=img.preview.icon_id, scale=5.0)
-                            
-                            preview_shown = True
-                            break
-            
-            # If no preview shown, display placeholder with proper scaling
-            if not preview_shown:
-                # Use a centered layout with a large placeholder icon
-                col = screenshot_box.column()
-                col.alignment = 'CENTER'
-                row = col.row()
+
+            # Header: name, and a magnifier that opens the picture full size.
+            header = pose_col.row(align=True)
+            header.label(text=pose.name,
+                         icon='LAYER_ACTIVE' if idx == active_idx else 'LAYER_USED')
+            icon_id = _pose_preview_icon(pose)
+            if icon_id:
+                zoom = header.operator("proteinblender.preview_pose_thumbnail",
+                                       text="", icon='VIEWZOOM', emboss=False)
+                zoom.pose_index = idx
+
+            # The thumbnail, as large as the card allows.
+            picture = pose_col.box()
+            if icon_id:
+                row = picture.row()
+                row.alignment = 'CENTER'
+                row.template_icon(icon_value=icon_id, scale=icon_scale)
+                if getattr(pose, "thumbnail_stale", False):
+                    note = picture.row()
+                    note.alignment = 'CENTER'
+                    note.scale_y = 0.7
+                    note.label(text="Out of date - Update to recapture", icon='ERROR')
+            else:
+                row = picture.row()
                 row.alignment = 'CENTER'
                 row.scale_x = 3.0
                 row.scale_y = 3.0
                 row.label(text="", icon='IMAGE_DATA')
-            
+                note = picture.row()
+                note.alignment = 'CENTER'
+                note.scale_y = 0.7
+                if getattr(pose, "thumbnail_stale", False):
+                    note.label(text="No picture - Update to recapture", icon='ERROR')
+                else:
+                    note.label(text="Update to capture a picture", icon='INFO')
+
+            # Puppets, compactly.
+            if pose.puppet_names:
+                puppet_names = pose.puppet_names.split(', ')
+                for i in range(0, len(puppet_names), 2):
+                    row = pose_col.row()
+                    row.scale_y = 0.7
+                    row.label(text=', '.join(puppet_names[i:i + 2]),
+                              icon='ARMATURE_DATA' if i == 0 else 'BLANK1')
+
             # Action buttons
             button_row = pose_col.row(align=True)
-            
-            # Apply button
-            apply_op = button_row.operator(
-                "proteinblender.apply_pose",
-                text="Apply"
-            )
+            apply_op = button_row.operator("proteinblender.apply_pose", text="Apply")
             apply_op.pose_index = idx
-            
-            # Update button (formerly Capture)
-            capture_op = button_row.operator(
-                "proteinblender.capture_pose",
-                text="Update"
-            )
+            capture_op = button_row.operator("proteinblender.capture_pose", text="Update")
             capture_op.pose_index = idx
-            
-            # Delete button with only trash icon
-            delete_op = button_row.operator(
-                "proteinblender.delete_pose",
-                text="",
-                icon='TRASH'
-            )
+            delete_op = button_row.operator("proteinblender.delete_pose", text="", icon='TRASH')
             delete_op.pose_index = idx
-            
-            # Timestamp info
+
             if pose.modified_timestamp:
                 info_row = pose_col.row()
                 info_row.scale_y = 0.6
                 info_row.label(text=f"Modified: {pose.modified_timestamp[:10]}")
+
+
+class PROTEINBLENDER_OT_preview_pose_thumbnail(Operator):
+    """Show this pose's thumbnail full size"""
+    bl_idname = "proteinblender.preview_pose_thumbnail"
+    bl_label = "Pose Thumbnail"
+    bl_description = "Show this pose's picture full size"
+    bl_options = {'INTERNAL'}
+
+    SCALE = 22.0  # UI units: the picture's side in the popup
+
+    pose_index: IntProperty(name="Pose Index", default=0)
+
+    def _pose(self, context):
+        library = getattr(context.scene, "pose_library", ())
+        if 0 <= self.pose_index < len(library):
+            return library[self.pose_index]
+        return None
+
+    def invoke(self, context, event):
+        pose = self._pose(context)
+        if pose is None or not _pose_preview_icon(pose):
+            return {'CANCELLED'}
+        # invoke_popup multiplies width by Blender's UI_SCALE_FAC internally,
+        # so pass the logical pixel width directly (do not multiply by ui_scale).
+        width = int((self.SCALE + 2.0) * 20.0)
+        return context.window_manager.invoke_popup(self, width=width)
+
+    def draw(self, context):
+        layout = self.layout
+        pose = self._pose(context)
+        if pose is None:
+            return
+        layout.label(text=pose.name, icon='ARMATURE_DATA')
+        icon_id = _pose_preview_icon(pose)
+        if icon_id:
+            row = layout.row()
+            row.alignment = 'CENTER'
+            row.template_icon(icon_value=icon_id, scale=self.SCALE)
+        if pose.puppet_names:
+            layout.label(text=pose.puppet_names)
+
+    def execute(self, context):
+        return {'FINISHED'}
 
 
 class PROTEINBLENDER_OT_toggle_puppet_selection(Operator):

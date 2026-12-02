@@ -124,6 +124,16 @@ def restore_temperature_motion_on_load(dummy):
     restore_saved_motion()
 
 
+@persistent
+def migrate_pose_thumbnails_on_load(dummy):
+    """Migrate legacy preview_path thumbnails and ensure full-res previews."""
+    try:
+        from ..core.pose_thumbnail import migrate_legacy_thumbnails
+        migrate_legacy_thumbnails()
+    except Exception as e:
+        print(f"ProteinBlender: pose thumbnail migration failed: {e}")
+
+
 def _register_handler(handler_list, handler):
     """Helper to register a handler if not already registered."""
     if handler not in handler_list:
@@ -152,6 +162,7 @@ def register_load_handlers():
     # any rebuild the prior handlers do is overwritten)
     _register_handler(bpy.app.handlers.load_post, resync_domain_colors_on_load)
     _register_handler(bpy.app.handlers.load_post, restore_temperature_motion_on_load)
+    _register_handler(bpy.app.handlers.load_post, migrate_pose_thumbnails_on_load)
 
 
 def unregister_load_handlers():
@@ -160,6 +171,7 @@ def unregister_load_handlers():
     _unregister_handler(bpy.app.handlers.load_post, create_workspace_on_load)
     _unregister_handler(bpy.app.handlers.load_post, resync_domain_colors_on_load)
     _unregister_handler(bpy.app.handlers.load_post, restore_temperature_motion_on_load)
+    _unregister_handler(bpy.app.handlers.load_post, migrate_pose_thumbnails_on_load)
 
 
 CLASSES = []

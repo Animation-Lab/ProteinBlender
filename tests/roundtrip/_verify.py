@@ -425,6 +425,44 @@ def main():
             assert gap < 1e-3, f"the restyled subunit is drawn {gap} off where it stood"
             out["filament_restyled_checked"] = record["key"]
 
+        pose_thumbnail = bpy.context.scene.get("pb_rt_pose_thumbnail")
+        if pose_thumbnail is not None:
+            # A pose's picture must come back with the file: packed, at full
+            # size, its UI preview still the full-size one written at capture
+            # (Blender's own preview would be 256 px), and the same pixels.
+            import numpy as np
+            record = pose_thumbnail.to_dict()
+            pose = next((p for p in bpy.context.scene.pose_library
+                         if p.uid == record["uid"]), None)
+            assert pose is not None, (
+                f"no pose with uid {record['uid']!r} after reopening")
+            image = pose.thumbnail
+            assert image is not None, "the pose came back without its thumbnail"
+            assert image.name == record["image"], (image.name, record["image"])
+            assert image.packed_file is not None, "the thumbnail is no longer packed"
+            assert tuple(image.size) == (512, 512), tuple(image.size)
+            preview = image.preview
+            assert preview is not None and tuple(preview.image_size) == (512, 512), (
+                f"the UI preview came back at "
+                f"{tuple(preview.image_size) if preview else None}")
+            assert preview.is_image_custom, "the full-size preview was regenerated"
+            pixels = np.empty(512 * 512 * 4, dtype=np.float32)
+            image.pixels.foreach_get(pixels)
+            grid = pixels.reshape(512, 512, 4)
+            mean = grid.reshape(-1, 4).mean(axis=0)
+            assert np.allclose(mean, record["mean"], atol=0.01), (
+                f"thumbnail pixels changed: mean {mean.tolist()} vs {record['mean']}")
+            if "quads" in record:
+                quads = [
+                    float(grid[:256, :256, :3].mean()),
+                    float(grid[:256, 256:, :3].mean()),
+                    float(grid[256:, :256, :3].mean()),
+                    float(grid[256:, 256:, :3].mean()),
+                ]
+                assert np.allclose(quads, list(record["quads"]), atol=0.01), (
+                    f"thumbnail quadrant means changed: {quads} vs {list(record['quads'])}")
+            out["pose_thumbnail_checked"] = record["image"]
+
         if WANT_RENDER:
             try:
                 out["render_covered_pixels"] = _render_coverage()

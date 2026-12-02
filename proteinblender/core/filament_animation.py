@@ -328,6 +328,9 @@ def filament_frame_change(scene, depsgraph=None):
     global _following
     if _following:
         return
+    from .pose_thumbnail import is_thumbnail_rendering
+    if is_thumbnail_rendering():
+        return
     try:
         from ..utils.scene_manager import ProteinBlenderScene
         molecules = list(ProteinBlenderScene.get_instance().molecules.values())

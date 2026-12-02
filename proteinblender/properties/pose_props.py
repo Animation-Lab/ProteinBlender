@@ -1,7 +1,8 @@
 """Pose properties for scene-level pose management"""
 
 import bpy
-from bpy.props import StringProperty, IntProperty, BoolProperty, FloatVectorProperty, CollectionProperty
+from bpy.props import (StringProperty, IntProperty, BoolProperty, FloatVectorProperty,
+                       CollectionProperty, PointerProperty)
 from bpy.types import PropertyGroup
 
 
@@ -63,7 +64,35 @@ class ScenePose(PropertyGroup):
     # (core.filament_animation.capture_state). Neither is a chain transform.
     filament_states: StringProperty(name="Filament States", default="")
     
-    # Screenshot/preview (for future implementation)
+    # Stable identity: pose names repeat ("Pose 1" again after a delete), so
+    # anything keyed per pose (its thumbnail image's name) uses this instead.
+    uid: StringProperty(name="UID", description="Unique identifier for this pose", default="")
+
+    # The pose's picture: a packed image this pose holds (so it is saved with
+    # the .blend), with its UI preview filled at full resolution. A capture
+    # makes a fresh image rather than rewriting this one, so an undo step or a
+    # copied scene still holding the old one keeps its own picture.
+    thumbnail: PointerProperty(
+        name="Thumbnail",
+        description="Packed thumbnail image for this pose",
+        type=bpy.types.Image,
+    )
+    # Where the thumbnail was taken from, relative to the first puppet's
+    # controller, so later poses of the same puppet can be seen the same way.
+    thumbnail_view: FloatVectorProperty(
+        name="Thumbnail View",
+        description="Controller-local camera rotation quaternion",
+        size=4,
+        default=(1.0, 0.0, 0.0, 0.0),
+    )
+    has_thumbnail_view: BoolProperty(name="Has Thumbnail View", default=False)
+    thumbnail_stale: BoolProperty(
+        name="Thumbnail Stale",
+        description="Thumbnail could not be captured or needs updating",
+        default=False,
+    )
+
+    # Legacy: a screenshot in the OS temp folder. Only read to migrate old files.
     preview_path: StringProperty(name="Preview Path", description="Path to preview image")
     
     # Metadata
