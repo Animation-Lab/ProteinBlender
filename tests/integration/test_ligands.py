@@ -1,10 +1,11 @@
 """Ligands show on import, and each is a child of its own with its own name.
 
-A structure's ligands are listed under a Ligands row, one row and one object
-each, named from the PDB: "ligand: NAD", or "ligand: HEM A 142" where the same
-code occurs more than once. Each can be hidden, deleted, recolored, restyled,
-resized, renamed, selected, moved and keyed without touching the others; the
-Ligands row does the same to all of them at once. Ions and water stay off.
+A structure's ligands are listed under the chain each follows, one row and one
+object each, named from the PDB: "ligand: NAD", or "ligand: HEM A 142" where
+the same code occurs more than once. Each can be hidden, deleted, recolored,
+restyled, resized, renamed, selected, moved and keyed without touching the
+others; the protein's pencil shows and hides all of them at once, and Create
+Keyframe keys them together or one by one. Ions and water stay off.
 
 Ground truth is the structure files' own text (residue names, numbers, chains
 and coordinates) against what Blender draws.
@@ -92,14 +93,19 @@ def _groups(mid):
             if r.item_type == "HETERO" and r.parent_id == mid]
 
 
-def _folder(mid):
+def _one_ligands_row(mid):
+    """The row of a protein saved while its ligands were one object."""
     return next(r for r in _groups(mid) if r.name.startswith("Ligands"))
 
 
 def _ligands(mid):
-    """{row name: row} of the rows under the protein's Ligands row."""
-    folder = _folder(mid).item_id
-    return {r.name: r for r in bpy.context.scene.outliner_items if r.parent_id == folder}
+    """{row name: row} of the protein's ligands, under whichever row they are
+    listed: each ligand's row id is its protein's id, "_hetero_ligand_" and
+    its number. Not a puppet's row for one."""
+    prefix = f"{mid}_hetero_ligand_"
+    return {r.name: r for r in bpy.context.scene.outliner_items
+            if r.item_type == "HETERO" and r.item_id.startswith(prefix)
+            and not r.reference_target_id}
 
 
 def _object(mid, name):
@@ -136,7 +142,11 @@ def sirt3(scene):
 
 @pytest.mark.integration
 def test_import_shows_the_ligands_and_not_the_ions_or_water(sirt3):
-    assert [r.name for r in _groups(sirt3)] == ["Ligands (5)"]
+    """Each under chain A; nothing under the protein but its chain."""
+    assert _groups(sirt3) == []
+    assert set(_ligands(sirt3)) == set(SIRT3)
+    chains = {r.item_id for r in bpy.context.scene.outliner_items if r.item_type == "CHAIN"}
+    assert {r.parent_id for r in _ligands(sirt3).values()} <= chains
     assert _drawn_ids() == _polymer_res_ids() | set(SIRT3.values())
 
 
@@ -171,12 +181,12 @@ def test_the_same_code_twice_is_told_apart_by_chain_and_number(scene):
 @pytest.mark.integration
 @pytest.mark.parametrize("fixture", ["1atn.pdb", "1atn.cif.gz"])
 def test_a_linked_sugar_chain_is_one_ligand(scene, fixture):
-    """1ATN's HETATM: ATP A 375, acetyl ACE A 0 and the sugars NAG B 1, NAG B 2
-    and BMA B 3, joined O4-C1 (its CONECT records)."""
+    """1ATN's HETATM: ATP A 375 and the sugars NAG B 1, NAG B 2 and BMA B 3,
+    joined O4-C1 (its CONECT records). ACE A 0 is the first residue of chain
+    A's sequence (its SEQRES), so no ligand (test_chain_sequence.py)."""
     mid = H.import_local(fixture, "1atn")
     drawn = {name: _drawn_ids([row.object_name]) for name, row in _ligands(mid).items()}
-    assert drawn == {"ligand: ATP": {375}, "ligand: ACE": {0},
-                     "ligand: NAG-NAG-BMA": {1, 2, 3}}
+    assert drawn == {"ligand: ATP": {375}, "ligand: NAG-NAG-BMA": {1, 2, 3}}
 
 
 @pytest.mark.integration
@@ -248,7 +258,6 @@ def test_deleting_one_ligand_takes_only_that_one(sirt3):
     _delete(doomed.item_id)
     assert bpy.data.objects.get(name) is None
     assert len(bpy.data.node_groups) == trees - 1, "its node tree was left behind"
-    assert _folder(sirt3).name == "Ligands (4)"
     assert set(_ligands(sirt3)) == set(SIRT3) - {"ligand: APR"}
     assert _drawn_ids() == _polymer_res_ids() | (set(SIRT3.values()) - {1393})
     # A copy of the protein, and a tick off and on, leave it deleted.
@@ -351,23 +360,17 @@ def test_selecting_goes_both_ways(sirt3):
     assert bpy.ops.proteinblender.outliner_select(item_id=nad.item_id) == {"FINISHED"}
     assert [o.name for o in bpy.context.selected_objects] == [nad.object_name]
     assert bpy.context.view_layer.objects.active.name == nad.object_name
-    assert not _folder(sirt3).is_selected
-
-    assert bpy.ops.proteinblender.outliner_select(item_id=_folder(sirt3).item_id) == {"FINISHED"}
-    assert ({o.name for o in bpy.context.selected_objects}
-            == {r.object_name for r in _ligands(sirt3).values()})
-    assert all(r.is_selected for r in _ligands(sirt3).values())
 
     bpy.ops.object.select_all(action='DESELECT')
     update_outliner_from_blender_selection()
-    assert not _folder(sirt3).is_selected
+    assert not any(r.is_selected for r in _ligands(sirt3).values())
     _object(sirt3, "ligand: APR").select_set(True)
     update_outliner_from_blender_selection()
     assert [n for n, r in _ligands(sirt3).items() if r.is_selected] == ["ligand: APR"]
     for name in SIRT3:
         _object(sirt3, name).select_set(True)
     update_outliner_from_blender_selection()
-    assert _folder(sirt3).is_selected
+    assert all(r.is_selected for r in _ligands(sirt3).values())
 
 
 @pytest.mark.integration
@@ -380,19 +383,22 @@ def test_a_ligand_deleted_in_the_viewport_is_no_longer_listed(sirt3):
     # The timer that follows a deletion calls this; it does not run headless.
     H.scene_manager_module().purge_orphaned_molecules()
     assert set(_ligands(sirt3)) == set(SIRT3) - {"ligand: OCZ"}
-    assert _folder(sirt3).name == "Ligands (4)"
 
 
 # ---------------------------------------------------------------------------
-# All of them at once: the Ligands row and the protein's pencil
+# All of them at once: the protein's row and its pencil
 # ---------------------------------------------------------------------------
 
 @pytest.mark.integration
-def test_the_ligands_row_opens_and_closes_over_its_ligands(sirt3):
+def test_a_chains_row_opens_and_closes_over_its_ligands(sirt3):
+    """Each ligand is listed under the chain the file puts it in."""
     from proteinblender.panels.protein_outliner_panel import PROTEINBLENDER_UL_outliner as UL
     items = bpy.context.scene.outliner_items
-    folder = _folder(sirt3)
-    assert folder.is_expanded and folder.has_domains
+    chain_id = _ligands(sirt3)["ligand: NAD"].parent_id
+    chain = next(r for r in items if r.item_id == chain_id)
+    assert chain.item_type == "CHAIN" and chain.name == "Chain A" and chain.is_expanded
+    mine = {name for name, row in _ligands(sirt3).items() if row.parent_id == chain_id}
+    assert "ligand: NAD" in mine
 
     class Probe:
         _should_show_item_by_parent = UL._should_show_item_by_parent
@@ -401,47 +407,27 @@ def test_the_ligands_row_opens_and_closes_over_its_ligands(sirt3):
         return {items[i].name for i in range(len(items))
                 if Probe()._should_show_item_by_parent(items, i)}
 
-    assert set(SIRT3) <= shown()
-    assert bpy.ops.proteinblender.toggle_expand(item_id=folder.item_id) == {"FINISHED"}
-    assert not set(SIRT3) & shown()
+    assert mine <= shown()
+    assert bpy.ops.proteinblender.toggle_expand(item_id=chain_id) == {"FINISHED"}
+    assert not mine & shown()
     H.scene_manager_module().build_outliner_hierarchy(bpy.context)
-    assert not set(SIRT3) & shown(), "a rebuild opened it again"
+    assert not mine & shown(), "a rebuild opened it again"
 
 
 @pytest.mark.integration
-def test_the_ligands_eye_hides_and_shows_all_of_them(sirt3):
-    _eye(_folder(sirt3).item_id)
-    assert _drawn_ids() == _polymer_res_ids()
-    _eye(_folder(sirt3).item_id)
-    assert _drawn_ids() == _polymer_res_ids() | set(SIRT3.values())
-    # With one already hidden the rest are still showing, so the eye hides them.
-    _eye(_ligands(sirt3)["ligand: NAD"].item_id)
-    _eye(_folder(sirt3).item_id)
-    assert _drawn_ids() == _polymer_res_ids()
+def test_no_row_stands_for_all_the_ligands(sirt3):
+    """Every ligand row is one ligand: no row without an object of its own."""
+    hetero = [r for r in bpy.context.scene.outliner_items if r.item_type == "HETERO"]
+    assert hetero and all(r.object_name for r in hetero)
+    assert not [r.name for r in hetero if r.name.startswith("Ligands")]
 
 
 @pytest.mark.integration
-def test_the_ligands_pencil_and_swatch_change_all_of_them(sirt3):
-    folder = _folder(sirt3)
-    _edit(folder.item_id, vs_color=RED, vs_by_element=False, vs_style='ball_and_stick')
-    from proteinblender.core.visual_style import get_object_style
-    for name in SIRT3:
-        assert _colors(_object(sirt3, name).name) == {RED[:3]}, name
-        assert get_object_style(_object(sirt3, name)) == 'ball_and_stick'
-    _folder(sirt3).row_color = BLUE
-    for name in SIRT3:
-        assert _colors(_object(sirt3, name).name) == {BLUE[:3]}, name
-    np.testing.assert_allclose(_folder(sirt3).row_color, BLUE, atol=0.01)
-
-
-@pytest.mark.integration
-def test_the_ligands_swatch_shows_each_color_there_is(sirt3):
-    from proteinblender.core.outliner_colors import palette_for_row
-    assert len(palette_for_row(_folder(sirt3))) == 1
-    _ligands(sirt3)["ligand: NAD"].row_color = RED
-    palette = palette_for_row(_folder(sirt3))
-    assert len(palette) == 2
-    assert any(np.allclose(c, RED, atol=0.01) for c in palette)
+def test_ticking_the_protein_ticks_every_ligand(sirt3):
+    assert bpy.ops.proteinblender.outliner_select(item_id=sirt3) == {"FINISHED"}
+    assert all(r.is_selected for r in _ligands(sirt3).values())
+    assert ({r.object_name for r in _ligands(sirt3).values()}
+            <= {o.name for o in bpy.context.selected_objects})
 
 
 @pytest.mark.integration
@@ -698,7 +684,7 @@ def test_a_copy_made_after_reopening_the_file_has_the_groups(sirt3, tmp_path):
     bpy.ops.wm.open_mainfile(filepath=path)
     H.scene_manager_module()._deferred_reconstruct_on_load()
     copy = _duplicate(sirt3)
-    assert [r.name for r in _groups(copy)] == ["Ligands (4)", "Ions (4)", "Water (123)"]
+    assert [r.name for r in _groups(copy)] == ["Ions (4)", "Water (123)"]
     assert set(_ligands(copy)) == {"ligand: NAD", "EX-527", "ligand: GOL A 1397", "ligand: GOL A 1398"}
     for name in _ligands(copy):
         assert _drawn_ids([_object(copy, name).name]) == _drawn_ids([_object(sirt3, name).name]), name
@@ -774,13 +760,16 @@ def test_one_ligand_can_be_keyed_on_its_own(sirt3):
 
 
 @pytest.mark.integration
-def test_the_ligands_row_keys_all_of_them(sirt3):
+def test_create_keyframe_keys_a_proteins_ligands_together(sirt3):
+    """Its row for all of a protein's ligands, which is no outliner row."""
     scene = bpy.context.scene
-    folder = _folder(sirt3).item_id
+    together = f"{sirt3}_hetero_ligand"
+    assert not [r for r in scene.outliner_items if r.item_id == together]
     for frame, color in ((1, RED), (21, BLUE)):
         scene.frame_set(frame)
-        _edit(folder, vs_color=color, vs_by_element=False)
-        assert _key(folder, frame, color=True) == {"FINISHED"}
+        for row in _ligands(sirt3).values():
+            _edit(row.item_id, vs_color=color, vs_by_element=False)
+        assert _key(together, frame, color=True) == {"FINISHED"}
     for frame, color in ((1, (1.0, 0.0, 0.0)), (11, (0.5, 0.0, 0.5)), (21, (0.0, 0.0, 1.0))):
         scene.frame_set(frame)
         for name in SIRT3:
@@ -811,16 +800,22 @@ def test_a_file_with_one_ligands_object_still_works(sirt3):
         molecule, hetero_groups.LIGAND, hetero_groups._parent_material(molecule))
     H.scene_manager_module().build_outliner_hierarchy(bpy.context)
 
-    row = _folder(sirt3)
+    row = _one_ligands_row(sirt3)
     assert row.name == "Ligands (5)" and row.object_name and not row.has_domains
     assert _ligands(sirt3) == {}
     assert _drawn_ids([row.object_name]) == set(SIRT3.values())
+    # Create Keyframe keys it as the one object it is: its row id is the one
+    # that now keys a protein's ligands together, which is no outliner row.
+    from proteinblender.operators.keyframe_operators import get_keyframe_targets
+    assert (row.object_name, row.item_id) in {
+        (obj.name, item_id) for _label, obj, kind, item_id in get_keyframe_targets(bpy.context)
+        if kind == "HETERO"}
     _edit(row.item_id, vs_color=RED, vs_by_element=False)
-    assert _colors(_folder(sirt3).object_name) == {RED[:3]}
-    _eye(_folder(sirt3).item_id)
+    assert _colors(_one_ligands_row(sirt3).object_name) == {RED[:3]}
+    _eye(_one_ligands_row(sirt3).item_id)
     assert _drawn_ids() == _polymer_res_ids()
-    _eye(_folder(sirt3).item_id)
+    _eye(_one_ligands_row(sirt3).item_id)
     copy = _duplicate(sirt3)
-    assert _drawn_ids([_folder(copy).object_name]) == set(SIRT3.values())
+    assert _drawn_ids([_one_ligands_row(copy).object_name]) == set(SIRT3.values())
     bpy.ops.proteinblender.edit_protein_visuals('EXEC_DEFAULT', item_id=sirt3, show_ligands=False)
     assert _groups(sirt3) == []

@@ -73,7 +73,7 @@ class PROTEINBLENDER_OT_create_puppet(Operator):
         valid_items = [item for item in selected_items if cls._is_valid_puppet_item(item)]
         
         if not valid_items:
-            return "Select chains, domains, or Morphsets to create a puppet"
+            return "Select chains, domains, ligands, ions, water or Morphsets to create a puppet"
         
         # Check for conflicts
         puppet_names_dict = {}
@@ -121,7 +121,8 @@ class PROTEINBLENDER_OT_create_puppet(Operator):
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
         if not valid_items:
-            self.report({'WARNING'}, 'Select chains, domains, or whole Morphsets to create a puppet')
+            self.report({'WARNING'}, 'Select chains, domains, ligands, ions, water or whole '
+                                     'Morphsets to create a puppet')
             return {'CANCELLED'}
 
         # Generate default name
@@ -163,7 +164,8 @@ class PROTEINBLENDER_OT_create_puppet(Operator):
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
         if not items_to_puppet:
-            self.report({'WARNING'}, 'Select chains, domains, or whole Morphsets to create a puppet')
+            self.report({'WARNING'}, 'Select chains, domains, ligands, ions, water or whole '
+                                     'Morphsets to create a puppet')
             return {'CANCELLED'}
         domain_objects = [obj for item in items_to_puppet for obj in puppet_core.component_objects(item)]
 
@@ -206,11 +208,15 @@ class PROTEINBLENDER_OT_create_puppet(Operator):
         )
         empty_obj = context.active_object
         empty_obj.name = empty_name
+        empty_obj[puppet_core.CONTROLLER_PROP] = puppet_id
         empty_obj.show_name = False  # Hide name in viewport to reduce clutter
         empty_obj.empty_display_size = 1.0  # Make it smaller and less intrusive
         
+        # Ligands, ions and water are placed by settle() below, once the puppet
+        # lists them: a ligand whose chain is in the puppet rides on its chain.
         for obj in domain_objects:
-            puppet_core.attach(obj, empty_obj)
+            if not puppet_core.is_group_object(obj):
+                puppet_core.attach(obj, empty_obj)
         context.view_layer.update()
         bpy.ops.object.select_all(action='DESELECT')
         empty_obj.select_set(True)
@@ -234,7 +240,8 @@ class PROTEINBLENDER_OT_create_puppet(Operator):
         # Store member IDs in the puppet's memberships field for easy access
         member_ids = [item.item_id for item in items_to_puppet]
         puppet_item.puppet_memberships = ','.join(member_ids)
-        
+        puppet_core.settle(scene)
+
         # Rebuild the outliner to reflect the new puppet
         build_outliner_hierarchy(context)
         
@@ -303,7 +310,7 @@ class PROTEINBLENDER_OT_delete_puppet(Operator):
                 # First unparent all children (they'll remain in place)
                 children = [child for child in empty_obj.children]
                 for child in children:
-                    puppet_core.detach(child)
+                    puppet_core.release(child)
                 
                 # Now delete the Empty
                 bpy.data.objects.remove(empty_obj, do_unlink=True)
@@ -328,6 +335,8 @@ class PROTEINBLENDER_OT_delete_puppet(Operator):
         # Remove the puppet item
         puppet_name = puppet_item.name
         scene.outliner_items.remove(puppet_index)
+        # A ligand back on its chain, also one this puppet left with the protein.
+        puppet_core.settle(scene)
 
         # Rebuild outliner
         from ..utils.scene_manager import build_outliner_hierarchy

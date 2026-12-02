@@ -57,9 +57,17 @@ def rows():
             if r.item_type == 'HETERO' and r.parent_id == data['mid']]
 
 
+def under_protein(*fields):
+    """The rows a protein lists of its own for these pencil ticks: Ions and
+    Water. Each ligand is listed under its chain."""
+    return [TEXT[f] for f in FIELDS if f in fields and f != 'show_ligands']
+
+
 def ligand_rows():
+    """Each ligand's own row, under its chain: not a puppet's row for it."""
     return {r.name: r for r in bpy.context.scene.outliner_items
-            if r.item_type == 'HETERO' and r.parent_id != data['mid']}
+            if r.item_type == 'HETERO' and r.parent_id != data['mid']
+            and not r.reference_target_id}
 
 
 def drawn_res_ids():
@@ -107,11 +115,17 @@ def prepare():
         bpy.ops.view3d.view_selected(use_all_regions=False)
         bpy.ops.object.select_all(action='DESELECT')
         bpy.ops.ed.undo_push(message='PB UI imported')
-    assert rows() == [TEXT['show_ligands']], rows()
+    assert rows() == [], rows()
     assert list(ligand_rows()) == LIGANDS, list(ligand_rows())
     assert {1392, 1393, 1394, 1397, 1398} <= drawn_res_ids()
-    shot('hetero-show-imported.png')
     observe()
+
+
+def imported_is_listed():
+    """Taken once the panel has drawn the new rows: right after the import it
+    still has the height it had with none."""
+    assert list(ligand_rows()) == LIGANDS, list(ligand_rows())
+    shot('hetero-show-imported.png')
 
 
 def open_pencil():
@@ -180,7 +194,7 @@ def click(field):
 def shows(*fields, capture=None):
     def check():
         assert [getattr(data['dialog'], f) for f in FIELDS] == [f in fields for f in FIELDS]
-        assert rows() == [TEXT[f] for f in FIELDS if f in fields], rows()
+        assert rows() == under_protein(*fields), rows()
         assert list(ligand_rows()) == (LIGANDS if 'show_ligands' in fields else [])
         assert (file_waters() <= drawn_res_ids()) == ('show_water' in fields)
         if capture:
@@ -199,7 +213,7 @@ def press_ok():
 def closed_with(*fields):
     def check():
         assert visual_edit.active_dialog() is None, 'the dialog is still open'
-        assert rows() == [TEXT[f] for f in FIELDS if f in fields], rows()
+        assert rows() == under_protein(*fields), rows()
         with g['ui_override']('VIEW_3D'):
             bpy.ops.ed.undo_push(message='PB UI pencil confirmed')
         shot('hetero-show-closed.png')
@@ -211,9 +225,10 @@ def undo_until_gone():
         with g['ui_override']('VIEW_3D'):
             assert bpy.ops.ed.undo() == {'FINISHED'}
         H.scene_manager_module().sync_molecule_list_after_undo()
-        if rows() == [TEXT['show_ligands']]:
+        if rows() == [] and ligand_rows():
             break
-    assert rows() == [TEXT['show_ligands']], rows()
+    assert rows() == [], rows()
+    assert list(ligand_rows()) == LIGANDS, list(ligand_rows())
     assert data['mid'] in H.sm().molecules
     assert not (file_waters() & drawn_res_ids())
 
@@ -223,9 +238,10 @@ def redo_brings_them_back():
         with g['ui_override']('VIEW_3D'):
             bpy.ops.ed.redo()
         H.scene_manager_module().sync_molecule_list_after_undo()
-        if rows() == [TEXT['show_ligands'], TEXT['show_water']]:
+        if rows() == [TEXT['show_water']]:
             break
-    assert rows() == [TEXT['show_ligands'], TEXT['show_water']], rows()
+    assert rows() == [TEXT['show_water']], rows()
+    assert list(ligand_rows()) == LIGANDS, list(ligand_rows())
     assert file_waters() <= drawn_res_ids()
 
 
@@ -330,28 +346,42 @@ def ligand_is_renamed():
     shot('hetero-ligand-renamed.png')
 
 
-def folder():
-    return next(r for r in bpy.context.scene.outliner_items if r.name.startswith('Ligands ('))
+#: The color picked for every ligand at once, in the protein's pencil.
+ALL_LIGANDS = (0.0, 0.6, 1.0)
+DIFFER = 'Ligands differ in color: pick one to apply it to all.'
 
 
-def open_ligands_pencil():
-    data.pop('popup', None)
-    with g['ui_override']('PROPERTIES'):
-        assert bpy.ops.proteinblender.edit_hetero_group(
-            'INVOKE_DEFAULT', item_id=folder().item_id) == {'RUNNING_MODAL'}
-
-
-def ligands_pencil_says_they_differ():
+def ligands_swatch_says_they_differ():
+    """EX-527 is magenta and the rest green: the Ligands swatch says so."""
     drawn = [item.get('draw_string', '') for item in flatten(data['layout'])]
-    assert 'Carbon Color (multiple)' in drawn, drawn
-    before = [tuple(r.row_color) for r in ligand_rows().values()]
-    shot('hetero-ligands-pencil.png')
-    data['dialog'].vs_style = 'sticks'
-    from proteinblender.core.visual_style import get_object_style
-    assert {get_object_style(bpy.data.objects[r.object_name])
-            for r in ligand_rows().values()} == {'sticks'}
-    assert [tuple(r.row_color) for r in ligand_rows().values()] == before
+    assert DIFFER in drawn, drawn
+    assert pytest_approx(data['dialog'].ligands_color) == pytest_approx(visual_edit.MIXED_COLOR)
+    shot('hetero-protein-pencil-ligands-differ.png')
     return str(drawn)
+
+
+def pick_a_color_for_the_ligands():
+    data['dialog'].ligands_color = (*ALL_LIGANDS, 1.0)
+    data['popup'].tag_refresh_ui()      # as closing the color picker would
+    for name in ligand_rows():
+        assert color_ligand(name, ALL_LIGANDS), name
+
+
+def the_ligands_agree():
+    drawn = [item.get('draw_string', '') for item in flatten(data['layout'])]
+    assert DIFFER not in drawn, drawn
+    shot('hetero-protein-pencil-ligands-colored.png')
+
+
+def every_ligand_wears_it():
+    assert visual_edit.active_dialog() is None, 'the dialog is still open'
+    for name, row in ligand_rows().items():
+        assert color_ligand(name, ALL_LIGANDS), name
+        assert tuple(round(c, 3) for c in row.row_color[:3]) == ALL_LIGANDS, (name, row.row_color[:])
+
+
+def pytest_approx(values, places=3):
+    return tuple(round(v, places) for v in values)
 
 
 def hide_nad():
@@ -381,8 +411,7 @@ def confirm_delete():
 
 
 def apr_is_gone():
-    assert 'ligand: APR' not in ligand_rows()
-    assert folder().name == 'Ligands (4)'
+    assert 'ligand: APR' not in ligand_rows() and len(ligand_rows()) == 4
     assert 1393 not in drawn_res_ids() and 1394 in drawn_res_ids()
     shot('hetero-ligand-deleted.png')
 
@@ -394,7 +423,6 @@ def undo_the_delete():
         H.scene_manager_module().sync_molecule_list_after_undo()
         if 'ligand: APR' in ligand_rows():
             break
-    assert folder().name == 'Ligands (5)'
     assert list(ligand_rows()) == [n if n != 'ligand: OCZ' else 'EX-527' for n in LIGANDS]
     assert 1393 in drawn_res_ids()
 
@@ -551,7 +579,6 @@ def chains_gone(*chains, capture='hetero-chain-deleted.png'):
         left = [c for c in 'ABCD' if c not in chains]
         assert chain_names() == [f'Chain {c}' for c in left], chain_names()
         assert set(ligand_rows()) == {HEMES[c] for c in left}, list(ligand_rows())
-        assert folder().name == f'Ligands ({len(left)})'
         kept = {chain_row(c).object_name for c in left}
         assert {o.name for o in bpy.data.objects if o.name.startswith('Chain ')} == kept
         for c in left:
@@ -595,14 +622,76 @@ def puppet_rows():
 
 
 def make_a_puppet():
-    wanted = chain_row('D').item_id
+    """Of chain D, ticked in the outliner: it ticks its heme, which goes in too."""
     for row in bpy.context.scene.outliner_items:
-        row.is_selected = row.item_id == wanted
+        row.is_selected = False
     with g['ui_override']('VIEW_3D'):
+        assert bpy.ops.proteinblender.outliner_select(item_id=chain_row('D').item_id) == {'FINISHED'}
         assert bpy.ops.proteinblender.create_puppet('EXEC_DEFAULT', puppet_name='P') == {'FINISHED'}
         bpy.ops.ed.undo_push(message='PB UI puppet')
     assert len(puppet_rows()) == 1
+    members = set(puppet_rows()[0].puppet_memberships.split(','))
+    assert members == {chain_row('D').item_id, ligand_rows()[HEMES['D']].item_id}, members
     data['controller'] = puppet_rows()[0].controller_object_name
+
+
+def hemes_under_chains():
+    """Chain A is split by now: its heme is under the half that holds it."""
+    rows = bpy.context.scene.outliner_items
+    half = next(r.item_id for r in rows if r.item_type == 'DOMAIN' and r.object_name == data['piece'])
+    for letter, heme in HEMES.items():
+        holder = half if letter == 'A' else chain_row(letter).item_id
+        assert ligand_rows()[heme].parent_id == holder, heme
+    shot('hetero-hemes-under-chains.png')
+
+
+def heme_eye(chain):
+    def run():
+        with g['ui_override']('VIEW_3D'):
+            assert bpy.ops.proteinblender.toggle_visibility(
+                item_id=ligand_rows()[HEMES[chain]].item_id) == {'FINISHED'}
+            bpy.ops.ed.undo_push(message=f'PB UI eye of heme {chain}')
+    return run
+
+
+def tick_chain(chain):
+    def run():
+        for row in bpy.context.scene.outliner_items:
+            row.is_selected = False
+        with g['ui_override']('VIEW_3D'):
+            bpy.ops.object.select_all(action='DESELECT')
+            assert bpy.ops.proteinblender.outliner_select(item_id=chain_row(chain).item_id) == {'FINISHED'}
+            bpy.ops.ed.undo_push(message=f'PB UI ticked chain {chain}')
+    return run
+
+
+def ticked(*names, capture=None):
+    """What is ticked in the outliner, once the selection poll has run."""
+    def run():
+        found = {r.name for r in bpy.context.scene.outliner_items
+                 if r.is_selected and not r.reference_target_id and r.item_type != 'PUPPET'}
+        assert found == set(names), found
+        if capture:
+            shot(capture)
+    return run
+
+
+def puppet_of_what_is_ticked():
+    with g['ui_override']('VIEW_3D'):
+        assert bpy.ops.proteinblender.create_puppet('EXEC_DEFAULT', puppet_name='Q') == {'FINISHED'}
+        bpy.ops.ed.undo_push(message='PB UI puppet of what is ticked')
+    puppet, = puppet_rows()
+    members = set(puppet.puppet_memberships.split(','))
+    assert members == {chain_row('B').item_id, ligand_rows()[HEMES['B']].item_id}, members
+    data['controller'] = puppet.controller_object_name
+
+
+def pick_the_controller():
+    with g['ui_override']('VIEW_3D'):
+        H.select_only(bpy.data.objects[data['controller']])
+        bpy.ops.ed.undo_push(message='PB UI picked the controller')
+    data['before'] = centers()
+    data['chain_at'] = chain_at('B')
 
 
 def puppet_is(there):
@@ -661,7 +750,8 @@ def delete_chain_row(chain):
 
 g['steps'][:] = [
     ('workspace', g['setup_morphset_workspace']), ('settle', idle),
-    ('import 4BV3: protein and ligands', prepare), ('settle', idle),
+    ('import 4BV3: protein and ligands', prepare), ('settle', idle), ('settle', idle),
+    ('each ligand is listed', imported_is_listed),
     ('open the pencil', open_pencil), ('settle', idle), ('settle', idle),
     ('it offers the three kinds', offers_the_three),
     ('ligands are ticked', shows('show_ligands', capture='hetero-show-ligands.png')),
@@ -691,9 +781,12 @@ g['steps'][:] = [
     ('rename and recolor it', ligand_pencil_has_a_name), *[('settle', idle)] * 4,
     ('press OK', press_ok), ('settle', idle), ('settle', idle),
     ('it is renamed', ligand_is_renamed),
-    ('open the pencil of all ligands', open_ligands_pencil), ('settle', idle), ('settle', idle),
-    ('it says that they differ', ligands_pencil_says_they_differ), *[('settle', idle)] * 4,
+    ('open the protein pencil', open_pencil), ('settle', idle), ('settle', idle),
+    ('its Ligands swatch says they differ', ligands_swatch_says_they_differ),
+    ('pick one color for all of them', pick_a_color_for_the_ligands), *[('settle', idle)] * 3,
+    ('the note is gone', the_ligands_agree),
     ('press OK', press_ok), ('settle', idle), ('settle', idle),
+    ('every ligand wears it', every_ligand_wears_it),
     ('hide one ligand', hide_nad), ('settle', idle),
     ('ask to delete one', ask_to_delete), ('settle', idle), ('settle', idle),
     ('confirm', confirm_delete), ('settle', idle), ('settle', idle),
@@ -746,4 +839,15 @@ g['steps'][:] = [
     ('pick chain C', pick_chain('C')), ('settle', idle),
     *drag_along_x('2', 'TWO'),
     ('it follows as before', moved_by('C', 2)),
+    ('each heme is listed under its chain', hemes_under_chains),
+    ('hide heme B', heme_eye('B')), ('settle', idle),
+    ('tick chain B', tick_chain('B')), *[('settle', idle)] * 3,
+    ('its hidden heme is ticked with it', ticked('Chain B', HEMES['B'],
+                                                 capture='hetero-hidden-heme-ticked.png')),
+    ('make a puppet of what is ticked', puppet_of_what_is_ticked), ('settle', idle),
+    ('show heme B', heme_eye('B')), *[('settle', idle)] * 3,
+    ('it is still ticked', ticked('Chain B', HEMES['B'])),
+    ('pick the puppet', pick_the_controller), ('settle', idle),
+    *drag_along_x('1', 'ONE'),
+    ('the puppet took chain B and its heme', moved_by('B', 1)),
 ]

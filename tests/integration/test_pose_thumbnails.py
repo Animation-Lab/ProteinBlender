@@ -92,7 +92,10 @@ def _make_puppet(mid, n_members=2, name="Thumb Puppet"):
     member_names = [r.object_name for r in rows[:n_members]]
     other_names = [r.object_name for r in rows[n_members:]]
     for it in bpy.context.scene.outliner_items:
-        it.is_selected = it.item_id in member_ids
+        it.is_selected = False
+    # Ticked in the outliner, each chain ticks its heme: both go in.
+    for item_id in member_ids:
+        assert bpy.ops.proteinblender.outliner_select(item_id=item_id) == {'FINISHED'}
     assert bpy.ops.proteinblender.create_puppet(
         'EXEC_DEFAULT', puppet_name=name) == {'FINISHED'}
     puppet = _puppet_row(name)

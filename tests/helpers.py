@@ -278,14 +278,21 @@ def reset_scene():
 # --------------------------------------------------------------------------
 
 def hetero_object_names(molecule_id: str, label: str) -> list[str]:
-    """The objects behind a protein's Ligands, Ions or Water row: one for the
-    ions or the water, and one for each ligand listed beneath Ligands."""
+    """The objects of a protein's ligands, its ions or its water, by label
+    ("Ligands", "Ions", "Water"): one for the ions or the water, and one for
+    each ligand, under whichever chain it is listed (each ligand's row id is
+    the protein's id, "_hetero_ligand_" and its number; a file saved while the
+    ligands were one object has one row, "_hetero_ligand")."""
     import bpy
 
-    rows = [r for r in bpy.context.scene.outliner_items if r.item_type == "HETERO"]
+    rows = [r for r in bpy.context.scene.outliner_items
+            if r.item_type == "HETERO" and r.object_name and not r.reference_target_id]
+    if label.startswith("Ligands"):
+        key = f"{molecule_id}_hetero_ligand"
+        return [r.object_name for r in rows
+                if r.item_id == key or r.item_id.startswith(f"{key}_")]
     row = next(r for r in rows if r.parent_id == molecule_id and r.name.startswith(label))
-    return [r.object_name for r in rows
-            if r.object_name and (r == row or r.parent_id == row.item_id)]
+    return [row.object_name]
 
 
 def show_groups(molecule_id: str, *kinds: str) -> None:

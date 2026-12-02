@@ -15,7 +15,7 @@ Watch the full tutorial:
 
 ## What is a Puppet?
 
-A **puppet** groups protein chains, domains, and Morphsets. Puppets allow you to:
+A **puppet** groups protein chains, domains, ligands, ions, water and Morphsets. Puppets allow you to:
 - Move multiple parts as a single unit
 - Apply transformations to groups
 - Create coordinated animations
@@ -28,7 +28,9 @@ Think of puppets as "handles" for controlling multiple protein parts at once.
 ### Step-by-Step
 
 1. **Select items** in the Protein Outliner
-   - Click checkboxes next to chains, domains, or whole Morphsets you want to group
+   - Click checkboxes next to chains, domains, ligands, ions, water or whole Morphsets you want to group
+   - Ticking a row ticks everything listed under it, hidden or not: a chain ticks its domains and its ligands, a protein ticks all of its parts
+   - Untick anything under it that should stay out of the puppet
    - You can select multiple items from the same or different proteins
 
 2. **Open Protein Puppet Maker** panel
@@ -41,11 +43,20 @@ Think of puppets as "handles" for controlling multiple protein parts at once.
 
 The puppet will now appear in the outliner with all selected items as members.
 
+### Ligands in a puppet
+
+- A chain's ligands that are ticked with it ride on the chain inside the puppet.
+- A ligand left unticked stays where it is when the puppet moves.
+  It follows its chain again once the chain leaves the puppet or the puppet is deleted.
+- A ligand ticked on its own goes in the puppet on its own and moves with the puppet, not with its chain.
+  It is still listed under its chain, and deleting the chain deletes it.
+- Ions and water go in whole, and go back to their protein when they leave the puppet.
+
 ## Puppet Membership Rules
 
-- **Exclusive membership**: Each chain, domain, or Morphset can belong to only one puppet
+- **Exclusive membership**: Each chain, domain, ligand, ions, water or Morphset can belong to only one puppet
 - **Morphsets stay together**: Add the Morphset itself. Its children remain controlled by that Morphset. For a partially morphed split chain, select its remaining individual domains separately.
-- **Cannot puppet proteins**: Choose their chains, domains, or Morphsets
+- **Cannot puppet proteins**: Tick the protein to tick all of its parts instead
 - **Cannot puppet other puppets**: Puppets cannot contain other puppets
 
 If you try to create a puppet with items already in another puppet, you'll see an error message.
@@ -66,7 +77,7 @@ If you try to create a puppet with items already in another puppet, you'll see a
 ### Adding Members to a Puppet
 
 1. Click the puppet's **Edit** pencil in the PB Outliner.
-2. Check or uncheck chains, domains, and Morphsets in **Puppet Members**.
+2. Check or uncheck chains, domains, ligands, ions, water and Morphsets in **Puppet Members**.
 3. Click **OK**. Members keep their current positions when joining or leaving.
 
 Items already assigned to another puppet are disabled with an explanation.

@@ -126,7 +126,7 @@ def test_domains_draw_only_amino_acids(scene, sm, sirt3):
 @pytest.mark.integration
 def test_ligands_are_children_of_their_chain_and_ions_of_the_protein(scene, sm, sirt3):
     rows = _rows(scene, sirt3, "HETERO")
-    assert [r.name.split(" (")[0] for r in rows] == ["Ligands", "Ions"]
+    assert [r.name.split(" (")[0] for r in rows] == ["Ions"]
 
     protein = sm.molecules[sirt3].object
     chain, = (d.object for d in sm.molecules[sirt3].domains.values())
@@ -154,9 +154,11 @@ def test_splitting_the_chain_leaves_ligands_alone(scene, sm, sirt3):
 @pytest.mark.integration
 def test_ligand_eye_hides_only_the_ligands(scene, sm, sirt3):
     H.scene_manager_module().build_outliner_hierarchy(bpy.context)
-    row = next(it for it in _rows(scene, sirt3, "HETERO") if it.name.startswith("Ligands"))
     ligands = _group_objects(sirt3, "Ligands")
-    assert bpy.ops.proteinblender.toggle_visibility(item_id=row.item_id) == {"FINISHED"}
+    for obj in ligands:
+        row = next(it for it in scene.outliner_items
+                   if it.object_name == obj.name and not it.reference_target_id)
+        assert bpy.ops.proteinblender.toggle_visibility(item_id=row.item_id) == {"FINISHED"}
     assert len(ligands) == 5 and all(obj.hide_get() for obj in ligands)
     assert not sm.molecules[sirt3].object.hide_get()
     assert all(not d.object.hide_get() for d in sm.molecules[sirt3].domains.values())
@@ -178,7 +180,7 @@ def test_duplicate_protein_gets_its_own_ligands(scene, sm, sirt3):
     (copy_id,) = set(sm.molecules) - before
     H.scene_manager_module().build_outliner_hierarchy(bpy.context)
     rows = _rows(scene, copy_id, "HETERO")
-    assert [r.name.split(" (")[0] for r in rows] == ["Ligands", "Ions"]
+    assert [r.name.split(" (")[0] for r in rows] == ["Ions"]
     copy_ligands = _group_objects(copy_id, "Ligands")
     chain, = (d.object for d in sm.molecules[copy_id].domains.values())
     assert all(obj.parent == chain for obj in copy_ligands)

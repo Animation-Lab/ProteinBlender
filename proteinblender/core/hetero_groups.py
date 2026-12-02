@@ -18,16 +18,19 @@ chain's object (:func:`follow_chains`), so it moves, hides, is copied and is
 deleted with the chain; the ions and the water are parented to the protein. The
 protein's pencil has a checkbox for each kind
 (:func:`set_shown`): ligands start ticked, ions and water do not. A kind that is
-ticked is drawn and listed under the protein in the PB Outliner, with its own
-eye; its ligands are listed one by one beneath theirs:
+ticked is drawn and listed in the PB Outliner: each ligand under the chain it
+follows, the ions and the water under the protein, each row with its own eye:
 
     4BV3
     |- Chain A
-    |- Ligands (2)       (no object of its own: acts on them all)
     |  |- ligand: NAD    (ball and stick)
     |  '- ligand: APR
-    |- Ions              (spheres)
-    '- Water             (spheres, small)
+    |- Ions (4)          (spheres)
+    '- Water (123)       (spheres, small)
+
+What is a chain's is the file's to say: a residue it puts in a chain's
+sequence belongs to the chain, though it is no amino acid
+(:func:`mark_chain_residues`).
 
 How the atoms are routed:
 
@@ -78,6 +81,8 @@ OWNER_PROP = "pb_hetero_owner"       # the protein's molecule identifier
 LIGAND_PROP = "pb_ligand"            # its number in LIGAND_ATTRIBUTE
 COPY_PROP = "pb_ligand_copy"         # 1, 2, ... on those a copied chain brought
 HOME_PROP = "pb_ligand_home"         # the chain it follows (_chain_key)
+PIECE_PROP = "pb_ligand_piece"       # the object of that chain, or of the piece of
+                                     # it, that it is listed under (a pointer)
 NAME_PROP = "pb_ligand_name"         # its outliner name, "ligand: NAD"
 INFO_PROP = "pb_ligand_info"         # what it is and where, for its tooltip
 ELEMENTS_PROP = "pb_ligand_elements"  # its atomic numbers, which every redrawn
@@ -127,14 +132,125 @@ POLYATOMIC_IONS = frozenset({
 # Classification
 # ---------------------------------------------------------------------------
 
+#: Annotation :func:`mark_chain_residues` puts on an atom array: atoms of the
+#: residues a chain's sequence has besides its amino acids and nucleotides.
+IN_CHAIN = "pb_in_chain"
+
+#: Two atoms nearer than this, in Angstrom, are bonded.
+_BOND = 1.9
+
+
 def polymer_mask(array) -> np.ndarray:
-    """Boolean mask of atoms that belong to amino-acid or nucleotide residues."""
+    """Boolean mask of the atoms of the chains: amino-acid and nucleotide
+    residues, and any other residue the file puts in a chain's sequence
+    (:func:`mark_chain_residues`)."""
     import biotite.structure as struc
     try:
-        return struc.filter_amino_acids(array) | struc.filter_nucleotides(array)
+        mask = struc.filter_amino_acids(array) | struc.filter_nucleotides(array)
     except Exception:
         logger.exception("Could not classify polymer atoms; treating all as polymer")
         return np.ones(len(array), dtype=bool)
+    if IN_CHAIN in array.get_annotation_categories():
+        mask |= getattr(array, IN_CHAIN)
+    return mask
+
+
+def mark_chain_residues(array, file) -> None:
+    """Mark the residues a structure file puts in a chain's sequence although
+    they are neither amino acids nor nucleotides, as :data:`IN_CHAIN`.
+
+    1ATN's chain A starts with ACE, an acetyl cap bonded to Asp 1: no amino
+    acid, but the first residue of the chain's sequence, so it is drawn, moved
+    and split with chain A rather than listed as a ligand. The file says what
+    its chains' sequences hold: an mmCIF gives each residue of one its place
+    (``label_seq_id``, "." for the rest), and a PDB file lists a chain's
+    residues before that chain's TER record, its ligands and waters after.
+
+    A residue must also be bonded to an amino acid or nucleotide of its chain:
+    some programs give every residue a place in the sequence, ligands too.
+    Water and single atoms never join. A file that says nothing of its
+    sequences leaves the array as it is.
+    """
+    import biotite.structure as struc
+    if array is None or not len(array) or file is None:
+        return
+    try:
+        listed = _listed_in_sequence(array, file)
+        if listed is None:
+            return
+        standard = struc.filter_amino_acids(array) | struc.filter_nucleotides(array)
+        starts = struc.get_residue_starts(array, add_exclusive_stop=True)
+        joined = np.zeros(len(array), dtype=bool)
+        for start, stop in zip(starts[:-1], starts[1:]):
+            if (stop - start < 2 or standard[start] or not listed[start]
+                    or struc.filter_solvent(array[start:start + 1])[0]):
+                continue
+            chain = (array.chain_id == array.chain_id[start]) & standard
+            if not np.any(chain):
+                continue
+            near = np.linalg.norm(array.coord[start:stop, None, :]
+                                  - array.coord[chain][None, :, :], axis=-1)
+            if np.any(near < _BOND):
+                joined[start:stop] = True
+        if np.any(joined):
+            array.set_annotation(IN_CHAIN, joined)
+    except Exception:
+        logger.exception("Could not read the chains' sequences; going by residue type")
+
+
+def _listed_in_sequence(array, file) -> Optional[np.ndarray]:
+    """Per atom: does the file put its residue in its chain's sequence? None
+    when the file does not say."""
+    from biotite.structure.io import pdb, pdbx
+    if isinstance(file, (pdbx.CIFFile, pdbx.BinaryCIFFile)):
+        return _listed_in_mmcif(array, file)
+    if isinstance(file, pdb.PDBFile):
+        return _listed_before_ter(array, file)
+    return None
+
+
+def _listed_in_mmcif(array, file) -> Optional[np.ndarray]:
+    from biotite.structure.io.pdbx import MaskValue
+    if "atom_id" not in array.get_annotation_categories():
+        return None
+    site = file.block["atom_site"]
+    if "label_seq_id" not in site or "id" not in site:
+        return None
+    column = site["label_seq_id"]
+    values = column.as_array(str)
+    placed = ~np.isin(values, (".", "?", ""))
+    if column.mask is not None:
+        placed &= column.mask.array == MaskValue.PRESENT
+    if not np.any(placed):
+        return None
+    ids = site["id"].as_array(str)
+    listed = {int(atom) for atom in ids[placed]}
+    return np.isin(array.atom_id, list(listed))
+
+
+def _listed_before_ter(array, file) -> Optional[np.ndarray]:
+    """Residues before their chain's TER record, in any model. A chain of the
+    array may carry a copy's suffix ("A_2" in a biological assembly file):
+    PDB chain identifiers are one letter."""
+    from biotite.structure.io.pdb.hybrid36 import decode_hybrid36
+    listed, ended, last = set(), set(), None
+    for line in file.lines:
+        record = line[:6]
+        if record.startswith("MODEL"):
+            ended, last = set(), None
+        elif record in ("ATOM  ", "HETATM") and len(line) > 26:
+            last = line[21]
+            if last not in ended:
+                listed.add((last.strip(), decode_hybrid36(line[22:26]), line[26].strip()))
+        elif record.startswith("TER"):
+            chain = line[21] if len(line) > 21 and line[21].strip() else last
+            if chain is not None:
+                ended.add(chain)
+    if not ended:
+        return None
+    chains = np.array([str(chain)[:1].strip() for chain in array.chain_id])
+    return np.array([(c, int(r), str(i).strip()) in listed for c, r, i
+                     in zip(chains, array.res_id, array.ins_code)], dtype=bool)
 
 
 def classify(array) -> np.ndarray:
@@ -583,10 +699,12 @@ def group_objects(wrapper) -> Dict[int, List[bpy.types.Object]]:
     found: Dict[int, List[bpy.types.Object]] = {}
     if parent is None:
         return found
+    from .puppets import CONTROLLER_PROP
     holders = {parent.name, *(domain.object.name for _id, domain in _domains(wrapper))}
     for obj in bpy.data.objects:
         key = obj.get(GROUP_PROP)
-        if (key in KIND_BY_KEY and obj.parent is not None and obj.parent.name in holders
+        if (key in KIND_BY_KEY and obj.parent is not None
+                and (obj.parent.name in holders or CONTROLLER_PROP in obj.parent)
                 and obj.get(OWNER_PROP, wrapper.identifier) == wrapper.identifier
                 and obj.users_collection):    # else deleted in the viewport
             found.setdefault(KIND_BY_KEY[key], []).append(obj)
@@ -609,17 +727,32 @@ def ligand_name(obj) -> str:
     return str(obj.get(NAME_PROP) or obj.name)
 
 
+def row_ids(molecule_id, groups) -> Dict[str, str]:
+    """The outliner row id of each of a protein's group objects, by object name:
+    puppets keep their members by these. ``groups`` as :func:`group_objects`."""
+    ids, taken = {}, set()
+    for kind, objects in groups.items():
+        key = f"{molecule_id}_hetero_{KINDS[kind][0].lower()}"
+        for obj in objects:
+            if not is_ligand(obj):
+                ids[obj.name] = key
+                continue
+            uid = f"{key}_{obj[LIGAND_PROP]}"
+            if obj.get(COPY_PROP):
+                uid += f".{obj[COPY_PROP]}"
+            # One duplicated in the viewport has all that its original has.
+            uid = unique_name(uid, taken)
+            taken.add(uid)
+            ids[obj.name] = uid
+    return ids
+
+
 def row_objects(row) -> List[bpy.types.Object]:
-    """What an outliner row of ligands, ions or water stands for: one object, or
-    every ligand of its protein for the Ligands row."""
-    if row is None or row.item_type != 'HETERO':
+    """The object of an outliner row of a ligand, the ions or the water."""
+    if row is None or row.item_type != 'HETERO' or not row.object_name:
         return []
-    if row.object_name:
-        obj = bpy.data.objects.get(row.object_name)
-        return [obj] if obj is not None else []
-    from ..utils.scene_manager import ProteinBlenderScene
-    wrapper = ProteinBlenderScene.get_instance().molecules.get(row.parent_id)
-    return group_objects(wrapper).get(LIGAND, []) if wrapper is not None else []
+    obj = bpy.data.objects.get(row.object_name)
+    return [obj] if obj is not None else []
 
 
 # ---------------------------------------------------------------------------
@@ -654,15 +787,38 @@ def _chain_key(domain_id, domain) -> str:
 
 
 def ligands_on(obj) -> List[bpy.types.Object]:
-    """The ligands that follow a chain's or a domain's object."""
+    """The ligands that ride on a chain's or a domain's object: its children."""
     return [child for child in obj.children if is_ligand(child)]
+
+
+def ligands_listed_under(obj) -> List[bpy.types.Object]:
+    """The ligands listed under a chain's or a domain's object: those riding on
+    it, and those of its that a puppet holds or left with the protein."""
+    return [other for other in bpy.data.objects
+            if is_ligand(other) and other.users_collection and piece_of(other) == obj]
 
 
 def home_domain(wrapper, obj):
     """The domain a ligand follows, or None."""
-    if not is_ligand(obj) or obj.parent is None:
+    piece = piece_of(obj) if is_ligand(obj) else None
+    if piece is None:
         return None
-    return next((domain for _id, domain in _domains(wrapper) if domain.object == obj.parent), None)
+    return next((domain for _id, domain in _domains(wrapper) if domain.object == piece), None)
+
+
+def piece_of(obj):
+    """The chain's or the domain's object a ligand is listed under: the one it
+    follows, also while a puppet holds the ligand or holds the chain without it."""
+    piece = obj.get(PIECE_PROP)
+    return piece if piece is not None else obj.parent
+
+
+def protein_of(obj):
+    """The protein object a ligand, ions or water object belongs to, or None."""
+    from ..utils.scene_manager import ProteinBlenderScene
+    wrapper = ProteinBlenderScene.get_instance().molecules.get(obj.get(OWNER_PROP))
+    molecule = getattr(wrapper, "molecule", None)
+    return getattr(molecule, "object", None)
 
 
 def attach(obj, parent) -> None:
@@ -750,13 +906,20 @@ def _home_key(obj, chains, wrapper, polymer):
 
 
 def follow_chains(wrapper) -> None:
-    """Parent each ligand to its chain, where it stands.
+    """Parent each ligand to its chain, and each ligand, ions or water object in
+    a puppet to the puppet, where it stands.
 
-    After anything that makes, deletes or re-ranges a chain's domains.
+    After anything that makes, deletes or re-ranges a chain's domains, and after
+    a puppet is made, changed or deleted. A ligand follows its chain, or the
+    piece of it it touches most, and is listed under it (``PIECE_PROP``). A
+    puppet the ligand is in carries it, on its chain when the chain is in that
+    puppet too. A puppet that holds its chain without it leaves it with the
+    protein, until the chain is out of that puppet.
     """
-    ligands = [obj for obj in group_objects(wrapper).get(LIGAND, []) if is_ligand(obj)]
-    if not ligands:
+    groups = group_objects(wrapper)
+    if not groups:
         return
+    ligands = [obj for obj in groups.get(LIGAND, []) if is_ligand(obj)]
     chains = {}
     for domain_id, domain in _domains(wrapper):
         chains.setdefault(_chain_key(domain_id, domain), []).append(domain)
@@ -772,14 +935,36 @@ def follow_chains(wrapper) -> None:
         if key is None:
             key = _home_key(obj, chains, wrapper, polymer)
         if key not in chains:
-            home = wrapper.molecule.object
-        else:
-            obj[HOME_PROP] = key
-            pieces = chains[key]
-            home = (pieces[0] if len(pieces) == 1
-                    else polymer().touched_most(obj, pieces)).object
-        if obj.parent != home:
-            attach(obj, home)
+            if PIECE_PROP in obj:
+                del obj[PIECE_PROP]
+            continue
+        obj[HOME_PROP] = key
+        pieces = chains[key]
+        obj[PIECE_PROP] = (pieces[0] if len(pieces) == 1
+                           else polymer().touched_most(obj, pieces)).object
+    _follow_puppets(wrapper, groups)
+
+
+def _follow_puppets(wrapper, groups) -> None:
+    """Parent each group object where :func:`follow_chains` says."""
+    from .puppets import controllers
+
+    protein = wrapper.molecule.object
+    held = controllers()
+    puppet_of = {member: name for name, members in held.items() for member in members}
+    ids = row_ids(wrapper.identifier, groups)
+    for objects in groups.values():
+        for obj in objects:
+            piece = obj.get(PIECE_PROP) if is_ligand(obj) else None
+            piece = piece if piece is not None else protein
+            own = bpy.data.objects.get(puppet_of.get(ids[obj.name], ""))
+            carrier = piece.parent if piece.parent is not None and piece.parent.name in held else None
+            if own is not None:
+                home = piece if carrier == own else own
+            else:
+                home = protein if carrier is not None else piece
+            if obj.parent != home:
+                attach(obj, home)
 
 
 def release_ligands(wrapper, obj) -> None:
@@ -800,7 +985,7 @@ def part_with(wrapper, domain_id) -> None:
     if any(_chain_key(other, piece) == key for other, piece in pieces.items()):
         release_ligands(wrapper, domain.object)
         return
-    for ligand in ligands_on(domain.object):
+    for ligand in ligands_listed_under(domain.object):
         delete_ligand(ligand)
 
 
@@ -811,9 +996,10 @@ def copy_ligands(wrapper, source, domain_id) -> None:
     places its copy on the other.
     """
     from .assembly import realize_object_copy
+    from .model_morphsets import world_matrix
 
     domain = wrapper.domains[domain_id]
-    for ligand in ligands_on(source.object):
+    for ligand in ligands_listed_under(source.object):
         ligands = group_objects(wrapper).get(LIGAND, [])
         name = ligand_name(ligand)
         if ligand.get(COPY_PROP):
@@ -824,10 +1010,16 @@ def copy_ligands(wrapper, source, domain_id) -> None:
                                   if o[LIGAND_PROP] == ligand[LIGAND_PROP])
         copy[NAME_PROP] = unique_name(name, {ligand_name(o) for o in ligands})
         copy[HOME_PROP] = _chain_key(domain_id, domain)
+        copy[PIECE_PROP] = domain.object
         copy.name = f"{wrapper.molecule.object.name} {copy[NAME_PROP]}"
         _tree(copy).name = f"{copy.name}_nodes"
         copy.parent = domain.object
-        copy.matrix_parent_inverse = ligand.matrix_parent_inverse.copy()
+        # It rides on the copy: where a puppet holds the ligand, the copy stands
+        # to the copy of the chain as the ligand stands to the chain.
+        copy.matrix_parent_inverse = (
+            ligand.matrix_parent_inverse.copy() if ligand.parent == source.object
+            else world_matrix(source.object).inverted() @ world_matrix(ligand.parent)
+            @ ligand.matrix_parent_inverse)
         copy.matrix_basis = ligand.matrix_basis.copy()
         set_visible(copy, is_visible(ligand))
         copy.select_set(False)
@@ -861,22 +1053,32 @@ def _identity(obj):
     return obj.get(LIGAND_PROP), obj.get(COPY_PROP, 0)
 
 
+def _orphaned(obj) -> bool:
+    """Whether what a group object rides on, or the chain's object a ligand is
+    listed under while a puppet holds it, was deleted in the viewport."""
+    if obj.parent is None or not obj.parent.users_collection:
+        return True
+    piece = obj.get(PIECE_PROP)
+    return piece is not None and not piece.users_collection
+
+
 def settle_orphans(wrappers) -> bool:
-    """Look after the ligands whose chain's object was deleted in the viewport:
-    they go with their chain, or to what is left of it. ``wrappers`` by
+    """Look after the group objects whose chain's object, or whose puppet's
+    controller, was deleted in the viewport: a ligand goes with its chain, or to
+    what is left of it; ions and water go back to their protein. ``wrappers`` by
     identifier. Returns whether there were any."""
     orphans = [obj for obj in bpy.data.objects
-               if is_ligand(obj) and HOME_PROP in obj and obj.get(OWNER_PROP) in wrappers
-               and obj.users_collection
-               and (obj.parent is None or not obj.parent.users_collection)]
+               if kind_of(obj) is not None and obj.get(OWNER_PROP) in wrappers
+               and (HOME_PROP in obj or not is_ligand(obj))
+               and obj.users_collection and _orphaned(obj)]
     by_owner = {}
     for obj in orphans:
         by_owner.setdefault(obj[OWNER_PROP], []).append(obj)
-    for owner, ligands in by_owner.items():
+    for owner, objects in by_owner.items():
         wrapper = wrappers[owner]
         homes = {_chain_key(domain_id, domain) for domain_id, domain in _domains(wrapper)}
-        for obj in ligands:
-            if obj[HOME_PROP] in homes:
+        for obj in objects:
+            if not is_ligand(obj) or obj[HOME_PROP] in homes:
                 attach(obj, wrapper.molecule.object)
             else:
                 delete_ligand(obj)

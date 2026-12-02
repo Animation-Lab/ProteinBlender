@@ -164,10 +164,14 @@ class MoleculeWrapper:
 
         Nests: only the outermost one forgets the carried state on the way out,
         and gives each ligand to the piece of its chain it now touches most.
+        An edit that listed its new pieces in the outliner did so before that,
+        so the rows are listed again, each ligand under the piece it went to.
         """
+        from ..utils import scene_manager
         depth = self.__dict__.get("_restructuring_depth", 0)
         self.__dict__["_restructuring_depth"] = depth + 1
         before = self._domain_spans()
+        listed = scene_manager.outliner_listings()
         try:
             yield
         finally:
@@ -176,6 +180,8 @@ class MoleculeWrapper:
                 self.forget_carried_state()
                 if self._domain_spans() != before:
                     self._settle_ligands()
+                    if scene_manager.outliner_listings() != listed:
+                        self._list_settled_ligands()
 
     def _domain_spans(self):
         return {domain_id: (domain.start, domain.end)
@@ -185,6 +191,15 @@ class MoleculeWrapper:
         from . import hetero_groups
         try:
             hetero_groups.follow_chains(self)
+        except (AttributeError, ReferenceError):
+            pass    # the protein itself is being deleted
+
+    def _list_settled_ligands(self) -> None:
+        from . import hetero_groups
+        from ..utils.scene_manager import build_outliner_hierarchy
+        try:
+            if hetero_groups.group_objects(self).get(hetero_groups.LIGAND):
+                build_outliner_hierarchy(bpy.context)
         except (AttributeError, ReferenceError):
             pass    # the protein itself is being deleted
 
@@ -234,6 +249,10 @@ class MoleculeWrapper:
         
         # Store reference to working array for other methods
         self.working_array = working_array
+        # Before any chain's range is taken: a residue the file puts in a
+        # chain's sequence (1ATN's ACE cap) belongs to the chain.
+        from .hetero_groups import mark_chain_residues
+        mark_chain_residues(working_array, getattr(molecule, 'file', None))
         
         # Keep legacy chain_mapping for backward compatibility (use auth_chain_id_map as source)
         self.chain_mapping = self.auth_chain_id_map
@@ -1768,7 +1787,9 @@ class MoleculeWrapper:
             # the base chain, so any stage inserted since - the assembly that
             # draws its copies, a hide or tint stage - was orphaned and then
             # deleted, and moving a cut left one copy of the chain on screen.
-            if not self._retarget_domain_range(domain, start, end):
+            from ..utils.chain_utils import chain_lowest_residue
+            lowest = chain_lowest_residue(self, domain.chain_id)
+            if not self._retarget_domain_range(domain, start, end, lowest):
                 self._setup_domain_network(domain, domain.chain_id, start, end)
 
             # Re-punch the matching hole in the parent molecule. Same domain_id
@@ -1786,7 +1807,7 @@ class MoleculeWrapper:
             return False
 
     @staticmethod
-    def _retarget_domain_range(domain, start: int, end: int) -> bool:
+    def _retarget_domain_range(domain, start: int, end: int, lowest: int) -> bool:
         """Point a built domain's residue selection at ``start``-``end``.
 
         Only the values of its wired "Select Res ID Range" node change.
@@ -1801,7 +1822,8 @@ class MoleculeWrapper:
                      and n.node_tree.name == "Select Res ID Range"), None)
         if node is None or not any(link.from_node == node for link in group.links):
             return False
-        node.inputs["Min"].default_value = start
+        from ..utils.chain_utils import drawn_residue_min
+        node.inputs["Min"].default_value = drawn_residue_min(start, lowest)
         node.inputs["Max"].default_value = end
         return True
 
@@ -2298,7 +2320,9 @@ class MoleculeWrapper:
                 select_res_id_range.location = (chain_select.location.x + 200, chain_select.location.y)
             
             # Update the residue range
-            select_res_id_range.inputs["Min"].default_value = start
+            from ..utils.chain_utils import chain_lowest_residue, drawn_residue_min
+            select_res_id_range.inputs["Min"].default_value = drawn_residue_min(
+                start, chain_lowest_residue(self, chain_id))
             select_res_id_range.inputs["Max"].default_value = end
             
             # Look for color nodes
@@ -2621,7 +2645,9 @@ class MoleculeWrapper:
             res_select_name = res_select.name
 
             # Update the residue range
-            res_select.inputs["Min"].default_value = start
+            from ..utils.chain_utils import chain_lowest_residue, drawn_residue_min
+            res_select.inputs["Min"].default_value = drawn_residue_min(
+                start, chain_lowest_residue(self, chain_id))
             res_select.inputs["Max"].default_value = end
             
             # Step 4: Connect chain select to res select

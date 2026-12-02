@@ -81,7 +81,9 @@ class PROTEINBLENDER_OT_split_domain_popup(Operator):
             # Update Min
             if "Min" in node.inputs:
                 old_min = node.inputs["Min"].default_value
-                node.inputs["Min"].default_value = self.split_start
+                from ..utils.chain_utils import drawn_residue_min
+                node.inputs["Min"].default_value = drawn_residue_min(
+                    self.split_start, context.scene.get("pb_preview_lowest", 1))
                 print(f"  Updated Min: {old_min} -> {self.split_start}")
             else:
                 print(f"  Warning: Could not find Min input in node")
@@ -296,10 +298,16 @@ class PROTEINBLENDER_OT_split_domain_popup(Operator):
                                 context.scene["pb_preview_object"] = target_object.name
                                 context.scene["pb_preview_modifier"] = modifier.name
                                 context.scene["pb_preview_node"] = node.name
+                                from ..utils.chain_utils import (chain_lowest_residue,
+                                                                 drawn_residue_min)
+                                lowest = chain_lowest_residue(
+                                    scene_manager.molecules.get(molecule_id), chain_id)
+                                context.scene["pb_preview_lowest"] = lowest
 
                                 # Set initial values
                                 if "Min" in node.inputs:
-                                    node.inputs["Min"].default_value = self.split_start
+                                    node.inputs["Min"].default_value = drawn_residue_min(
+                                        self.split_start, lowest)
 
                                 if "Max" in node.inputs:
                                     node.inputs["Max"].default_value = self.split_end
@@ -335,13 +343,16 @@ class PROTEINBLENDER_OT_split_domain_popup(Operator):
                                 
                                 # Reset the node values
                                 if "Min" in node.inputs:
-                                    node.inputs["Min"].default_value = original_start
+                                    from ..utils.chain_utils import drawn_residue_min
+                                    node.inputs["Min"].default_value = drawn_residue_min(
+                                        original_start, scene.get("pb_preview_lowest", 1))
                                 if "Max" in node.inputs:
                                     node.inputs["Max"].default_value = original_end
                                 break
         
         # Clean up scene properties
-        for prop in ["pb_preview_object", "pb_preview_modifier", "pb_preview_node"]:
+        for prop in ["pb_preview_object", "pb_preview_modifier", "pb_preview_node",
+                     "pb_preview_lowest"]:
             if prop in scene:
                 del scene[prop]
                 print(f"Cleaned up scene property: {prop}")

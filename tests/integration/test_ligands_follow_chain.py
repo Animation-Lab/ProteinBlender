@@ -15,7 +15,7 @@ import pytest
 from mathutils import Matrix
 
 import helpers as H
-from test_ligands import (_delete, _drawn, _drawn_ids, _duplicate, _edit, _eye, _folder, _groups,
+from test_ligands import (_delete, _drawn, _drawn_ids, _duplicate, _edit, _eye, _groups,
                           _ligands, _object, _placed)
 
 #: 4HHB's ligands by its HETATM records, one per chain.
@@ -147,10 +147,11 @@ def test_a_keyed_chain_carries_its_ligand_through_the_frames(hemoglobin):
 
 @pytest.mark.integration
 def test_a_puppet_carries_the_ligands_of_its_chains(hemoglobin):
+    """Ticking a chain in the outliner ticks its ligand: both go in the puppet."""
     scene = bpy.context.scene
-    wanted = {_chain_row(hemoglobin, c).item_id for c in "AB"}
-    for row in scene.outliner_items:
-        row.is_selected = row.item_id in wanted
+    wanted = [_chain_row(hemoglobin, c).item_id for c in "AB"]
+    for item_id in wanted:
+        assert bpy.ops.proteinblender.outliner_select(item_id=item_id) == {"FINISHED"}
     assert bpy.ops.proteinblender.create_puppet('EXEC_DEFAULT', puppet_name="Dimer") == {"FINISHED"}
     puppet = next(r for r in scene.outliner_items
                   if r.item_type == "PUPPET" and r.name == "Dimer" and r.controller_object_name)
@@ -326,7 +327,6 @@ def test_a_deleted_chain_takes_its_ligand(hemoglobin):
     before, objects = _at(hemoglobin), {n: r.object_name for n, r in _ligands(hemoglobin).items()}
     _delete_chain(hemoglobin, "C")
     assert set(_ligands(hemoglobin)) == set(HEMES.values()) - {HEMES["C"]}
-    assert _folder(hemoglobin).name == "Ligands (3)"
     assert objects[HEMES["C"]] not in bpy.data.objects
     for name, points in _at(hemoglobin).items():
         _close(points, before[name], name)
@@ -424,7 +424,6 @@ def test_a_copied_chain_brings_its_ligand(hemoglobin):
     domain, = _copy_chain(mid, "A")
     new, = set(_ligands(mid)) - set(HEMES.values())
     assert new == "ligand: HEM A 142 (2)"
-    assert _folder(mid).name == "Ligands (5)"
     rows = list(_ligands(mid).values())
     assert len({r.item_id for r in rows}) == len({r.object_name for r in rows}) == 5
     before = _at(mid)
@@ -682,13 +681,14 @@ def test_a_ligand_copied_in_the_viewport_is_listed_on_its_own(hemoglobin):
     heme = _object(hemoglobin, HEMES["A"])
     H.select_only(heme)
     bpy.ops.object.duplicate()
-    H.scene_manager_module().build_outliner_hierarchy(bpy.context)
-    folder = _folder(hemoglobin).item_id
-    rows = [r for r in bpy.context.scene.outliner_items if r.parent_id == folder]
+    chain = _chain_row(hemoglobin, "A").item_id     # rebuilds the outliner
+    rows = list(_ligands(hemoglobin).values())
     assert len(rows) == 5
     assert len({r.item_id for r in rows}) == len({r.name for r in rows}) == 5
     assert len({r.object_name for r in rows}) == 5
     twins = [r for r in rows if r.name.startswith(HEMES["A"])]
+    assert [r.name for r in bpy.context.scene.outliner_items
+            if r.item_type == "HETERO" and r.parent_id == chain] == [r.name for r in twins]
     _delete(twins[1].item_id)
     assert heme.name in bpy.data.objects or twins[0].object_name in bpy.data.objects
     assert set(_ligands(hemoglobin)) == set(HEMES.values())

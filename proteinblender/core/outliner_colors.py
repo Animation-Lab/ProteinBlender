@@ -170,8 +170,7 @@ def sync_outliner_colors(context=None):
 
 
 def _sync_group_swatch(item):
-    """A ligand, ion or water swatch shows the one color its atoms are in, and
-    the Ligands row's shows each color its ligands are in.
+    """A ligand, ion or water swatch shows the one color its atoms are in.
 
     Read from the group's own nodes: by element that is the carbon color, which
     the generic reader would not find on a group tree. By element with no

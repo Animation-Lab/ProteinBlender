@@ -370,19 +370,21 @@ def _restore_object(scene, obj):
         _write_color(obj, entry["color"])
 
 
-def _show(scene, obj, start, end, ghosted, color=None):
+def _show(scene, obj, start, end, ghosted, color=None, lowest=1):
     """Reveal ``obj`` showing residues ``start``-``end``, solid or ghosted.
 
     Exactly one domain is un-ghosted at a time - the one being sized - and the
     ghost/solid contrast alone is what picks it out. ``color`` is the color
     the dialog's row carries for this domain; when given it is previewed here,
     which is how a swatch edit shows up live. Without one the domain keeps the
-    color it already had.
+    color it already had. ``lowest`` is the chain's lowest residue number,
+    which the domain that starts the chain draws from.
     """
     entry = _capture(scene, obj)
 
     _modifier, node = _range_node(obj)
-    node.inputs["Min"].default_value = start
+    from ..utils.chain_utils import drawn_residue_min
+    node.inputs["Min"].default_value = drawn_residue_min(start, lowest)
     node.inputs["Max"].default_value = end
 
     socket = _style_material_socket(obj)
@@ -654,6 +656,9 @@ def preview_layout(context, molecule, chain_token, specs, edited_index,
     if not _drivable(edited_obj):
         return None
 
+    from ..utils.chain_utils import chain_lowest_residue
+    lowest = chain_lowest_residue(molecule, chain_token)
+
     def color_for(index):
         if colors is None or index >= len(colors):
             return None
@@ -668,12 +673,12 @@ def preview_layout(context, molecule, chain_token, specs, edited_index,
         if obj.name == edited_obj.name:
             continue
         _show(scene, obj, spec.start, spec.end, ghosted=True,
-              color=color_for(index))
+              color=color_for(index), lowest=lowest)
         shown.add(obj.name)
 
     edited = specs[edited_index]
     _show(scene, edited_obj, edited.start, edited.end, ghosted=False,
-          color=color_for(edited_index))
+          color=color_for(edited_index), lowest=lowest)
     shown.add(edited_obj.name)
     _retire(scene, shown)
 

@@ -12,6 +12,7 @@ subscriptions are kept as a best-effort fast path where they happen to work.
 """
 
 import bpy
+from bpy.app.handlers import persistent
 from ..utils.scene_manager import ProteinBlenderScene
 from ..utils.chain_utils import get_chain_objects, get_puppet_member_objects
 
@@ -154,6 +155,25 @@ def _puppet_members_all_selected(scene, scene_manager, puppet_item, selected_nam
     return all(o.name in selected_names for o in objects)
 
 
+def _keep_hidden_ticks(scene, before):
+    """Blender deselects what it hides and cannot select it while hidden, so the
+    tick of a hidden row is the outliner's own: it keeps it, unless its parent
+    row was ticked or unticked here, which it follows. Parents come first."""
+    from ..panels.protein_outliner_panel import PROTEINBLENDER_UL_outliner as outliner
+    context = bpy.context
+    now = {}
+    for item in scene.outliner_items:
+        if "_ref_" in item.item_id or item.item_type == 'PUPPET':
+            continue
+        if not outliner._get_item_visibility(context, item):
+            parent = item.parent_id
+            if parent in now and now[parent] != before.get(parent, now[parent]):
+                item.is_selected = now[parent]
+            else:
+                item.is_selected = before.get(item.item_id, False)
+        now[item.item_id] = item.is_selected
+
+
 def update_outliner_from_blender_selection():
     """Update protein outliner selection based on Blender's selection"""
     scene = bpy.context.scene
@@ -178,6 +198,7 @@ def update_outliner_from_blender_selection():
 
     # Build set of selected object names for quick lookup
     selected_names = {obj.name for obj in selected_objects}
+    before = {item.item_id: item.is_selected for item in scene.outliner_items}
     
     # Puppet selection: when ALL of a puppet's chains are selected, the puppet
     # is selected as a unit — so also select its controller Empty in the 3D
@@ -213,7 +234,7 @@ def update_outliner_from_blender_selection():
         if item.item_type == 'PUPPET':
             continue
         elif item.item_type == 'HETERO':
-            # The Ligands row stands for every ligand, so it takes all of them.
+            # One ligand, or a protein's ions or water.
             from ..core.hetero_groups import row_objects
             objects = row_objects(item)
             item.is_selected = bool(objects) and all(o.name in selected_names for o in objects)
@@ -244,7 +265,9 @@ def update_outliner_from_blender_selection():
         else:
             # For other items without objects, deselect
             item.is_selected = False
-    
+
+    _keep_hidden_ticks(scene, before)
+
     # Update all reference items to match their originals
     # This is a one-way sync from original to reference only
     for item in scene.outliner_items:
@@ -450,8 +473,10 @@ def _selection_poll():
     return _POLL_INTERVAL  # reschedule
 
 
+@persistent
 def on_load_post(dummy):
-    """Handler for file load to refresh subscriptions."""
+    """Handler for file load to refresh subscriptions. Persistent: Blender
+    drops any other handler when a file is opened."""
     global _last_selection_key
     _last_selection_key = None  # force a resync against the freshly loaded file
     _auto_selected_controllers.clear()

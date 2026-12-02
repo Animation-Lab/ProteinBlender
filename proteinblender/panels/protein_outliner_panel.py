@@ -388,6 +388,11 @@ class PROTEINBLENDER_UL_outliner(UIList):
             # Edit - representation, color and size of the ligands, ions or
             # water, and a ligand's name (operators/hetero_edit.py).
             from ..operators.hetero_edit import is_ligand_row
+            if not menu:
+                # Where a chain has its copy and pivot buttons: the swatch and
+                # the pencil line up with the chains they are listed among.
+                row.label(text="", icon='BLANK1')
+                row.label(text="", icon='BLANK1')
             edit_op = action("proteinblender.edit_hetero_group", text="", icon='GREASEPENCIL', emboss=False)
             if edit_op:
                 edit_op.item_id = item.item_id
@@ -617,52 +622,19 @@ class PROTEINBLENDER_OT_outliner_select(Operator):
                 if "_ref_" in ref_item.item_id and ref_item.reference_target_id == actual_item_id:
                     ref_item.is_selected = new_selection_state
         
-        # Handle hierarchical selection
-        if clicked_item.item_type in ('PROTEIN', 'DNA_RNA'):
-            # Select/deselect all children (chains and domains / strands)
-            self.select_children(scene, clicked_item.item_id, new_selection_state)
-        elif clicked_item.item_type == 'CHAIN':
-            # Check if this chain has domains
-            has_domains = False
-            for item in scene.outliner_items:
-                if item.parent_id == clicked_item.item_id and item.item_type == 'DOMAIN':
-                    has_domains = True
-                    break
-            
-            # If chain has domains, don't auto-select children
-            # The chain checkbox should only reflect if ALL domains are selected
-            if not has_domains and new_selection_state:
-                # Only chains without domains should select their children (if any)
-                self.select_children(scene, clicked_item.item_id, new_selection_state)
-        elif clicked_item.item_type == 'HETERO':
-            # Ligands ticks each ligand; ticking the last of them ticks it.
-            self.select_children(scene, clicked_item.item_id, new_selection_state)
-            siblings = [r for r in scene.outliner_items
-                        if r.item_type == 'HETERO' and r.parent_id == clicked_item.parent_id]
-            folder = next((r for r in scene.outliner_items if r.item_type == 'HETERO'
-                           and r.item_id == clicked_item.parent_id), None)
-            if folder is not None:
-                folder.is_selected = all(r.is_selected for r in siblings)
-        elif clicked_item.item_type == 'PUPPET':
-            # Toggle the puppet's selection state first
-            clicked_item.is_selected = new_selection_state
-
-            # Sync the puppet's Empty controller with its checkbox state
+        # A puppet's tick is its controller's: its members are ticked on their own.
+        if clicked_item.item_type == 'PUPPET':
             from ..handlers.selection_sync import sync_outliner_to_blender_selection
             sync_outliner_to_blender_selection(context, clicked_item.item_id)
-
-            # Don't automatically select/deselect children - puppet checkbox only controls the controller
-            # This allows independent selection of puppet members
-            
-            # Update UI immediately
-            for area in context.screen.areas:
+            for area in (context.screen.areas if context.screen else ()):
                 if area.type == 'PROPERTIES':
                     area.tag_redraw()
-            
             return {'FINISHED'}
-        # Note: We don't automatically select/deselect children for chains anymore
-        # This allows independent chain selection without affecting parent
-        
+
+        # Ticking a row ticks what is listed under it, hidden or not; each of
+        # them can be unticked after.
+        self.select_children(scene, clicked_item.item_id, new_selection_state)
+
         # Update parent chain selection based on children
         if clicked_item.item_type == 'DOMAIN':
             # Always update parent chain selection when domain selection changes
@@ -719,39 +691,39 @@ class PROTEINBLENDER_OT_outliner_select(Operator):
             pass
     
     def select_children(self, scene, parent_id, select_state):
-        """Recursively select/deselect all children of an item and sync to Blender"""
-        # Import sync function
+        """Tick or untick every row listed under a row, and sync each to Blender.
+        A puppet's members are not its children here."""
         from ..handlers.selection_sync import sync_outliner_to_blender_selection
-        
-        # Find the parent item to check if it's a group
-        parent_item = None
-        for item in scene.outliner_items:
-            if item.item_id == parent_id:
-                parent_item = item
-                break
-        
-        if parent_item and parent_item.item_type == 'PUPPET':
-            # Groups should NOT automatically select their members
-            # This prevents unexpected selection cascades
-            # If you want to select all group members, use a dedicated operator
+
+        parent = next((item for item in scene.outliner_items if item.item_id == parent_id), None)
+        if parent is None or parent.item_type == 'PUPPET':
             return
-        else:
-            # For non-groups, use parent-child relationship
+        for row_id in [scene.outliner_items[i].item_id for i in rows_under(scene, parent_id)]:
             for item in scene.outliner_items:
-                if item.parent_id == parent_id:
-                    # Skip reference items - they'll be updated by their originals
-                    if "_ref_" in item.item_id:
-                        continue
-                        
+                if item.item_id == row_id or (
+                        "_ref_" in item.item_id and item.reference_target_id == row_id):
                     item.is_selected = select_state
-                    # Sync this item to Blender (especially important for domains)
-                    sync_outliner_to_blender_selection(bpy.context, item.item_id)
-                    # Update all references to this item (one-way only)
-                    for ref_item in scene.outliner_items:
-                        if "_ref_" in ref_item.item_id and ref_item.reference_target_id == item.item_id:
-                            ref_item.is_selected = select_state
-                    # Recursively select children
-                    self.select_children(scene, item.item_id, select_state)
+            sync_outliner_to_blender_selection(bpy.context, row_id)
+
+
+def rows_under(scene, parent_id):
+    """Indices of the rows listed under a row, at any depth, puppets' excepted.
+
+    By index, not by id: the first piece of a split chain's copy has the id of
+    the copy's own row, which would otherwise be its own child."""
+    items = scene.outliner_items
+    ids = [item.item_id for item in items]
+    parents = [item.parent_id for item in items]
+    seen = {ids.index(parent_id)} if parent_id in ids else set()
+    found, queue = [], [parent_id]
+    while queue:
+        current = queue.pop(0)
+        for index, parent in enumerate(parents):
+            if parent == current and index not in seen and "_ref_" not in ids[index]:
+                seen.add(index)
+                found.append(index)
+                queue.append(ids[index])
+    return found
 
 
 class PROTEINBLENDER_OT_toggle_visibility(Operator):
@@ -819,6 +791,9 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
             # If this is a protein, also update puppets containing its chains
             if item.item_type == 'PROTEIN':
                 self._update_puppet_visibility_for_protein(context, item.item_id, new_visibility)
+
+        if new_visibility:
+            self._reselect_ticked(context, item)
         
         # Force UI redraw. context.area is None when invoked from a
         # script / MCP / headless context — fall back to tagging every
@@ -917,11 +892,29 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
                         self._set_object_visibility(child, visible, view_layer)
 
     def _set_chain_visibility(self, obj, visible, view_layer):
-        """Hide or show a chain's or a domain's object, and its ligands with it."""
-        from ..core.hetero_groups import ligands_on, set_visible
+        """Hide or show a chain's or a domain's object, and the ligands listed
+        under it with it, also those a puppet holds."""
+        from ..core.hetero_groups import ligands_listed_under, set_visible
         self._set_object_visibility(obj, visible, view_layer)
-        for ligand in ligands_on(obj):
+        for ligand in ligands_listed_under(obj):
             set_visible(ligand, visible, view_layer)
+
+    @staticmethod
+    def _reselect_ticked(context, item):
+        """Blender deselects what it hides and cannot select it while hidden, so
+        a ticked row keeps its tick in the outliner alone. Once shown, what is
+        ticked of the row and of the rows under it is selected again."""
+        from ..core.hetero_groups import row_objects
+        items = context.scene.outliner_items
+        rows = [item, *(items[i] for i in rows_under(context.scene, item.item_id))]
+        for row in rows:
+            if not row.is_selected:
+                continue
+            objects = (row_objects(row) if row.item_type == 'HETERO'
+                       else [bpy.data.objects.get(row.object_name)] if row.object_name else [])
+            for obj in objects:
+                if obj is not None and obj.visible_get(view_layer=context.view_layer):
+                    obj.select_set(True)
 
     def _set_object_visibility(self, obj, visible, view_layer):
         """Set both viewport and render visibility on an object."""

@@ -242,6 +242,27 @@ def normalize_domain_residue_range(residue_range: Tuple[int, int]) -> Tuple[int,
     return max(1, int(start)), int(end)
 
 
+def chain_lowest_residue(molecule: Any, chain_token: Any) -> int:
+    """The lowest residue number of a chain's own residues, which can be below
+    1 (a cap, a tag); 1 when the molecule does not say."""
+    ranges = getattr(molecule, "chain_residue_ranges", None) or {}
+    span = ranges.get(chain_author_id(molecule, chain_token)) if molecule is not None else None
+    return int(span[0]) if span else 1
+
+
+def drawn_residue_min(start: int, lowest: int) -> int:
+    """The lowest residue number a domain starting at ``start`` draws, in a
+    chain whose lowest residue is ``lowest`` (:func:`chain_lowest_residue`).
+
+    Domain numbers start at 1 (:func:`normalize_domain_residue_range`), but a
+    chain can hold residues numbered below it: 1ATN's ACE cap at 0, or an
+    expression tag numbered -5 to 0. The piece that starts the chain draws
+    them, so they are drawn, moved and hidden with the chain.
+    """
+    start = int(start)
+    return min(start, int(lowest)) if start <= 1 else start
+
+
 def serialize_chain_mapping(mapping: Dict[int, str]) -> str:
     """Serialize chain mapping to JSON string for storage in PropertyGroup.
 
@@ -667,7 +688,16 @@ def get_puppet_member_objects(scene, scene_manager, puppet_item) -> List[bpy.typ
             if obj is not None and obj.name not in seen:
                 seen.add(obj.name)
                 objects.append(obj)
-    return objects
+
+    # A ligand riding on its chain comes after the chain: a pose stands each
+    # where it was in turn, and the chain moving after would take it along.
+    def depth(obj):
+        count = 0
+        while obj.parent is not None:
+            obj, count = obj.parent, count + 1
+        return count
+
+    return sorted(objects, key=depth)
 
 
 def build_chain_items_for_enum(molecule: Any) -> List[Tuple[str, str, str]]:

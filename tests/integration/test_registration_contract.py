@@ -63,8 +63,7 @@ def test_proteinblender_handlers_are_unique():
         + "; ".join(HC.proteinblender_handler_duplicates()))
 
 
-@pytest.mark.integration
-def test_every_required_handler_is_installed_exactly_once():
+def _required_handlers():
     from proteinblender.handlers import frame_change_handler, load_handlers, selection_sync
     from proteinblender.linkers import linker_handlers
     from proteinblender.dna_builder import dna_props, bender
@@ -105,17 +104,49 @@ def test_every_required_handler_is_installed_exactly_once():
             linker_handlers.linker_frame_change_handler,
         ),
     }
+    return expected
+
+
+def _handler_problems():
+    from proteinblender.handlers import selection_sync
+
     problems = []
-    for list_name, functions in expected.items():
+    for list_name, functions in _required_handlers().items():
         installed = getattr(bpy.app.handlers, list_name)
         for function in functions:
             count = sum(item == function for item in installed)
             if count != 1:
                 problems.append(f"{list_name}:{function.__module__}.{function.__name__} count={count}")
+    if not bpy.app.timers.is_registered(selection_sync._selection_poll):
+        problems.append("the selection poll timer is not registered")
+    return problems
+
+
+def _proteinblender_handlers():
+    lists = {name: getattr(bpy.app.handlers, name) for name in dir(bpy.app.handlers)}
+    return sorted(f"{name}:{function.__module__}.{function.__name__}"
+                  for name, functions in lists.items() if isinstance(functions, list)
+                  for function in functions
+                  if getattr(function, "__module__", "").startswith("proteinblender"))
+
+
+@pytest.mark.integration
+def test_every_required_handler_is_installed_exactly_once():
+    problems = _handler_problems()
     assert not problems, "required handler registration mismatch:\n  " + "\n  ".join(problems)
 
-    assert bpy.app.timers.is_registered(selection_sync._selection_poll), (
-        "persistent selection poll timer is not registered")
+
+@pytest.mark.integration
+def test_opening_a_file_keeps_every_handler(scene, tmp_path):
+    """Blender drops a handler not marked persistent when a file is opened: undo
+    stopped bringing the outliner back in step after File > Open."""
+    before = _proteinblender_handlers()
+    path = str(tmp_path / "opened.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path)
+    bpy.ops.wm.open_mainfile(filepath=path)
+    assert _proteinblender_handlers() == before
+    problems = _handler_problems()
+    assert not problems, "handlers lost by opening a file:\n  " + "\n  ".join(problems)
 
 
 @pytest.mark.integration

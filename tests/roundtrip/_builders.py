@@ -1042,8 +1042,9 @@ def build_ligand_groups():
     _build_outliner()
     rows = [it for it in bpy.context.scene.outliner_items
             if it.item_type == "HETERO" and it.parent_id == mid]
-    assert [r.name.split(" (")[0] for r in rows] == ["Ligands", "Ions"], rows
-    ligand_row_id = rows[0].item_id
+    assert [r.name.split(" (")[0] for r in rows] == ["Ions"], rows
+    # Each ligand's row id is the protein's id, "_hetero_ligand_" and its number.
+    ligand_row_id = f"{mid}_hetero_ligand"
     assert H.split_domain_from_outliner(mid, "A", 122, 250) == {"FINISHED"}
     assert sorted((d.start, d.end) for d in H.sm().molecules[mid].domains.values()) == \
         [(122, 250), (251, 391)]
@@ -1066,17 +1067,20 @@ def build_ligand_groups():
                 "use_group": True, "keyframe_visibility": True,
                 "keyframe_color": True, "keyframe_size": True}]) == {"FINISHED"}
     bpy.context.scene.frame_set(15)
-    # Ligands drawn as sticks, then hidden from the outliner eye.
+    # Ligands drawn as sticks, then hidden from the outliner eye, one by one.
     _build_outliner()
-    ligand_row_id = next(it.item_id for it in bpy.context.scene.outliner_items
-                         if it.item_type == "HETERO" and it.name.startswith("Ligands"))
-    assert bpy.ops.proteinblender.edit_hetero_group(
-        'EXEC_DEFAULT', item_id=ligand_row_id, vs_style='sticks') == {"FINISHED"}
-    assert bpy.ops.proteinblender.toggle_visibility(item_id=ligand_row_id) == {"FINISHED"}
+    for row_id in [it.item_id for it in bpy.context.scene.outliner_items
+                   if it.item_id.startswith(f"{ligand_row_id}_") and not it.reference_target_id]:
+        assert bpy.ops.proteinblender.edit_hetero_group(
+            'EXEC_DEFAULT', item_id=row_id, vs_style='sticks') == {"FINISHED"}
+        assert bpy.ops.proteinblender.toggle_visibility(item_id=row_id) == {"FINISHED"}
 
     def ligand(name):
+        # Listed under the chain it follows; its id is the Ligands row's and
+        # its number.
         return next(r for r in bpy.context.scene.outliner_items
-                    if r.parent_id == ligand_row_id and r.name == name)
+                    if r.item_id.startswith(f"{ligand_row_id}_") and r.name == name
+                    and not r.reference_target_id)
     assert bpy.ops.proteinblender.delete_ligand(
         'EXEC_DEFAULT', item_id=ligand("ligand: APR").item_id) == {"FINISHED"}
     assert bpy.ops.proteinblender.edit_hetero_group(

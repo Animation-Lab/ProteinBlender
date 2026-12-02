@@ -1,7 +1,7 @@
 """Ligands, ions and water can be restyled, recolored, resized and keyframed.
 
-The Ligands / Ions / Water rows under a protein (core/hetero_groups.py) get
-the same pencil as a chain or a domain: representation, color and size. Their
+Each ligand's row, under its chain, and the Ions and Water rows under a
+protein (core/hetero_groups.py) get the same pencil as a chain or a domain: representation, color and size. Their
 visibility, color and size can be keyed from Create Keyframe, so a drug can
 fade in, change color or swell while the protein stays put.
 
@@ -26,7 +26,7 @@ GREEN = (0.0, 1.0, 0.0, 1.0)
 BLUE = (0.0, 0.0, 1.0, 1.0)
 
 
-def _ligand_res_ids():
+def _ligand_res_ids(names=LIGAND_NAMES):
     """auth_seq_id of every ligand residue in author chain A, from the file."""
     found = set()
     with gzip.open(H.data_path(FIXTURE), "rt") as handle:
@@ -34,14 +34,19 @@ def _ligand_res_ids():
             if not line.startswith("HETATM"):
                 continue
             fields = line.split()
-            if fields[5] in LIGAND_NAMES and fields[18] == "A":
+            if fields[5] in names and fields[18] == "A":
                 found.add(int(fields[16]))
     return found
 
 
+#: The ligand the "Ligands" row below stands for. Each ligand has a row and a
+#: pencil of its own; NAD, the biggest, holds C, N, O and P.
+LIGAND = "ligand: NAD"
+
+
 def _ligands(mid):
-    """The objects of the Ligands row: one for each ligand."""
-    return [bpy.data.objects[name] for name in H.hetero_object_names(mid, "Ligands")]
+    """The object of that ligand's row."""
+    return [bpy.data.objects[_row(bpy.context.scene, mid, "Ligands").object_name]]
 
 
 def _drawn(objects):
@@ -128,6 +133,12 @@ def sirt3(scene):
 
 
 def _row(scene, mid, label):
+    """The Ions or Water row; for "Ligands", NAD's, under its chain."""
+    if label == "Ligands":
+        return next(it for it in scene.outliner_items
+                    if it.item_type == "HETERO" and it.name == LIGAND
+                    and it.item_id.startswith(f"{mid}_hetero_ligand_")
+                    and not it.reference_target_id)
     return next(it for it in scene.outliner_items
                 if it.item_type == "HETERO" and it.parent_id == mid
                 and it.name.startswith(label))
@@ -168,8 +179,8 @@ def test_ligands_can_be_drawn_as_sticks(scene, sirt3):
     assert _edit(row, vs_style='sticks') == {'FINISHED'}
 
     res_id = _drawn(ligands)[0]
-    # Still the ligands and only the ligands: the swap kept the selection.
-    assert set(res_id.tolist()) == _ligand_res_ids()
+    # Still the ligand and only the ligand: the swap kept the selection.
+    assert set(res_id.tolist()) == _ligand_res_ids({"NAD"})
     # And it is a different drawing: sticks have no atom spheres.
     assert len(res_id) != before
 
@@ -395,6 +406,80 @@ def test_protein_swatch_leaves_the_ligands_their_color(scene, sirt3):
 
 
 # ---------------------------------------------------------------------------
+# The protein's pencil: one swatch for all its ligands, one for its ions and
+# one for its water
+# ---------------------------------------------------------------------------
+
+def _protein_pencil(mid, **fields):
+    return bpy.ops.proteinblender.edit_protein_visuals('EXEC_DEFAULT', item_id=mid, **fields)
+
+
+def _group(mid, label):
+    return [bpy.data.objects[name] for name in H.hetero_object_names(mid, label)]
+
+
+@pytest.mark.integration
+def test_the_protein_pencil_colors_the_carbons_of_every_ligand(scene, sirt3):
+    """One pick for all five, whatever colors they had, and each keeps its
+    other elements' colors, as its own swatch does."""
+    ligands = _group(sirt3, "Ligands")
+    assert len(ligands) == 5
+    assert _edit(_row(scene, sirt3, "Ligands"), vs_color=GREEN) == {'FINISHED'}   # NAD apart
+    before = {obj.name: _drawn(obj) for obj in ligands}
+    ions = _drawn(_group(sirt3, "Ions"))[2]
+    domain = next(iter(H.sm().molecules[sirt3].domains.values())).object
+    protein = _carbon_color(domain)
+
+    assert _protein_pencil(sirt3, ligands_color=BLUE) == {'FINISHED'}
+
+    for obj in ligands:
+        _res, atomic, old, _pos = before[obj.name]
+        _res, _atomic, new, _pos = _drawn(obj)
+        carbons = atomic == CARBON
+        assert carbons.any(), obj.name
+        # Whatever was drawn in its old carbon color (its carbons and their
+        # half of each bond) turns blue, and nothing else changes.
+        old_carbon = old[carbons, :3].mean(axis=0)
+        was_carbon = np.isclose(old[:, :3], old_carbon, atol=1e-3).all(axis=1)
+        assert np.allclose(new[was_carbon, :3], BLUE[:3], atol=1e-3), obj.name
+        assert np.allclose(new[~was_carbon], old[~was_carbon], atol=1e-4), obj.name
+    assert np.allclose(_drawn(_group(sirt3, "Ions"))[2], ions, atol=1e-4)
+    assert np.allclose(_carbon_color(domain), protein, atol=1e-4)
+    # Each ligand's swatch in the outliner shows it.
+    names = {obj.name for obj in ligands}
+    rows = [row for row in scene.outliner_items if row.object_name in names]
+    assert len(rows) == 5
+    for row in rows:
+        assert np.allclose(tuple(row.row_color)[:3], BLUE[:3], atol=1e-3), row.name
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("label, field", [("Ions", "ions_color"), ("Water", "water_color")])
+def test_the_protein_pencil_colors_its_ions_and_its_water(scene, sirt3, label, field):
+    H.show_groups(sirt3, "water")
+    ligands = _drawn(_group(sirt3, "Ligands"))[2]
+    assert _protein_pencil(sirt3, **{field: GREEN}) == {'FINISHED'}
+    colors = _drawn(_group(sirt3, label))[2]
+    assert len(colors) and np.allclose(colors[:, :3], GREEN[:3], atol=1e-3)
+    assert np.allclose(_drawn(_group(sirt3, "Ligands"))[2], ligands, atol=1e-4)
+    assert np.allclose(tuple(_row(scene, sirt3, label).row_color)[:3], GREEN[:3], atol=1e-3)
+
+
+@pytest.mark.integration
+def test_the_protein_pencil_shows_their_color_or_says_they_differ(scene, sirt3):
+    """What a swatch opens on: the color all of them share, or, once one
+    differs, a sign of that rather than one of their colors."""
+    from proteinblender.operators.visual_edit import shared_group_color
+    ligands = _group(sirt3, "Ligands")
+    assert _protein_pencil(sirt3, ligands_color=BLUE) == {'FINISHED'}
+    color, mixed = shared_group_color(ligands)
+    assert not mixed and np.allclose(color[:3], BLUE[:3], atol=1e-3)
+    assert _edit(_row(scene, sirt3, "Ligands"), vs_color=GREEN) == {'FINISHED'}
+    _color, mixed = shared_group_color(ligands)
+    assert mixed
+
+
+# ---------------------------------------------------------------------------
 # Import: the groups start in the protein's style
 # ---------------------------------------------------------------------------
 
@@ -428,7 +513,8 @@ def test_groups_fall_back_when_the_protein_style_draws_nothing_for_them(scene, s
     H.show_groups(mid, "ligands", "ions", "water")
     assert _group_styles(scene, mid) == {
         "Ligands": "ball_and_stick", "Ions": "spheres", "Water": "spheres"}
-    assert set(_drawn(_ligands(mid))[0].tolist()) == _ligand_res_ids()
+    every = [bpy.data.objects[name] for name in H.hetero_object_names(mid, "Ligands")]
+    assert set(_drawn(every)[0].tolist()) == _ligand_res_ids()
 
 
 def _drawn_count(obj):

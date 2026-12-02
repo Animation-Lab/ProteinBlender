@@ -1724,6 +1724,7 @@ def purge_orphaned_molecules_on_load(_dummy):
     purge_orphaned_molecules()
 
 
+@persistent
 def sync_molecule_list_after_undo(*args):
     """Sync molecule state after undo/redo operations.
 
@@ -1862,31 +1863,40 @@ def _add_symmetry_item(context, scene, molecule, molecule_id, mol_object,
     return item
 
 
-#: A protein with more ligands than this lists them closed.
+#: A chain or piece with more ligands than this lists them closed.
 _LIGANDS_LISTED_OPEN = 10
 
 
 def _add_hetero_rows(scene, context, molecule, molecule_id, depth, selection_states,
-                     expansion_states):
-    """Add a row for each of a protein's Ligands / Ions / Water that is ticked in
-    its pencil, and one beneath Ligands for each ligand (see core/hetero_groups)."""
+                     expansion_states, puppets):
+    """Add a row for each ligand of a protein, under the row of the chain, or of
+    the piece of it, that it is listed under, or under the protein when it has
+    no chain; and one each for its ions and its water, under the protein. Only
+    what is ticked in the protein's pencil (see core/hetero_groups). After the
+    protein's chain rows."""
     try:
         from ..core import hetero_groups
         groups = hetero_groups.group_objects(molecule)
         if not groups:
             return
         counts = hetero_groups.counts(molecule)
+        ids = hetero_groups.row_ids(molecule_id, groups)
     except Exception:
         logger.exception("could not list the ligands, ions and water of %s", molecule_id)
         return
     protein_name = getattr(molecule, 'name', molecule.identifier)
+    # The rows of the protein's chains and pieces, by their object's name.
+    holders = {row.object_name: (row.item_id, row.indent_level, row.name)
+               for row in scene.outliner_items
+               if row.object_name and row.item_type in ('CHAIN', 'DOMAIN')
+               and "_ref_" not in row.item_id}
 
-    def add(item_id, parent_id, name, level, icon, tooltip, obj=None):
+    def add(item_id, parent_id, name, indent, icon, tooltip, obj=None):
         row = scene.outliner_items.add()
         row.item_type = 'HETERO'
         row.item_id, row.parent_id, row.name = item_id, parent_id, name
         row.object_name = obj.name if obj is not None else ""
-        row.indent_level = level + depth
+        row.indent_level = indent
         row.icon = icon
         if obj is not None:
             row.is_visible = hetero_groups.is_visible(obj, context.view_layer)
@@ -1894,6 +1904,7 @@ def _add_hetero_rows(scene, context, molecule, molecule_id, depth, selection_sta
         row.tooltip = "\n".join([f"Protein: {protein_name}", *tooltip])
         return row
 
+    placed = []     # (ligand row id, the row id it goes under)
     for kind in sorted(groups):
         objects = [obj for obj in groups[kind] if hetero_groups.is_shown(obj)]
         if not objects:
@@ -1905,36 +1916,66 @@ def _add_hetero_rows(scene, context, molecule, molecule_id, depth, selection_sta
         outside = "Not part of any chain or domain"
         if not hetero_groups.is_ligand(objects[0]):
             noun = "residue" if count == 1 else "residues"
-            add(item_id, molecule_id, name, 1, icon, [f"{label}: {count} {noun}", outside],
-                objects[0])
+            add(item_id, molecule_id, name, 1 + depth, icon,
+                [f"{label}: {count} {noun}", outside], objects[0])
             continue
-        # The ligands' row has no object: it stands for them all.
-        folder = add(item_id, molecule_id, name, 1, icon,
-                     [f"{label}: {count}", "Its controls change them all", outside])
-        folder.has_domains = True
-        folder.is_expanded = expansion_states.get(item_id, count <= _LIGANDS_LISTED_OPEN)
-        folder.is_visible = any(hetero_groups.is_visible(obj, context.view_layer)
-                                for obj in objects)
-        rows = {row.object_name: row.name for row in scene.outliner_items
-                if row.object_name and row.item_type in ('CHAIN', 'DOMAIN')}
-        ids, names = set(), set()
+        # Each ligand is listed under the chain it follows.
+        rows, names = [], set()
         for obj in objects:
-            uid = f"{item_id}_{obj[hetero_groups.LIGAND_PROP]}"
-            if obj.get(hetero_groups.COPY_PROP):
-                uid += f".{obj[hetero_groups.COPY_PROP]}"
-            # One duplicated in the viewport has all that its original has.
-            uid = hetero_groups.unique_name(uid, ids)
             shown = hetero_groups.unique_name(hetero_groups.ligand_name(obj), names)
-            ids.add(uid)
             names.add(shown)
-            follows = (f"Moves with {rows[obj.parent.name]}" if obj.parent.name in rows
-                       else outside)
-            add(uid, item_id, shown, 2, 'DOT',
-                [shown, *str(obj.get(hetero_groups.INFO_PROP, "")).splitlines(), follows], obj)
+            piece = hetero_groups.piece_of(obj)
+            holder = holders.get(piece.name) if piece is not None else None
+            parent = obj.parent
+            if parent is not None and parent.name in holders:
+                follows = f"Moves with {holders[parent.name][2]}"
+            elif parent is not None and parent.name in puppets:
+                follows = f"Moves with the puppet {puppets[parent.name]}"
+            elif holder is not None:
+                follows = "Moves with the protein, out of its chain's puppet"
+            else:
+                follows = outside
+            info = str(obj.get(hetero_groups.INFO_PROP, "")).splitlines()
+            rows.append((obj, ids[obj.name], shown, holder, [shown, *info, follows]))
+        under = {}
+        for obj, uid, shown, holder, tooltip in rows:
+            if holder is None:
+                add(uid, molecule_id, shown, 1 + depth, 'DOT', tooltip, obj)
+                continue
+            holder_id, holder_indent, _holder_name = holder
+            add(uid, holder_id, shown, holder_indent + 1, 'DOT', tooltip, obj)
+            placed.append((uid, holder_id))
+            under[holder_id] = under.get(holder_id, 0) + 1
+        # A chain or a piece with many ligands lists them closed.
+        for row in scene.outliner_items:
+            if (under.get(row.item_id, 0) > _LIGANDS_LISTED_OPEN
+                    and row.item_id not in expansion_states):
+                row.is_expanded = False
+
+    # Each ligand row goes right after the row it is listed under. Moving
+    # reorders the collection, so no row is held across a move.
+    items = scene.outliner_items
+    order = [row.item_id for row in items]
+    for uid, holder_id in reversed(placed):
+        source, target = order.index(uid), order.index(holder_id) + 1
+        if source != target:
+            items.move(source, target)
+            order.insert(target, order.pop(source))
+
+
+#: How many times the outliner has been listed, so that an edit can tell
+#: whether its rows were listed while it ran (``MoleculeWrapper.restructuring``).
+_listings = 0
+
+
+def outliner_listings() -> int:
+    return _listings
 
 
 def build_outliner_hierarchy(context=None):
     """Build or rebuild the outliner hierarchy from current molecule data"""
+    global _listings
+    _listings += 1
     if context is None:
         context = bpy.context
 
@@ -1999,6 +2040,14 @@ def build_outliner_hierarchy(context=None):
             for chain_id in chain_ids:
                 valid_item_ids.add(f"{molecule_id}_chain_{chain_id}")
 
+        # Its ligands, ions and water, which can be puppet members too.
+        try:
+            from ..core import hetero_groups
+            valid_item_ids.update(hetero_groups.row_ids(
+                molecule_id, hetero_groups.group_objects(molecule)).values())
+        except Exception:
+            logger.exception("could not list the ligands, ions and water of %s", molecule_id)
+
     from ..core.morphsets import sets as morphsets, TAG as morphset_tag
     valid_item_ids.update(root[morphset_tag] for root in morphsets(scene))
 
@@ -2049,6 +2098,10 @@ def build_outliner_hierarchy(context=None):
             # Store item's group memberships
             item_memberships[item.item_id] = item.puppet_memberships
     
+    # The puppets' names by their controllers', for the ligands' tooltips.
+    puppet_names = {info['controller_object_name']: info['name']
+                    for info in existing_groups.values() if info['controller_object_name']}
+
     # Clear existing outliner items
     scene.outliner_items.clear()
     
@@ -2466,11 +2519,11 @@ def build_outliner_hierarchy(context=None):
                         f"Domain Residues: {domain_item.domain_start}-{domain_item.domain_end}",
                     ])
 
-        # Ligands, ions and water: one row per kind, under the protein, and
-        # one per ligand under the ligands'.
+        # Ligands, ions and water: one row per kind under the protein, and
+        # one per ligand under the chain it follows.
         if not is_nucleic:
             _add_hetero_rows(scene, context, molecule, molecule_id, depth,
-                             item_selection_states, item_expansion_states)
+                             item_selection_states, item_expansion_states, puppet_names)
     
     # Insert each symmetry directly after its source. Its siblings keep their
     # existing hierarchy; collapsing any ancestor hides the symmetry as well.
@@ -2529,19 +2582,20 @@ def build_outliner_hierarchy(context=None):
     for item in scene.outliner_items:
         item.puppet_memberships = ','.join(memberships.get(item.item_id, []))
     
-    # Add existing groups at the end
-    # First, create a mapping of item_id to item for easy lookup
-    item_map = {}
-    existing_ref_ids = set()  # Track existing reference IDs to avoid duplicates
-    for item in scene.outliner_items:
-        item_map[item.item_id] = item
-        # If this is a reference item, add it to our tracking set
-        if "_ref_" in item.item_id:
-            existing_ref_ids.add(item.item_id)
-    
+    # Puppets at the end. Their rows refer to rows above; a snapshot of those
+    # is read, since adding rows can move the collection's items in memory.
+    fields = ('item_type', 'name', 'object_name', 'icon', 'is_visible', 'is_selected',
+              'chain_id', 'chain_start', 'chain_end', 'domain_start', 'domain_end',
+              'has_domains', 'parent_id')
+    item_map = {item.item_id: {f: getattr(item, f) for f in fields}
+                for item in scene.outliner_items}
+    children_of = {}
+    for item_id, item in item_map.items():
+        children_of.setdefault(item['parent_id'], []).append(item_id)
+    existing_ref_ids = set()
+
     # Add separator if there are groups
     if existing_groups:
-        # Add a visual separator (could be a label or empty item)
         separator = scene.outliner_items.add()
         separator.item_type = 'PUPPET'  # Use PUPPET type but make it non-interactive
         separator.item_id = "puppets_separator"
@@ -2551,10 +2605,8 @@ def build_outliner_hierarchy(context=None):
         separator.icon = 'NONE'
         separator.is_expanded = False
         separator.is_visible = True
-    
-    # Process each existing group
+
     for group_id, group_info in existing_groups.items():
-        # Add group item
         group_item = scene.outliner_items.add()
         group_item.item_type = 'PUPPET'
         group_item.item_id = group_id
@@ -2564,105 +2616,51 @@ def build_outliner_hierarchy(context=None):
         group_item.icon = 'GROUP'
         group_item.is_expanded = group_info.get('is_expanded', True)
         group_item.is_selected = group_info.get('is_selected', False)
-        group_item.controller_object_name = group_info.get('controller_object_name', '')  # RESTORE THE CONTROLLER!
-        group_item.object_name = group_info.get('controller_object_name', '')  # Also set object_name for selection sync
-        
-        # Store all members (including domains) in the group
-        # We'll handle display logic when adding references
-        all_members = group_info.get('members', [])
-        group_item.puppet_memberships = ','.join(all_members)
-        
-        # Add group members as references (not moving them from original location)
-        # Always build complete hierarchy - UI filtering will handle visibility
-        # Helper function to add a reference item with its children
+        group_item.controller_object_name = group_info.get('controller_object_name', '')
+        group_item.object_name = group_info.get('controller_object_name', '')  # for selection sync
+        members = group_info.get('members', [])
+        group_item.puppet_memberships = ','.join(members)
+
         def add_reference_with_children(member_id, parent_ref_id, indent_offset=0):
-            if member_id not in item_map:
+            """A row referring to a member, and under it those of the member's
+            rows that are members too: a chain's domains, a chain's or a
+            domain's ligands. A Morphset brings all of its own."""
+            original = item_map.get(member_id)
+            if original is None:
                 return
-
-            original_item = item_map[member_id]
-
-            # Create a reference item
             ref_item = scene.outliner_items.add()
-            ref_item.item_type = original_item.item_type
-            ref_item.item_id = f"{group_id}_ref_{member_id}"  # Unique ID for the reference
-            ref_item.parent_id = parent_ref_id
-            # Track this reference ID to avoid duplicates
+            ref_item.item_type = original['item_type']
+            ref_item.item_id = f"{group_id}_ref_{member_id}"
             existing_ref_ids.add(ref_item.item_id)
-            ref_item.name = f"→ {original_item.name}"  # Arrow to indicate reference
-            ref_item.object_name = original_item.object_name
+            ref_item.parent_id = parent_ref_id
+            ref_item.name = f"→ {original['name']}"
+            ref_item.object_name = original['object_name']
             ref_item.indent_level = 1 + indent_offset
-            ref_item.icon = original_item.icon
-            ref_item.is_visible = original_item.is_visible
-            ref_item.is_selected = original_item.is_selected
-            # Preserve the expansion state of reference items independently
-            # Check if we have a stored state for this reference item
-            if ref_item.item_id in item_expansion_states:
-                ref_item.is_expanded = item_expansion_states[ref_item.item_id]
-            else:
-                # Default to collapsed for new reference items to match original behavior
-                ref_item.is_expanded = False
-            ref_item.chain_id = original_item.chain_id
-            ref_item.chain_start = original_item.chain_start
-            ref_item.chain_end = original_item.chain_end
-            ref_item.domain_start = original_item.domain_start
-            ref_item.domain_end = original_item.domain_end
-            ref_item.has_domains = original_item.has_domains
-            # Store the original item ID for reference (use dedicated field, not puppet_memberships)
+            ref_item.icon = original['icon']
+            ref_item.is_visible = original['is_visible']
+            ref_item.is_selected = original['is_selected']
+            # Its own expansion, closed at first.
+            ref_item.is_expanded = item_expansion_states.get(ref_item.item_id, False)
+            for name in ('chain_id', 'chain_start', 'chain_end', 'domain_start', 'domain_end',
+                         'has_domains'):
+                setattr(ref_item, name, original[name])
             ref_item.reference_target_id = member_id
+            ref_id = ref_item.item_id
+            for child_id in children_of.get(member_id, ()):
+                if (original['item_type'] == 'MORPHSET' or child_id in members) \
+                        and f"{group_id}_ref_{child_id}" not in existing_ref_ids:
+                    add_reference_with_children(child_id, ref_id, indent_offset + 1)
 
-            if original_item.item_type == 'MORPHSET':
-                for child in list(item_map.values()):
-                    if child.parent_id == member_id:
-                        add_reference_with_children(child.item_id, ref_item.item_id, indent_offset + 1)
+        for member_id in members:
+            member = item_map.get(member_id)
+            # Proteins are never members; one whose parent row is a member is
+            # listed under that parent's reference.
+            if (member is None or member['item_type'] == 'PROTEIN'
+                    or member['parent_id'] in members
+                    or f"{group_id}_ref_{member_id}" in existing_ref_ids):
+                continue
+            add_reference_with_children(member_id, group_id)
 
-            # If this is a chain, always add its domain children (UI will filter based on expansion)
-            # ONLY add domains that are group members
-            if original_item.item_type == 'CHAIN':
-                # Find all domains that belong to this chain
-                # We need to look for original domains (not references) that belong to the original chain
-                for child_item in scene.outliner_items:
-                    # Skip reference items - we only want original domains
-                    if "_ref_" in child_item.item_id:
-                        continue
-
-                    if (child_item.item_type == 'DOMAIN' and
-                        child_item.parent_id == member_id):
-                        # IMPORTANT: Only add domains that are explicitly group members
-                        # Check if this domain is in the group's member list
-                        if child_item.item_id in group_info.get('members', []):
-                            # Check if a reference for this domain already exists
-                            ref_id = f"{group_id}_ref_{child_item.item_id}"
-
-                            if ref_id not in existing_ref_ids:
-                                # Add the domain as a child of the chain reference
-                                add_reference_with_children(child_item.item_id, ref_item.item_id, 1)
-                                # Track that we've added this reference
-                                existing_ref_ids.add(ref_id)
-
-        # Add each member with its hierarchy
-        for member_id in group_info.get('members', []):
-            if member_id in item_map:
-                member_item = item_map[member_id]
-
-                # Skip proteins - they should never be puppet members
-                if member_item.item_type == 'PROTEIN':
-                    continue
-
-                # For domains, check if their parent chain is also in the group
-                if member_item.item_type == 'DOMAIN':
-                    # Check if the parent chain is in the group
-                    parent_chain_in_group = False
-                    if member_item.parent_id in group_info.get('members', []):
-                        parent_chain_in_group = True
-
-                    # Only add domain as direct member if its parent chain is NOT in the group
-                    # (If the chain is in the group, the domain will be added as a child of the chain)
-                    if not parent_chain_in_group:
-                        add_reference_with_children(member_id, group_id)
-                else:
-                    # Add non-domain, non-protein items (chains) directly
-                    add_reference_with_children(member_id, group_id)
-    
     # Rows may move when an assembly child is inserted or removed. Preserve
     # the user's explicit row, rather than activating its new neighbour.
     scene.outliner_index = next((i for i, row in enumerate(scene.outliner_items)

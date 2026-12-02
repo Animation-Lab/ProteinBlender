@@ -1,4 +1,4 @@
-"""The pencil and the trash on a ligand, Ligands, Ions or Water row.
+"""The pencil and the trash on a ligand's row, and the pencil on Ions and Water.
 
 The pencil is a smaller cousin of the Visual Set-up block
 (operators/visual_edit.py). A ligand is not a protein part: it has no backbone
@@ -10,8 +10,8 @@ own, so it gets its own dialog with only the choices that make sense:
 * Color, by element (carbon takes the color, N/O/P/S keep theirs) or solid;
 * Size, scaling the spheres and bonds of whichever style is drawn.
 
-On the Ligands row it edits every ligand of the protein. Where they differ, a
-field says so and changes nothing until it is set.
+It edits a list of objects: where they differ, a field says so and changes
+nothing until it is set. Each row has one object.
 
 The look is edited live, as in the other pencil dialogs; the name is taken when
 the dialog is confirmed. Every value lives on the group's node tree, so all of

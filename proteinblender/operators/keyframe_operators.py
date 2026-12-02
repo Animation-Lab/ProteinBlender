@@ -235,9 +235,11 @@ def get_keyframe_targets(context):
         targets.append((_protein_label(scene, molecule), obj, 'FILAMENT',
                         molecule.identifier))
     for label, objects, item_id in _hetero_targets(scene):
+        # A protein's ligands together: each is listed on its own as well.
+        if _is_ligands_group(scene, item_id):
+            continue
         for obj in objects:
-            # A ligand has a row of its own besides the Ligands row.
-            if len(objects) == 1 and obj.name not in seen:
+            if obj.name not in seen:
                 seen.add(obj.name)
                 targets.append((label, obj, 'HETERO', item_id))
     for morph in morphsets.morphs(scene):
@@ -245,32 +247,62 @@ def get_keyframe_targets(context):
     return targets
 
 
-def _hetero_targets(scene):
-    """``[(label, objects, item_id)]`` for every ligand, ion and water row: one
-    object each, but for the Ligands row, whose objects are its ligands.
+#: How the id that keys a protein's ligands together ends: the protein's id
+#: comes before it, and each ligand's row id is it and the ligand's number.
+_LIGANDS_ID = "_hetero_ligand"
 
-    Labelled like "4BV3 Ligands"; a ligand's is its name, as it is listed beneath.
+
+def _ligands_id(item_id):
+    """The id that keys the ligands of a ligand's protein together, for that
+    ligand's row id, or '' for any other row."""
+    group = item_id.rpartition("_")[0]
+    return group if group.endswith(_LIGANDS_ID) else ""
+
+
+def _is_ligands_group(scene, item_id):
+    """Whether an id from :func:`_hetero_targets` keys a protein's ligands
+    together. A file saved while a protein's ligands were one object lists
+    that object under this id: then it is that object's own row."""
+    return (item_id.endswith(_LIGANDS_ID)
+            and not any(row.item_id == item_id for row in scene.outliner_items))
+
+
+def _hetero_targets(scene):
+    """``[(label, objects, item_id)]`` for each protein's ligands together, for
+    each ligand, and for its ions and its water.
+
+    Each protein's ligands come first, together as "4BV3 Ligands" and then one
+    by one by their own names, wherever the outliner lists them; its ions and
+    water follow, as "4BV3 Ions" and "4BV3 Water".
     """
     from ..core.hetero_groups import row_objects
     rows = {item.item_id: item for item in scene.outliner_items}
-    found = []
+    ligands, others = {}, {}
     for item in scene.outliner_items:
+        if item.item_type != 'HETERO' or item.reference_target_id or "_ref_" in item.item_id:
+            continue
         objects = row_objects(item)
         if not objects:
             continue
-        parent = rows.get(item.parent_id)
-        if parent is not None and parent.item_type == 'HETERO':
-            label = item.name
-        else:
-            label = f"{parent.name if parent else ''} {item.name.split(' (')[0]}".strip()
-        found.append((label, objects, item.item_id))
+        group = _ligands_id(item.item_id)
+        if group:
+            ligands.setdefault(group[:-len(_LIGANDS_ID)], []).append(
+                (item.name, objects, item.item_id))
+            continue
+        protein = rows.get(item.parent_id)
+        label = f"{protein.name if protein else ''} {item.name.split(' (')[0]}".strip()
+        others.setdefault(item.parent_id, []).append((label, objects, item.item_id))
+    found = []
+    for protein_id in dict.fromkeys([*ligands, *others]):
+        mine = ligands.get(protein_id, [])
+        if mine:
+            protein = rows.get(protein_id)
+            label = f"{protein.name if protein else protein_id} Ligands"
+            found.append((label, [obj for _name, objects, _id in mine for obj in objects],
+                          protein_id + _LIGANDS_ID))
+            found.extend(mine)
+        found.extend(others.get(protein_id, []))
     return found
-
-
-def _ligands_folder_id(item_id, rows):
-    """The Ligands row a ligand's row is listed beneath, or ''."""
-    parent = item_id.rpartition("_")[0]
-    return parent if parent in rows else ""
 
 
 def _protein_label(scene, molecule):
@@ -863,7 +895,7 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
         for label, objects, item_id in _hetero_targets(scene):
             row = self.hetero_items.add()
             row.item_id, row.name = item_id, label
-            if next(r.has_domains for r in scene.outliner_items if r.item_id == item_id):
+            if _is_ligands_group(scene, item_id):
                 self.hetero_folders.add().item_id = item_id
             else:
                 row.object_name = objects[0].name
@@ -938,7 +970,8 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
             folders = {folder.item_id: folder for folder in self.hetero_folders}
             rows = {item.item_id: item for item in self.hetero_items}
             for item in self.hetero_items:
-                folder = folders.get(_ligands_folder_id(item.item_id, rows))
+                # A ligand's row id is its protein's ligands' id and its number.
+                folder = folders.get(_ligands_id(item.item_id))
                 if folder is not None and not folder.is_open:
                     continue
                 row = group_box.row(align=False)
@@ -1398,7 +1431,8 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
             from ..core import hetero_groups
             done = set()
             for item in selected_groups:
-                # Ligands comes before its ligands, so it speaks for them.
+                # A protein's ligands together come before each of them, so
+                # that row speaks for them.
                 objects = [o for o in _hetero_row_objects(item) if o.name not in done]
                 keyed = 0
                 for obj in objects:
@@ -1434,13 +1468,19 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
 
 
 def _hetero_row_objects(item):
-    """The objects one of the dialog's ligand, ion or water rows keys."""
-    from ..core.hetero_groups import row_objects
+    """The objects one of the dialog's ligand, ion or water rows keys: every
+    ligand of a protein for the row that keys them together."""
+    from ..core import hetero_groups
     if item.object_name:
         obj = bpy.data.objects.get(item.object_name)
         return [obj] if obj is not None else []
-    return row_objects(next((row for row in bpy.context.scene.outliner_items
-                             if row.item_id == item.item_id), None))
+    if item.item_id.endswith(_LIGANDS_ID):
+        wrapper = ProteinBlenderScene.get_instance().molecules.get(
+            item.item_id[:-len(_LIGANDS_ID)])
+        return (hetero_groups.group_objects(wrapper).get(hetero_groups.LIGAND, [])
+                if wrapper is not None else [])
+    return hetero_groups.row_objects(next((row for row in bpy.context.scene.outliner_items
+                                           if row.item_id == item.item_id), None))
 
 
 def _hetero_datablocks(rows):

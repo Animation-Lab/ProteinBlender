@@ -57,12 +57,20 @@ _state = {
     # How many ligands, ions and waters the protein on screen has, counted once
     # when its dialog opens rather than on every redraw.
     "group_counts": {},
+    # The kinds whose swatch opened on MIXED_COLOR: its ligands, say, are not
+    # all one color. Cleared for a kind once a color is picked for it.
+    "group_mixed": {},
 }
 
 # The protein pencil's Show checkboxes, in the order they are drawn.
 _SHOW_FIELDS = (("show_ligands", hetero_groups.LIGAND),
                 ("show_ions", hetero_groups.ION),
                 ("show_water", hetero_groups.WATER))
+
+# The swatch beside each, which colors all of that kind at once.
+_COLOR_FIELDS = {hetero_groups.LIGAND: "ligands_color",
+                 hetero_groups.ION: "ions_color",
+                 hetero_groups.WATER: "water_color"}
 
 
 # What the color swatch shows when the item's parts disagree. A swatch cannot
@@ -136,6 +144,19 @@ def seed_from_objects(objects):
     return color, mixed, style
 
 
+def shared_group_color(objects):
+    """``(color, mixed)`` for a swatch that colors all of ``objects`` (a
+    protein's ligands, its ions or its water): the color they are all drawn
+    in, a ligand's being its carbons', or :data:`MIXED_COLOR` and True while
+    they differ. One drawn in no color of its own (by element, with no
+    carbon) does not count."""
+    colors = {_rgba(color) for color in map(hetero_groups.swatch_color, objects)
+              if color is not None}
+    if len(colors) == 1:
+        return next(iter(colors)), False
+    return MIXED_COLOR, len(colors) > 1
+
+
 class _Suspend:
     def __enter__(self):
         _state["suspended"] = True
@@ -184,6 +205,21 @@ def _on_show_edited(_operator, context):
     dialog = _live()
     if dialog is not None and hasattr(dialog, 'apply_shown'):
         dialog.apply_shown(context)
+
+
+def _on_group_color_edited(kind):
+    def update(_operator, context):
+        dialog = _live()
+        if dialog is not None and hasattr(dialog, 'apply_group_color'):
+            dialog.apply_group_color(context, kind)
+    return update
+
+
+def _group_color_property(kind, description):
+    return FloatVectorProperty(
+        name=f"{hetero_groups.KINDS[kind][1]} Color", description=description,
+        subtype='COLOR', size=4, min=0.0, max=1.0, default=hetero_groups.KINDS[kind][3],
+        options={'SKIP_SAVE'}, update=_on_group_color_edited(kind))
 
 
 def _on_thermal_edited(_operator, context):
@@ -617,6 +653,11 @@ class PROTEINBLENDER_OT_edit_protein_visuals(VisualEditMixin, Operator):
     show_water: BoolProperty(
         name="Water", default=False, options={'SKIP_SAVE'}, update=_on_show_edited,
         description="Draw the structure's water molecules, and list them in the PB Outliner")
+    ligands_color: _group_color_property(
+        hetero_groups.LIGAND, "Color every ligand: its carbons, or every atom of one not "
+                              "colored by element")
+    ions_color: _group_color_property(hetero_groups.ION, "Color all the ions")
+    water_color: _group_color_property(hetero_groups.WATER, "Color all the water")
 
     def visual_row(self, context):
         return find_row(context.scene, self.item_id)
@@ -649,29 +690,52 @@ class PROTEINBLENDER_OT_edit_protein_visuals(VisualEditMixin, Operator):
             build_outliner_hierarchy(context)
             self._after_visual_edit(context)
 
+    def apply_group_color(self, context, kind):
+        """Color all of the protein's ligands, ions or water at once: what each
+        one's own swatch does, a ligand keeping its other elements' colors."""
+        color = getattr(self, _COLOR_FIELDS[kind])
+        for obj in self._groups(context).get(kind, ()):
+            hetero_groups.set_color(obj, color)
+        _state["group_mixed"][kind] = False
+        self._after_visual_edit(context)
+
     def load_visual_state(self, context):
         groups = self._groups(context)
         molecule = self._molecule(context)
         _state["group_counts"] = (hetero_groups.counts(molecule)
                                   if molecule is not None else {})
+        _state["group_mixed"] = {}
         with _Suspend():
             for field, kind in _SHOW_FIELDS:
                 setattr(self, field,
                         any(hetero_groups.is_shown(obj) for obj in groups.get(kind, ())))
+                color, mixed = shared_group_color(groups.get(kind, ()))
+                setattr(self, _COLOR_FIELDS[kind], color)
+                _state["group_mixed"][kind] = mixed
         VisualEditMixin.load_visual_state(self, context)
 
     def visual_snapshot(self):
         return {**VisualEditMixin.visual_snapshot(self),
-                **{field: bool(getattr(self, field)) for field, _kind in _SHOW_FIELDS}}
+                **{field: bool(getattr(self, field)) for field, _kind in _SHOW_FIELDS},
+                **{field: tuple(round(channel, 6) for channel in getattr(self, field))
+                   for field in _COLOR_FIELDS.values()}}
 
     def commit_visual_edit(self, context):
         seeded = _state["seeded"]
         VisualEditMixin.commit_visual_edit(self, context)
-        chosen = [field for field, _kind in _SHOW_FIELDS
-                  if self.properties.is_property_set(field)
-                  and (seeded is None or seeded.get(field) != getattr(self, field))]
-        if chosen:
-            self.apply_shown(context, chosen)
+        current = self.visual_snapshot()
+
+        def chosen(field):
+            return (self.properties.is_property_set(field)
+                    and (seeded is None or seeded.get(field) != current[field]))
+
+        shown = [field for field, _kind in _SHOW_FIELDS if chosen(field)]
+        if shown:
+            self.apply_shown(context, shown)
+        # After the ticks: a kind ticked for the first time has its objects now.
+        for kind, field in _COLOR_FIELDS.items():
+            if chosen(field):
+                self.apply_group_color(context, kind)
 
     def draw_shown(self, layout):
         counts = _state["group_counts"]
@@ -679,11 +743,26 @@ class PROTEINBLENDER_OT_edit_protein_visuals(VisualEditMixin, Operator):
             return
         box = layout.box()
         box.label(text="Show", icon='HIDE_OFF')
-        column = box.column(align=True)
+        # Built as Visual Set-up's Color and Representation are, so the
+        # swatches start where its dropdown does.
+        grid = box.row(align=True)
+        ticks, swatches = grid.column(align=True), grid.column(align=True)
+        differ = []
         for field, kind in _SHOW_FIELDS:
-            if kind in counts:
-                column.prop(self, field,
-                            text=f"{hetero_groups.KINDS[kind][1]} ({counts[kind]})")
+            if kind not in counts:
+                continue
+            label = hetero_groups.KINDS[kind][1]
+            ticks.prop(self, field, text=f"{label} ({counts[kind]})")
+            # The swatch colors all of them; greyed while they are not shown.
+            swatch = swatches.row(align=True)
+            swatch.enabled = bool(getattr(self, field))
+            swatch.prop(self, _COLOR_FIELDS[kind], text="")
+            if getattr(self, field) and _state["group_mixed"].get(kind):
+                differ.append(label)
+        # The swatch cannot say "mixed"; the grey it shows is spelled out.
+        for label in differ:
+            box.label(text=f"{label} differ in color: pick one to apply it to all.",
+                      icon='INFO')
 
     def invoke(self, context, event):
         if self.visual_row(context) is None:

@@ -78,10 +78,16 @@ def _drawn_ids(names=None):
     return set(int(i) for i in _drawn(names)[0])
 
 
+def _is_ligand(mid, row):
+    return row.item_id.startswith(f"{mid}_hetero_ligand_")
+
+
 def _rows(mid):
-    """The protein's Ligands / Ions / Water rows, as the outliner lists them."""
+    """The protein's ligand rows, under its chains, and its Ions and Water
+    rows, under it, as the outliner lists them."""
     return [it for it in bpy.context.scene.outliner_items
-            if it.item_type == "HETERO" and it.parent_id == mid]
+            if it.item_type == "HETERO" and not it.reference_target_id
+            and (it.parent_id == mid or _is_ligand(mid, it))]
 
 
 def _row(mid, label):
@@ -89,7 +95,13 @@ def _row(mid, label):
 
 
 def _labels(mid):
-    return [r.name.split(" (")[0] for r in _rows(mid)]
+    """The kinds the outliner lists for the protein, in its order."""
+    found = []
+    for row in _rows(mid):
+        label = "Ligands" if _is_ligand(mid, row) else row.name.split(" (")[0]
+        if label not in found:
+            found.append(label)
+    return found
 
 
 def _show(mid, **kinds):
@@ -132,8 +144,10 @@ def test_each_tick_shows_its_own_kind(bare, kind):
     assert _show(sirt3, **{kind: True}) == {"FINISHED"}
 
     assert _labels(sirt3) == [LABELS[kind]]
-    row = _rows(sirt3)[0]
-    assert row.name == f"{LABELS[kind]} ({len(expected)})"
+    if kind == "ligands":
+        assert len(_rows(sirt3)) == len(expected)       # one row each
+    else:
+        assert _rows(sirt3)[0].name == f"{LABELS[kind]} ({len(expected)})"
     assert _drawn_ids(_names(sirt3, LABELS[kind])) == expected
     assert _drawn_ids() == _polymer_res_ids() | expected
 
@@ -256,12 +270,14 @@ def test_unticked_stays_hidden_through_its_visibility_keys(sirt3):
     names = _names(sirt3, "Ligands")
     for frame, visible in ((1, True), (10, False), (20, True)):
         scene.frame_set(frame)
-        row = _row(sirt3, "Ligands")
-        if (not bpy.data.objects[names[0]].hide_viewport) != visible:
-            bpy.ops.proteinblender.toggle_visibility(item_id=row.item_id)
+        for name in names:
+            if (not bpy.data.objects[name].hide_viewport) != visible:
+                row = next(r for r in _rows(sirt3) if r.object_name == name)
+                bpy.ops.proteinblender.toggle_visibility(item_id=row.item_id)
+        # Create Keyframe's row for all of the protein's ligands.
         assert bpy.ops.proteinblender.create_keyframe(
             'EXEC_DEFAULT', frame_number=frame, hetero_items=[{
-                "item_id": row.item_id, "name": row.name, "object_name": row.object_name,
+                "item_id": f"{sirt3}_hetero_ligand", "name": "4bv3 Ligands", "object_name": "",
                 "use_group": True, "keyframe_visibility": True,
                 "keyframe_color": False, "keyframe_size": False}]) == {"FINISHED"}
     expected = _file_res_ids(LIGAND_NAMES)
@@ -702,7 +718,8 @@ def test_ions_can_still_be_colored_by_element(sirt3):
 def test_a_ligand_swatch_still_colors_only_its_carbons(sirt3):
     names = _names(sirt3, "Ligands")
     before = {tuple(c) for name in names for c in _drawn_colors(name)}
-    _row(sirt3, "Ligands").row_color = (1.0, 0.0, 1.0, 1.0)
+    for row in _rows(sirt3):
+        row.row_color = (1.0, 0.0, 1.0, 1.0)
     after = {tuple(c) for name in names for c in _drawn_colors(name)}
     assert (1.0, 0.0, 1.0) in after
     # 4BV3's ligands also hold N, O and P (NAD) and Cl (OCZ).
