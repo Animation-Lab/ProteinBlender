@@ -1771,10 +1771,10 @@ def test_skip_idle_wait_finds_encounter_and_handles_no_encounter():
     res_hit = E.Simulation(cfg_hit).run()
     assert res_hit.encounter_found is True
     assert res_hit.position_nm.shape == (30, 2, 3)
-    hit_evs = [e for e in res_hit.events if e.kind in ("BIND", "CONTACT")]
+    hit_evs = [e for e in res_hit.events if e.kind == "BIND"]
     assert len(hit_evs) >= 1
     first_f = min(e.frame for e in hit_evs)
-    # If skipped_frames > 0, first event must sit right at lead_frames = round(30 * 0.30) = 9
+    # If skipped_frames > 0, first BIND event must sit right at lead_frames = round(30 * 0.30) = 9
     if res_hit.skipped_frames > 0:
         assert first_f == 9
 

@@ -207,7 +207,7 @@ class SimConfig:
     ns_per_frame: float = 0.5
     seed: int = 1
     skip_idle_wait: bool = False
-    max_skip_frames: int = 15000
+    max_skip_frames: int = 2000
     skip_lead_fraction: float = 0.30
     max_substep_budget: int = 200     # explicit budget (never silently truncates without warning)
 

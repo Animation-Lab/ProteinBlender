@@ -489,7 +489,7 @@ def build_eftu_example(context) -> str:
 
     # Capture deposited crystal complex pose (EF-Tu anchor, EF-Ts partner).
     bound_uid = _create_pose_public(context, "EF-Tu:EF-Ts Bound", [eftu_pid, efts_pid])
-    _sync_dock_tolerances_on_pose(scene, bound_uid, efts_pid, offset_nm=0.65, rot_deg=50.0, two_fold=False)
+    _sync_dock_tolerances_on_pose(scene, bound_uid, efts_pid, offset_nm=0.85, rot_deg=58.0, two_fold=False)
 
     # Capture EF-Ts free pose.
     _create_pose_public(context, "EF-Ts Free", [efts_pid])
@@ -521,18 +521,22 @@ def build_eftu_example(context) -> str:
         raise RuntimeError("EF-Tu / EF-Ts cast items were not created.")
 
     eftu_cast.count = 4
+    eftu_cast.mobility = 1.5
+    eftu_cast.tumbling = 1.5
     efts_cast.count = 6
+    efts_cast.mobility = 1.5
+    efts_cast.tumbling = 1.5
     efts_cast.brain = None  # Passive diffuser: automatic occupancy handles binding
     eftu_cast_uid = int(eftu_cast.uid)
     eftu_cast = efts_cast = None
 
-    s.box_size_nm = (26.0, 26.0, 26.0)
-    s.frames = 250
-    s.ns_per_frame = 0.5
+    s.box_size_nm = (18.0, 18.0, 18.0)
+    s.frames = 200
+    s.ns_per_frame = 0.8
     s.skip_idle_wait = True
     props.sync_box_from_props(scene)
 
-    # Wire EF-Tu Brain: Free -> Proximity(Bound) -> Chance(75%) -> Bind -> Bound -> Wait(35) -> Release -> Back To Free
+    # Wire EF-Tu Brain: Free -> Proximity(Bound) -> Chance(85%) -> Bind -> Bound -> Wait(30) -> Release -> Back To Free
     tree = _new_brain(scene, eftu_cast_uid)
     free_label = "EF-Tu Free" if used_1efc else "EF-Tu Free (Illustrative)"
 
@@ -543,9 +547,9 @@ def build_eftu_example(context) -> str:
     n_prox, _ = _add_node(
         tree, "PBNodeProximity", (280.0, 0.0),
         dock_pose_uid=bound_uid, partner_slot=efts_pid,
-        capture_offset_nm=0.65, capture_rotation_deg=50.0, two_fold_symmetry=False,
+        capture_offset_nm=0.85, capture_rotation_deg=58.0, two_fold_symmetry=False,
     )
-    n_chance, _ = _add_node(tree, "PBNodeChance", (560.0, 0.0), chance_pct=75.0)
+    n_chance, _ = _add_node(tree, "PBNodeChance", (560.0, 0.0), chance_pct=85.0)
     n_bind, _ = _add_node(tree, "PBNodeBind", (800.0, 0.0), settle_mode="AUTO")
     n_bound, _ = _add_node(
         tree, "PBNodePose", (1040.0, 0.0),
@@ -553,7 +557,7 @@ def build_eftu_example(context) -> str:
     )
     n_wait, _ = _add_node(
         tree, "PBNodeWait", (1320.0, 0.0),
-        wait_mode="HALF_LIFE", wait_frames=35.0, label="Residence Time",
+        wait_mode="HALF_LIFE", wait_frames=30.0, label="Residence Time",
     )
     n_rel, _ = _add_node(tree, "PBNodeRelease", (1580.0, 0.0))
     n_back, _ = _add_node(tree, "PBNodeBackTo", (1820.0, 0.0), target_node_id=free_nid)
@@ -709,7 +713,7 @@ def build_ecorv_example(context) -> str:
 
     # 1. ES complex pose (exact deposited 1RVA crystal placement; 2-fold palindromic DNA).
     es_uid = _create_pose_public(context, "ES", [ecorv_pid, dna_pid])
-    _sync_dock_tolerances_on_pose(scene, es_uid, dna_pid, offset_nm=0.60, rot_deg=48.0, two_fold=True)
+    _sync_dock_tolerances_on_pose(scene, es_uid, dna_pid, offset_nm=0.85, rot_deg=58.0, two_fold=True)
 
     # 2. DNA Free pose.
     _create_pose_public(context, "DNA Free", [dna_pid])
@@ -758,22 +762,26 @@ def build_ecorv_example(context) -> str:
         raise RuntimeError("EcoRV / DNA cast items were not created.")
 
     enz_cast.count = 3
+    enz_cast.mobility = 1.5
+    enz_cast.tumbling = 1.5
     dna_cast.count = 6
+    dna_cast.mobility = 1.5
+    dna_cast.tumbling = 1.5
     dna_cast.brain = None  # Passive duplex substrate
     enz_cast_uid = int(enz_cast.uid)
     dna_cast_uid = int(dna_cast.uid)
     enz_cast = dna_cast = None
 
-    s.box_size_nm = (28.0, 28.0, 28.0)
-    s.frames = 300
-    s.ns_per_frame = 0.5
+    s.box_size_nm = (19.0, 19.0, 19.0)
+    s.frames = 250
+    s.ns_per_frame = 0.8
     s.skip_idle_wait = True
     props.sync_box_from_props(scene)
 
     # Wire full EcoRV enzymatic cleavage cycle (zero held node refs across nodes.new()):
-    # Open -> Proximity(ES, 2-fold) -> Chance(80%) -> Bind -> ES
-    #   ES -> Wait(Unbind, 45) -> Release -> Back To Open
-    #   ES -> Wait(Commit, 25) -> TS -> Wait(Fixed 12) -> Chance(75%)
+    # Open -> Proximity(ES, 2-fold) -> Chance(90%) -> Bind -> ES
+    #   ES -> Wait(Unbind, 50) -> Release -> Back To Open
+    #   ES -> Wait(Commit, 18) -> TS -> Wait(Fixed 10) -> Chance(80%)
     #         Fail -> Release -> Back To Open
     #         Pass -> React(SPLIT DNA -> DNA_P1 + DNA_P2) -> EP -> Wait(Fixed 10) -> Release -> Back To Open
     tree = _new_brain(scene, enz_cast_uid)
@@ -786,10 +794,10 @@ def build_ecorv_example(context) -> str:
     n_prox, _ = _add_node(
         tree, "PBNodeProximity", (270.0, 0.0),
         dock_pose_uid=es_uid, partner_slot=dna_pid,
-        capture_offset_nm=0.60, capture_rotation_deg=48.0, two_fold_symmetry=True,
+        capture_offset_nm=0.85, capture_rotation_deg=58.0, two_fold_symmetry=True,
     )
     n_bind_chance, _ = _add_node(
-        tree, "PBNodeChance", (540.0, 0.0), chance_pct=80.0, label="Capture Chance",
+        tree, "PBNodeChance", (540.0, 0.0), chance_pct=90.0, label="Capture Chance",
     )
     n_bind, _ = _add_node(tree, "PBNodeBind", (780.0, 0.0), settle_mode="AUTO")
     n_es, _ = _add_node(
@@ -800,7 +808,7 @@ def build_ecorv_example(context) -> str:
     # Competing branch 1: Unbind
     n_wait_unbind, _ = _add_node(
         tree, "PBNodeWait", (1300.0, 220.0),
-        wait_mode="HALF_LIFE", wait_frames=45.0, label="Unbind Wait",
+        wait_mode="HALF_LIFE", wait_frames=50.0, label="Unbind Wait",
     )
     n_rel_unbind, _ = _add_node(tree, "PBNodeRelease", (1560.0, 220.0), label="Unbind")
     n_back_unbind, _ = _add_node(tree, "PBNodeBackTo", (1800.0, 220.0), target_node_id=open_nid)
@@ -808,7 +816,7 @@ def build_ecorv_example(context) -> str:
     # Competing branch 2: Commit -> TS -> Check Yield -> React (Split) -> EP -> Release
     n_wait_commit, _ = _add_node(
         tree, "PBNodeWait", (1300.0, -80.0),
-        wait_mode="HALF_LIFE", wait_frames=25.0, label="Commit Wait",
+        wait_mode="HALF_LIFE", wait_frames=18.0, label="Commit Wait",
     )
     n_ts, _ = _add_node(
         tree, "PBNodePose", (1560.0, -80.0),
@@ -816,10 +824,10 @@ def build_ecorv_example(context) -> str:
     )
     n_wait_ts, _ = _add_node(
         tree, "PBNodeWait", (1840.0, -80.0),
-        wait_mode="FIXED", wait_frames=12.0, label="Catalysis",
+        wait_mode="FIXED", wait_frames=10.0, label="Catalysis",
     )
     n_yield, _ = _add_node(
-        tree, "PBNodeChance", (2090.0, -80.0), chance_pct=75.0, label="Cleavage Yield",
+        tree, "PBNodeChance", (2090.0, -80.0), chance_pct=80.0, label="Cleavage Yield",
     )
     n_rel_fail, _ = _add_node(tree, "PBNodeRelease", (2340.0, 120.0), label="Release Intact")
     n_back_fail, _ = _add_node(tree, "PBNodeBackTo", (2580.0, 120.0), target_node_id=open_nid)

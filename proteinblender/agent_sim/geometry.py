@@ -850,13 +850,13 @@ def cluster_points_to_beads(
 
     if bead_radius_nm is None:
         if span_nm < SMALL_PROTEIN_SPAN_NM:
-            bead_radius_nm = max(0.28, min(0.55, span_nm * 0.16))
+            bead_radius_nm = max(0.24, min(0.45, span_nm * 0.14))
         else:
-            bead_radius_nm = max(0.45, min(1.10, span_nm / 9.5))
+            bead_radius_nm = max(0.35, min(0.62, span_nm / 17.0))
 
     if target_k is None:
-        raw_k = int(round(max(span_nm, 0.5) / max(bead_radius_nm * 1.15, 0.2)))
-        target_k = int(np.clip(raw_k, 4, 24))
+        raw_k = int(round(max(span_nm, 0.5) / max(bead_radius_nm * 0.95, 0.2)))
+        target_k = int(np.clip(raw_k, 6, 28))
     target_k = max(1, min(int(target_k), len(pts)))
 
     centers = _fps_lloyd_kmeans(pts, target_k)
@@ -1134,11 +1134,11 @@ def build_puppet_shape(
         span_vec = (all_root_nm + rad_col).max(axis=0) - (all_root_nm - rad_col).min(axis=0)
         span_nm = float(np.linalg.norm(span_vec))
         if span_nm < SMALL_PROTEIN_SPAN_NM:
-            bead_radius_nm = max(0.28, min(0.55, span_nm * 0.16))
+            bead_radius_nm = max(0.24, min(0.45, span_nm * 0.14))
         else:
-            bead_radius_nm = max(0.45, min(1.10, span_nm / 9.5))
+            bead_radius_nm = max(0.35, min(0.62, span_nm / 17.0))
 
-        total_target_k = int(np.clip(round(max(span_nm, 0.5) / max(bead_radius_nm * 1.15, 0.2)), 4, 24))
+        total_target_k = int(np.clip(round(max(span_nm, 0.5) / max(bead_radius_nm * 0.95, 0.2)), 6, 28))
 
         # Allocate beads per member proportional to evaluated point count so every pose
         # maintains an identical bead count M and exact 1-to-1 bead correspondence!
@@ -1153,7 +1153,7 @@ def build_puppet_shape(
         for i in non_empty_members:
             per_member_k[i] = max(1, int(round(budget * (member_counts[i] / total_pts))))
         # Trim excess gently while keeping at least 1 bead per non-empty member.
-        while sum(per_member_k) > max(24, len(non_empty_members)):
+        while sum(per_member_k) > max(28, len(non_empty_members)):
             largest = max(non_empty_members, key=lambda idx: per_member_k[idx])
             if per_member_k[largest] <= 1:
                 break

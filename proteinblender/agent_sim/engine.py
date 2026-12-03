@@ -1461,7 +1461,7 @@ class Simulation:
             members.append(st.partner)
         return members
 
-    def _depth(self, members: Sequence[int]) -> float:
+    def _depth(self, members: Sequence[int], settle_ap_tol: float = 0.0) -> float:
         """Maximum steric penetration across walls, external neighbors, AND intra-complex pairs.
 
         Fixes the prototype's blind spot by sweeping anchor-vs-held-partner beads
@@ -1540,6 +1540,8 @@ class Simulation:
                     st.baseline_pair_overlap,
                     None,
                 )
+                if settle_ap_tol > 0.0:
+                    ov = max(0.0, ov - settle_ap_tol)
                 if ov > max_pen:
                     max_pen = ov
                 # Check settling partner against every already-held partner!
@@ -1737,13 +1739,23 @@ class Simulation:
             q_p = qnorm(qmul(q_a, rq))
             wb_p = pos_p + lb_p @ qmat(q_p).T
 
-            # 1. Anchor vs settling partner beyond crystal baseline
+        # 1. Anchor vs settling partner beyond crystal baseline.
+            # During intermediate frames (u < 1) of an induced-fit conformational change
+            # (pose_from != pose_to or p_from != p_to), coarse approximation spheres on a
+            # moving hinge can briefly graze by ~0.1 nm beyond the static final-pose pair
+            # matrix; allow a small coarse-proxy grazing margin mid-hinge while keeping the
+            # final settled state (u == 1) and all external/wall checks strict at CLASH_EPS_NM.
             ov_ap = _pair_excess_overlap(
                 wb_a, rad_a, wb_p, rad_p, baseline_overlap_nm, baseline_pair_overlap, None
             )
             if ov_ap > max_excess:
                 max_excess = ov_ap
-            if ov_ap > CLASH_EPS_NM:
+            ap_tol = (
+                min(0.22, 0.22 * (rad_a + rad_p))
+                if (s < samples and (pose_from != pose_to or p_from != p_to))
+                else CLASH_EPS_NM
+            )
+            if ov_ap > ap_tol:
                 return False, ov_ap, f"anchor-partner clash ({ov_ap:.2f} nm beyond baseline)"
 
             # 2. Anchor AND settling partner vs ALL already-held partners
@@ -2028,7 +2040,14 @@ class Simulation:
 
                 p = st.partner
                 members = self._body_members(i)
-                depth_before = self._depth(members)
+                rad_i = float(self.cast[int(self.agent_types[i])].bead_radius_nm)
+                rad_p_cur = float(self.cast[int(self.agent_types[p])].bead_radius_nm)
+                ap_tol = (
+                    min(0.22, 0.22 * (rad_i + rad_p_cur))
+                    if (u < 1.0 - 1e-12 and (st.pose_from != st.pose_to or st.partner_pose_from != st.partner_pose_to))
+                    else 0.0
+                )
+                depth_before = self._depth(members, settle_ap_tol=ap_tol)
                 allow_depth = max(CLASH_EPS_NM, depth_before + 1e-9)
 
                 # Snapshot exact valid pre-substep state before probing candidate moves!
@@ -2098,7 +2117,7 @@ class Simulation:
                     self.pos[p] = self.pos[i] + rot_a @ rp_try
                     self.q[p] = qnorm(qmul(self.q[i], rq_try))
                     self._world_cache[p] = None
-                    if self._depth(members) <= allow_depth:
+                    if self._depth(members, settle_ap_tol=ap_tol) <= allow_depth:
                         committed = True
 
                 # ALWAYS validate the nominal step (and final settled endpoint!) before committing!
@@ -2106,7 +2125,7 @@ class Simulation:
                     self.pos[p] = self.pos[i] + rot_a @ rp_nom
                     self.q[p] = qnorm(qmul(self.q[i], rq_nom))
                     self._world_cache[p] = None
-                    depth_nom = self._depth(members)
+                    depth_nom = self._depth(members, settle_ap_tol=ap_tol)
                     if depth_nom <= allow_depth:
                         committed = True
 
@@ -3908,9 +3927,25 @@ class Simulation:
         fallback_head: List[Tuple] = [first_snap]
         fallback_funnel: Optional[Dict[str, Dict[str, int]]] = None
 
+        has_bind_node = any(
+            cast.brain is not None and any(n.kind == NODE_BIND for n in cast.brain.nodes.values())
+            for cast in self.config.cast
+        )
+        skip_target_kinds = ("BIND",) if has_bind_node else ("BIND", "CONTACT")
+
+        import time as _time
+
         hit_frame: Optional[int] = None
         seen_event_idx = 0
+        skip_deadline = _time.monotonic() + 12.0
         while hit_frame is None and self.frame < max_skip:
+            if self.frame > 0 and (self.frame & 15) == 0 and _time.monotonic() > skip_deadline:
+                self._warn_once(
+                    "skip_idle_timeout",
+                    f"Skip Idle Wait stopped after {self.frame} frames (time budget reached) "
+                    "without a binding encounter — widen tolerances, shrink the box, or add copies.",
+                )
+                break
             self.step()
             snap = self._snapshot()
             ring.append((self.frame, snap))
@@ -3921,7 +3956,7 @@ class Simulation:
             while seen_event_idx < len(self.events):
                 ev = self.events[seen_event_idx]
                 seen_event_idx += 1
-                if ev.kind in ("BIND", "CONTACT"):
+                if ev.kind in skip_target_kinds:
                     hit_frame = ev.frame
                     break
 
@@ -4265,7 +4300,12 @@ def probe_settle_feasibility(
             iso_cdock.baseline_pair,
             None,
         )
-        if ov0 > CLASH_EPS_NM:
+        init_tol = (
+            min(0.22, 0.22 * (rad_a + rad_p))
+            if pose_from != pose_to
+            else CLASH_EPS_NM
+        )
+        if ov0 > init_tol:
             continue
 
         tested += 1
