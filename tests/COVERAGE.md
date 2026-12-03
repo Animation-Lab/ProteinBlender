@@ -3,6 +3,62 @@
 What the suite exercises, per subsystem, and the known gaps. Regenerate the
 numbers by running `python tests/run_tests.py -q`.
 
+### Agent-Based Protein Simulation (`feat/agent`, 2026-12-03)
+
+`tests/unit/test_agent_sim_engine.py` (42 pure-Python/NumPy unit tests) covers
+3D Brownian translation (`MSD = 6Dt`), rotational autocorrelation, non-uniform
+boxes (`BOUNCE` & `WRAP`), adaptive substepping, Gillespie competing waits,
+substep-invariant `CheckChance` contact hazards, automatic occupancy & nested-bind
+guards, rigid-member quaternion-slerp arc sweeps, `AUTO`/`FRAMES`/`HOLD` settle
+speed caps & worst-case RMSD, per-pair complex baselines, 2-fold dyad flips,
+`React (Split)` live-transform continuity & `Swap` stoichiometry, and `Skip Idle
+Wait` / `Estimate Wait`.
+
+`tests/integration/test_agent_pose_prereqs.py` (32 tests) covers anchor-relative
+multi-puppet pose capture/apply, stable `slot_id` resolution, dock tolerances,
+nucleic/ligand `fit_partner_from_complex`, free nucleotides, and `undo_pre`
+molecular signature resync.
+
+`tests/integration/test_agent_sim.py` (7 comprehensive real-structure gates)
+exercises:
+- **M1 (ADK `4AKE`/`1AKE`)**: LID Cα RMSD `< 0.1 nm` against `1ake.pdb`, member
+  articulation & mid-blend slerp, deterministic & handler-free playback parity,
+  and oriented rectangular box containment.
+- **M2 (EF-Tu/EF-Ts `1EFU`/`1EFC`)**: near-dock and `0.95×` worst-case settle
+  with anchor-superposed partner Cα RMSD `< 0.1 nm`, rigid bound diffusion
+  (`< 1e-3 nm` drift), near-miss/obstruction/occupancy guards, Cycles silhouette
+  IoU `>= 0.95` across `cartoon`/`surface`/`spheres` (`POINTCLOUD`)/`ball_and_stick`
+  + `Illustration`, fresh-Blender `.blend` reopen survival of `OBJECT`-linked
+  material overrides, and exclusion of user-hidden ligands.
+- **M3 (EcoRV + Duplex DNA `1RVA`/`1RVC`)**: 2-chain dimer + 4-fragment split
+  duplex, complementary `DNA_P1`/`DNA_P2` partition, zero `SETTLE_BLOCKED` on
+  `TS`, `< 0.05 nm` cleavage discontinuity across normal/flipped 2-fold/`HOLD`
+  binds, bidirectional scrub visibility, and independent `P1`/`P2` diffusion.
+- **Transactional Dock Edit, DP1 & DP2**: `Enter`/`Save`/`Cancel`/`New Pose`
+  full state + pose/node rollback, `Preview Worst Case`, `Face to Face` (0
+  clashes, `gap=0`, reversible twist), `Fit from Complex`, `Move: Whole Protein`
+  selection redirect & EcoRV dimer lock, atomic rebake rollback, ownership-safe
+  `Clear`, per-cast DP1 Outliner child collections & visibility toggles, and
+  stale-signature invalidation.
+
+`tests/roundtrip/` adds `agent_sim` and `ecorv_cleavage` builders plus full
+`POINTCLOUD` / `pb_agent_sim` / `pb_dock_edit` persistence checks.
+`tests/ui/run_agent_sim_scenarios.py` (`--scenario agent-sim`, 4 scenarios / 52
+foreground steps) verifies empty/populated panel draw, canonical 4-editor
+`Agent Brains` workspace, `Shift+A` Brain Add menu & backward-wire `Back To`
+conversion, Dock Edit banner + `VIEW3D_HT_header` + GPU overlay + DP2 Whole
+Protein steering, DP1 Outliner root counts & visibility eye, `Follow Agent`,
+and `Next/Prev Event`.
+
+Measured verification on `feat/agent`:
+- **Blender 5.2.0 LTS**: **121 passed** (42 engine unit + 13 repo contracts +
+  32 pose prereqs + 7 `test_agent_sim` + 9 `test_outliner` + 9 persistence
+  contracts + 9 `test_saveload` incl. `agent_sim` & `ecorv_cleavage`) plus
+  **52/52 foreground UI steps passed** (`--scenario agent-sim`).
+- **Blender 5.1.0**: **112 passed** (exit 0 across contracts, engine, prereqs,
+  `test_agent_sim`, persistence, and `agent_sim`/`ecorv_cleavage` roundtrips).
+- **Blender 5.0.0**: **112 passed** (exit 0 across the same 112-test gate).
+
 ### Deposited assemblies and conformation timing (2026-09-25)
 
 `test_feedback_regressions.py` covers all six deposited 1STM assemblies, their

@@ -1928,6 +1928,8 @@ class Simulation:
     # Live blend & settle progression
     # ------------------------------------------------------------------
     def _is_partner_pose_driven(self, i: int) -> bool:
+        if int(self.settling_as_partner[i]) >= 0:
+            return True
         anc = int(self.anchor_of[i])
         if anc < 0:
             return False
@@ -2112,7 +2114,13 @@ class Simulation:
                         0.25 * math.sqrt(2.0 * d_r_p * dt)
                     )
                     amp = 1.0 - u
-                    rp_try = rp_nom + amp * st.jitter_pos
+                    j_pos = amp * st.jitter_pos
+                    # Keep jitter bounded so total settle motion respects the <= 1.5 free RMS cap.
+                    max_j = 0.20 * math.sqrt(max(0.0, 6.0 * d_t_p * dt))
+                    j_norm = float(np.linalg.norm(j_pos))
+                    if max_j > 0.0 and j_norm > max_j:
+                        j_pos = j_pos * (max_j / j_norm)
+                    rp_try = rp_nom + j_pos
                     rq_try = qnorm(qmul(qvec(amp * st.jitter_rot), rq_nom))
                     self.pos[p] = self.pos[i] + rot_a @ rp_try
                     self.q[p] = qnorm(qmul(self.q[i], rq_try))

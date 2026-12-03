@@ -55,6 +55,7 @@ class FrozenPiece:
     object_material_slots: List[Tuple[int, object]] = field(default_factory=list)
     is_pointcloud: bool = False
     source_name: str = ""
+    hide_render: bool = False
 
 
 @dataclass
@@ -716,6 +717,7 @@ def snapshot_evaluated_members(
                     object_material_slots=obj_slots,
                     is_pointcloud=is_pc,
                     source_name=owner.name,
+                    hide_render=bool(getattr(owner, "hide_render", False)),
                 )
             )
 

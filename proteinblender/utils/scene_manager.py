@@ -1775,6 +1775,7 @@ def _molecule_undo_signature(scene):
                 getattr(d, "name", ""), d_obj, _object_state(d_obj),
                 bool(getattr(d, "is_copy", False)),
                 getattr(d, "copy_group_id", ""),
+                getattr(d, "copy_group_name", ""),
                 getattr(d, "original_domain_id", ""),
             ))
         rows.append((

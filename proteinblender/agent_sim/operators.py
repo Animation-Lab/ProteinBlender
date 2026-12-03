@@ -226,8 +226,8 @@ def _brain_trees():
     return [t for t in bpy.data.node_groups if getattr(t, "bl_idname", "") == "PBBrainTree"]
 
 
-def _purge_cast_uids_from_react_nodes(removed_uids):
-    """Drop ``removed_uids`` from every React node's input/output cast lists.
+def _purge_cast_uids_from_react_nodes(removed_uids, scene=None):
+    """Drop ``removed_uids`` from every React node's input/output cast lists in ``scene``.
 
     Returns ``["tree/node", ...]`` for every node that referenced one of them.
     """
@@ -235,7 +235,18 @@ def _purge_cast_uids_from_react_nodes(removed_uids):
     touched = []
     if not removed:
         return touched
-    for tree in _brain_trees():
+    if scene is not None:
+        from . import props
+        seen_names = set()
+        trees = []
+        for item in props.settings(scene).cast:
+            b = getattr(item, "brain", None)
+            if b is not None and b.name not in seen_names:
+                seen_names.add(b.name)
+                trees.append(b)
+    else:
+        trees = _brain_trees()
+    for tree in trees:
         for node in tree.nodes:
             if node.bl_idname != "PBNodeReact":
                 continue
@@ -515,7 +526,7 @@ class PB_OT_sim_remove_cast(Operator):
             self.report({'WARNING'}, "Cast member not found.")
             return {'CANCELLED'}
 
-        touched = _purge_cast_uids_from_react_nodes(removed_uids)
+        touched = _purge_cast_uids_from_react_nodes(removed_uids, scene=scene)
         s.cast_index = max(0, min(s.cast_index, len(s.cast) - 1))
         if touched:
             self.report(

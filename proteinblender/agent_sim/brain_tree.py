@@ -658,7 +658,7 @@ def _reaches(tree, start_name, goal_name, max_steps=10000):
             continue
         seen.add(name)
         node = tree.nodes.get(name)
-        if node is None:
+        if node is None or getattr(node, "mute", False):
             continue
         for sock in node.outputs:
             for link in sock.links:
@@ -685,7 +685,7 @@ def _upstream_pose(tree, start_name, skip_from="", limit=200):
             continue
         seen.add(name)
         cur = tree.nodes.get(name)
-        if cur is None:
+        if cur is None or getattr(cur, "mute", False):
             continue
         if cur.bl_idname == "PBNodePose" and getattr(cur, "node_id", ""):
             return name
@@ -819,7 +819,9 @@ def fix_tree(tree):
         src_ok = (from_node.bl_idname == "NodeReroute"
                   or (isinstance(from_node, PBBrainNodeBase)
                       and from_node.bl_idname != "PBNodeBackTo"))
-        if to_node.bl_idname == "PBNodePose" and getattr(to_node, "node_id", ""):
+        if (to_node.bl_idname == "PBNodePose"
+                and not getattr(to_node, "mute", False)
+                and getattr(to_node, "node_id", "")):
             target_name = to_name
         else:
             target_name = _upstream_pose(tree, to_name, skip_from=from_name)

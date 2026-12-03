@@ -257,8 +257,12 @@ def _step(state):
         bottom = min(screen.areas, key=lambda a: a.y)
         rest = sorted((a for a in screen.areas if a != bottom), key=lambda a: a.y)
         if len(rest) < 2:
-            state["phase"] = "assign"
-            return False
+            retries = int(state.get("middle_retries", 0))
+            if retries < 3:
+                state["middle_retries"] = retries + 1
+                state["phase"] = "split_middle"
+                return False
+            return True
         middle, top = rest[0], rest[-1]
         _set_type(window, screen, middle, 'NODE_EDITOR', tree_type)
         _set_type(window, screen, top, 'VIEW_3D')

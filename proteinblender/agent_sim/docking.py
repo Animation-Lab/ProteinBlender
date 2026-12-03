@@ -51,6 +51,7 @@ PICK_RADIUS_PX = 14.0
 _DRAW_HANDLER = None
 _UPDATING_PARAMS = False
 _OVERLAY_STATE = {
+    "scene_name": "",
     "contact_anchor_bu": Vector((0.0, 0.0, 0.0)),
     "contact_partner_bu": Vector((0.0, 0.0, 0.0)),
     "contact_normal_bu": Vector((0.0, 0.0, 1.0)),
@@ -941,6 +942,7 @@ def refresh_live_diagnostics(context, reference_rel=None):
     de.live_passes = bool(info["passes"])
     de.live_status = str(info["status"])
 
+    _OVERLAY_STATE["scene_name"] = scene.name
     _OVERLAY_STATE["contact_anchor_bu"] = info["contact_anchor_bu"]
     _OVERLAY_STATE["contact_partner_bu"] = info["contact_partner_bu"]
     _OVERLAY_STATE["contact_normal_bu"] = info["contact_normal_bu"]
@@ -1677,6 +1679,13 @@ def new_pose_from_this(context, name=None):
     if not de.active:
         raise ValueError("Dock Edit Mode is not active.")
     if de.previewing_worst_case:
+        backup = _de_json(de, "worst_case_backup_json", None)
+        if not (isinstance(backup, dict) and backup.get("partner_matrix")):
+            _teardown_dock_edit(scene, context.view_layer, commit=False)
+            raise ValueError(
+                "Worst-case preview backup is missing (legacy save mid-preview); "
+                "cancelled Dock Edit to avoid saving a displaced preview."
+            )
         toggle_preview_worst_case(context)
 
     cur_uid = de.pose_uid
@@ -1726,6 +1735,13 @@ def save_dock_edit(context):
     if not de.active:
         return None
     if de.previewing_worst_case:
+        backup = _de_json(de, "worst_case_backup_json", None)
+        if not (isinstance(backup, dict) and backup.get("partner_matrix")):
+            _teardown_dock_edit(scene, context.view_layer, commit=False)
+            raise ValueError(
+                "Worst-case preview backup is missing (legacy save mid-preview); "
+                "cancelled Dock Edit to avoid saving a displaced preview."
+            )
         toggle_preview_worst_case(context)
 
     uid = de.pose_uid
@@ -1909,6 +1925,13 @@ def face_to_face_align(context, anchor_pick=None, partner_pick=None):
     if de.lock_partner:
         raise ValueError("Unlock partner before aligning Face to Face.")
     if de.previewing_worst_case:
+        backup = _de_json(de, "worst_case_backup_json", None)
+        if not (isinstance(backup, dict) and backup.get("partner_matrix")):
+            _teardown_dock_edit(scene, context.view_layer, commit=False)
+            raise ValueError(
+                "Worst-case preview backup is missing (legacy save mid-preview); "
+                "cancelled Dock Edit to avoid saving a displaced preview."
+            )
         toggle_preview_worst_case(context)
 
     ctrl_a = geometry.find_puppet_controller(scene, de.anchor_puppet_id)
@@ -2319,6 +2342,13 @@ def fit_from_complex(context, reference_mol_id=""):
     if de.lock_partner:
         raise ValueError("Unlock partner before running Fit from Complex.")
     if de.previewing_worst_case:
+        backup = _de_json(de, "worst_case_backup_json", None)
+        if not (isinstance(backup, dict) and backup.get("partner_matrix")):
+            _teardown_dock_edit(scene, context.view_layer, commit=False)
+            raise ValueError(
+                "Worst-case preview backup is missing (legacy save mid-preview); "
+                "cancelled Dock Edit to avoid saving a displaced preview."
+            )
         toggle_preview_worst_case(context)
 
     a_obj, a_info = _primary_member(context, de.anchor_puppet_id)
@@ -2524,6 +2554,8 @@ def _draw_dock_overlay():
     if line_shader is None or tri_shader is None or point_shader is None:
         return
 
+    if _OVERLAY_STATE.get("scene_name") not in ("", scene.name):
+        return
     p_a = _OVERLAY_STATE["contact_anchor_bu"]
     p_b = _OVERLAY_STATE["contact_partner_bu"]
     normal = _OVERLAY_STATE["contact_normal_bu"]

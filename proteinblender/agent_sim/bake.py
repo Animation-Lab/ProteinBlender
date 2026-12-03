@@ -1339,6 +1339,9 @@ def _spawn_instance_hierarchy(
                 p_obj.matrix_basis = piece.local_in_member.copy()
                 _tag_sim_object(p_obj, cast_uid, inst_idx, scene_name)
                 _apply_object_material_slots(p_obj, piece.object_material_slots)
+                if getattr(piece, "hide_render", False):
+                    p_obj.hide_render = True
+                    p_obj["pb_sim_authored_hide_render"] = True
                 collection.objects.link(p_obj)
                 visibility_objs.append(p_obj)
                 child_renames.append((p_obj, p_suffix))
@@ -1370,11 +1373,13 @@ def _write_visibility_keys(
 
     for obj in objects:
         _write_fcurve_bulk(action, obj, "hide_viewport", frames_arr, hidden_vals, interpolation="CONSTANT")
-        _write_fcurve_bulk(action, obj, "hide_render", frames_arr, hidden_vals, interpolation="CONSTANT")
-        # Set initial viewport/render visibility to frame 0 state.
         initial_hide = bool(hidden_vals[0] > 0.5)
         obj.hide_viewport = initial_hide
-        obj.hide_render = initial_hide
+        if obj.get("pb_sim_authored_hide_render"):
+            obj.hide_render = True
+        else:
+            _write_fcurve_bulk(action, obj, "hide_render", frames_arr, hidden_vals, interpolation="CONSTANT")
+            obj.hide_render = initial_hide
 
 
 # ---------------------------------------------------------------------------
@@ -1676,6 +1681,14 @@ def _remove_collection_tree(
     removable_seen: set = set()
 
     for c in owned_colls:
+        # If this collection is also linked into another scene, leave its contents intact
+        # and only unlink the collection tree from THIS scene below.
+        shared_in_other_scene = any(
+            sc != scene and c.name in {ch.name for ch in sc.collection.children_recursive}
+            for sc in bpy.data.scenes
+        )
+        if shared_in_other_scene:
+            continue
         for obj in list(c.objects):
             is_ours = _is_owned_sim_object(scene, obj)
             in_foreign_coll = any(uc.name not in owned_coll_names for uc in obj.users_collection)
@@ -2163,9 +2176,24 @@ def simulate(context) -> SimResult:
         staged_warnings_json = json.dumps(all_warnings, separators=(",", ":"))
         staged_signature = compute_signature(scene)
 
-        # Phase 2: Atomic commit! Everything above succeeded; now swap cleanly.
+        # Phase 2: Atomic commit! Stage all scene telemetry before dropping old_coll so
+        # any pre-swap failure keeps the previous successful bake 100% intact.
         keep_action_names = {a.name for a in created_actions}
         keep_db_names = {db.name for db in meta["frozen_datablocks"] if db is not None}
+
+        if s.hide_originals:
+            _hide_originals(context)
+        else:
+            restore_hidden_originals(scene, view_layer=context.view_layer)
+
+        s.summary = staged_summary
+        s.event_log_json = staged_event_log_json
+        s.funnel_json = staged_funnel_json
+        s.node_timeline_json = staged_node_timeline_json
+        s.warnings_json = staged_warnings_json
+        s.active_event_index = 0
+        s.placement_ok = True
+        _LAST_PLACEMENT_SIG[scene.name] = _placement_inputs_sig(scene)
 
         clear_preview(scene)
         s.output_collection = new_coll
@@ -2201,8 +2229,8 @@ def simulate(context) -> SimResult:
         if name_mismatch:
             event_log = _build_event_log(result, actual_instance_names, cast_uids, frame_start)
             node_timeline = _build_node_timeline(result, actual_instance_names, cast_uids, frame_start)
-            staged_event_log_json = json.dumps(event_log, separators=(",", ":"))
-            staged_node_timeline_json = json.dumps(node_timeline, separators=(",", ":"))
+            s.event_log_json = json.dumps(event_log, separators=(",", ":"))
+            s.node_timeline_json = json.dumps(node_timeline, separators=(",", ":"))
 
         # Reconcile preserved per-type & master DP1 visibility states across view layers.
         context.view_layer.update()
@@ -2216,29 +2244,12 @@ def simulate(context) -> SimResult:
             prev_type_render,
         )
 
-        # Hide originals if requested (and restore any removed cast templates).
-        if s.hide_originals:
-            _hide_originals(context)
-        else:
-            restore_hidden_originals(scene, view_layer=context.view_layer)
-
         # Re-fit scene lighting / Illustration outline scale to Simulation Box if active.
         _refit_lighting_to_box(context, box_loc, box_size_nm)
 
-        # Update scene timeline bounds & commit staged telemetry.
+        # Update scene timeline bounds & finalize signature.
         scene.frame_start = frame_start
         scene.frame_end = frame_start + max(1, n_frames - 1)
-
-        s.summary = staged_summary
-        s.event_log_json = staged_event_log_json
-        s.funnel_json = staged_funnel_json
-        s.node_timeline_json = staged_node_timeline_json
-        s.warnings_json = staged_warnings_json
-        s.active_event_index = 0
-        s.placement_ok = True
-        _LAST_PLACEMENT_SIG[scene.name] = _placement_inputs_sig(scene)
-
-        # Compute fresh signature after hide_originals (authored visibility is invariant).
         final_sig = compute_signature(scene)
         s.signature = final_sig if final_sig != "__ERROR__" else staged_signature
 
