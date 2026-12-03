@@ -63,6 +63,11 @@ class DockSpec:
     baseline_overlap_nm: float = 0.0
     # Optional per-pair max crystal overlap matrix shape (M_anchor, M_partner) in nm
     baseline_pair_overlap: Optional[np.ndarray] = None
+    # Partner-local 2-fold symmetry flip quaternion (wxyz) computed from partner geometry/dyad
+    flip_quat_wxyz: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
+    has_flip_quat: bool = False
+    # Partner's saved conformation index in the dock pose (-1 = keep current)
+    partner_pose_index: int = -1
 
 
 @dataclass(frozen=True)
@@ -78,6 +83,10 @@ class ReactSpec:
     output_rel_quat_wxyz: Tuple[Tuple[float, float, float, float], ...] = ()
     # For REACT_SPLIT: maps each output index -> tuple of member indices in the input substrate
     split_member_groups: Tuple[Tuple[int, ...], ...] = ()
+    # For REACT_SPLIT: each output product root transform in the consumed substrate's local frame
+    # (composed with the live held substrate root at cleavage for zero-jump continuity).
+    output_sub_rel_pos_nm: Tuple[Tuple[float, float, float], ...] = ()
+    output_sub_rel_quat_wxyz: Tuple[Tuple[float, float, float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -105,6 +114,10 @@ class NodeSpec:
     # Partner relative transforms while in this complex pose:
     # partner_type -> (rel_pos_nm, rel_quat_wxyz)
     complex_partners: Tuple[Tuple[int, Tuple[float, float, float], Tuple[float, float, float, float]], ...] = ()
+    # Partner conformation index while in this complex pose: (partner_type, partner_pose_index)
+    complex_partner_poses: Tuple[Tuple[int, int], ...] = ()
+    # Per-partner baseline crystal overlap (nm) at this complex pose: (partner_type, overlap_nm)
+    complex_pair_baselines_nm: Tuple[Tuple[int, float], ...] = ()
 
     # WAIT parameters
     wait_mode: str = WAIT_HALF_LIFE
@@ -166,6 +179,13 @@ class CastSpec:
     is_derived_product: bool = False  # True for virtual P1/P2 cast items created by React(Split)
     source_type: int = -1             # for derived split products: parent substrate type index
     source_member_indices: Tuple[int, ...] = ()
+    cast_uid: int = 0                 # stable PB_AgentCastItem.uid
+    # Optional articulated rigid-member bead data so engine steric sweeps follow exact
+    # quaternion slerp arcs matching Blender's baked member F-curves.
+    bead_member_index: Optional[np.ndarray] = None        # (M,) int32
+    member_local_beads: Optional[np.ndarray] = None       # (M, 3) float64, nm
+    member_pose_loc_nm: Tuple[np.ndarray, ...] = ()       # per pose: (K, 3) float64, nm
+    member_pose_quat_wxyz: Tuple[np.ndarray, ...] = ()    # per pose: (K, 4) float64, wxyz
 
 
 @dataclass(frozen=True)

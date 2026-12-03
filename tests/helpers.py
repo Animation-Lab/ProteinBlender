@@ -225,14 +225,14 @@ def reset_scene():
         if group is None:
             continue
         for prop in group.bl_rna.properties:
-            if prop.identifier == "rna_type" or prop.is_readonly:
+            if prop.identifier == "rna_type":
                 continue
             try:
                 if prop.type == "COLLECTION":
                     coll = getattr(group, prop.identifier)
                     while len(coll) > 0:
                         coll.remove(0)
-                else:
+                elif not prop.is_readonly:
                     group.property_unset(prop.identifier)
             except Exception:
                 pass
