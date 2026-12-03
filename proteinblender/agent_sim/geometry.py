@@ -12,6 +12,7 @@ Coordinate conventions (matching ProteinBlender / MolecularNodes):
 
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+import json
 import logging
 import math
 import uuid
@@ -68,6 +69,7 @@ class MemberSnapshot:
     local_radii_bu: np.ndarray         # (K,) float64 in member frame (BU)
     beads_in_member_nm: np.ndarray     # (M_m, 3) float64 in member frame (nm)
     snapshot_rel_to_ctrl: Matrix       # 4x4 BU transform of member relative to controller
+    raw_index: int = 0                 # index in get_puppet_member_objects for #index slot fallback
 
 
 @dataclass
@@ -77,7 +79,7 @@ class PuppetShape:
     puppet_id: str
     name: str
     controller_name: str
-    root_to_ctrl: Matrix  # 4x4 rigid BU transform placing controller in centered agent root
+    root_to_ctrl: Matrix  # 4x4 BU transform placing controller (with scale) in centered agent root
     members: List[MemberSnapshot]
     pose_uids: List[str]
     # pose_member_transforms[pose_idx][member_idx] = (loc_bu, quat_wxyz, scale_xyz)
@@ -93,6 +95,138 @@ class PuppetShape:
     # For derived split products: rigid BU transform from parent substrate root to product root.
     offset_from_source_root_bu: Matrix = field(default_factory=lambda: Matrix.Identity(4))
     frozen_datablocks: List[object] = field(default_factory=list)
+    # Pure rigid (unscaled) root -> controller transform matching anchor-relative pose capture.
+    root_to_ctrl_rigid: Matrix = field(default_factory=lambda: Matrix.Identity(4))
+    # Articulated rigid-member bead data so engine steric sweeps follow exact quaternion slerp arcs.
+    bead_member_index: Optional[np.ndarray] = None
+    member_local_beads: Optional[np.ndarray] = None
+    member_pose_loc_nm: List[np.ndarray] = field(default_factory=list)
+    member_pose_quat_wxyz: List[np.ndarray] = field(default_factory=list)
+    warnings: List[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Material, Transform, Shear & Quaternion Helpers
+# ---------------------------------------------------------------------------
+
+def resolve_original_material(mat):
+    """Resolve an evaluated or original Material to a persistent ``bpy.data.materials`` ID.
+
+    Evaluated depsgraph IDs lose their references after save/reopen; always
+    resolve via ``.original`` with a ``bpy.data.materials.get(name)`` fallback.
+    """
+    if mat is None:
+        return None
+    orig = getattr(mat, "original", mat)
+    if orig is not None and not getattr(orig, "is_evaluated", False):
+        name = getattr(orig, "name", "")
+        if name:
+            by_name = bpy.data.materials.get(name)
+            if by_name is not None and by_name == orig:
+                return by_name
+        return orig
+    name = getattr(orig, "name", "") or getattr(mat, "name", "")
+    if name:
+        by_name = bpy.data.materials.get(name)
+        if by_name is not None:
+            return by_name
+    return orig
+
+
+def _sanitize_frozen_materials(data) -> None:
+    """Replace any evaluated material pointers on a frozen Mesh/PointCloud with original IDs."""
+    mats = getattr(data, "materials", None)
+    if mats is None:
+        return
+    for idx in range(len(mats)):
+        m = mats[idx]
+        if m is not None:
+            orig = resolve_original_material(m)
+            if orig is not None and orig != m:
+                mats[idx] = orig
+
+
+def _has_shear(mat: Matrix) -> bool:
+    """True when ``mat``'s 3x3 linear part has non-orthogonal columns."""
+    lin = np.array(mat.to_3x3(), dtype=np.float64)
+    norms = np.linalg.norm(lin, axis=0)
+    if (norms < 1e-8).any():
+        return False
+    unit = lin / norms[None, :]
+    gram = unit.T @ unit - np.eye(3)
+    return float(np.max(np.abs(gram))) > 1e-4
+
+
+def _rigid_matrix(mat: Matrix) -> Matrix:
+    """Extract unscaled rigid (translation + unit rotation) 4x4 matrix from ``mat``."""
+    loc = mat.to_translation()
+    rot = mat.to_quaternion().normalized()
+    return Matrix.Translation(loc) @ rot.to_matrix().to_4x4()
+
+
+def _trs_matrix(
+    loc: Tuple[float, float, float],
+    quat_wxyz: Tuple[float, float, float, float],
+    scale: Tuple[float, float, float],
+) -> Matrix:
+    """Reconstruct 4x4 matrix from ``(loc, quat_wxyz, scale)`` without shear."""
+    mat = Matrix.Translation(Vector(loc)) @ Quaternion(quat_wxyz).normalized().to_matrix().to_4x4()
+    s_mat = Matrix.Identity(4)
+    s_mat[0][0] = float(scale[0])
+    s_mat[1][1] = float(scale[1])
+    s_mat[2][2] = float(scale[2])
+    return mat @ s_mat
+
+
+def _bake_transform_into_datablock(data, mat: Matrix, frozen_datablocks: List[object]):
+    """Clone ``data`` (Mesh or PointCloud) and bake affine ``mat`` into its coordinates."""
+    baked = data.copy()
+    prefix = ".PB_SimPC_" if (hasattr(bpy.types, "PointCloud") and isinstance(baked, bpy.types.PointCloud)) else ".PB_SimMesh_"
+    baked.name = f"{prefix}Shear_{uuid.uuid4().hex[:6]}"
+    baked[FROZEN_TAG] = True
+    _sanitize_frozen_materials(baked)
+    frozen_datablocks.append(baked)
+
+    if isinstance(baked, bpy.types.Mesh):
+        baked.transform(mat)
+        if mat.determinant() < 0.0:
+            baked.flip_normals()
+    elif hasattr(bpy.types, "PointCloud") and isinstance(baked, bpy.types.PointCloud):
+        n_pts = len(baked.points)
+        if n_pts > 0 and "position" in baked.attributes:
+            mat_np = np.array(mat, dtype=np.float64)
+            linear = mat_np[:3, :3]
+            pos_buf = np.empty(n_pts * 3, dtype=np.float32)
+            baked.attributes["position"].data.foreach_get("vector", pos_buf)
+            p3 = pos_buf.reshape(-1, 3).astype(np.float64)
+            p3_t = p3 @ linear.T + mat_np[:3, 3]
+            baked.attributes["position"].data.foreach_set("vector", p3_t.astype(np.float32).ravel())
+            if "radius" in baked.attributes:
+                scale_est = float(np.linalg.norm(linear, axis=1).mean())
+                r_buf = np.empty(n_pts, dtype=np.float32)
+                baked.attributes["radius"].data.foreach_get("value", r_buf)
+                baked.attributes["radius"].data.foreach_set("value", (r_buf * scale_est).astype(np.float32))
+    return baked
+
+
+def _quat_mul_tuple(
+    q1: Tuple[float, float, float, float],
+    q2: Tuple[float, float, float, float],
+) -> Tuple[float, float, float, float]:
+    w1, x1, y1, z1 = q1
+    w2, x2, y2, z2 = q2
+    w = w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2
+    x = w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2
+    y = w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2
+    z = w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2
+    n = math.sqrt(w * w + x * x + y * y + z * z)
+    if n < 1e-12:
+        return (1.0, 0.0, 0.0, 0.0)
+    return (w / n, x / n, y / n, z / n)
+
+
+def _quat_conj_tuple(q: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
+    return (float(q[0]), -float(q[1]), -float(q[2]), -float(q[3]))
 
 
 # ---------------------------------------------------------------------------
@@ -170,18 +304,63 @@ def poses_for_puppet(scene, puppet_id: str) -> List:
     return result
 
 
-def member_slot_id(obj, puppet_item=None, scene=None) -> str:
-    """Derive a stable member slot identifier matching pose_props.PuppetTransform.slot_id."""
+def _pose_object_rows(scene) -> Dict[str, str]:
+    """Return ``{object_name: outliner item_id}`` matching ``pose_library_panel._object_rows``."""
+    if scene is None:
+        return {}
+    try:
+        from ..panels import pose_library_panel
+        fn = getattr(pose_library_panel, "_object_rows", None)
+        if fn is not None:
+            return dict(fn(scene))
+    except Exception:
+        pass
+    rows: Dict[str, str] = {}
+    for it in getattr(scene, "outliner_items", ()):
+        if not it.object_name or "_ref_" in it.item_id or it.item_type == "PUPPET":
+            continue
+        if it.object_name not in rows or it.item_type == "DOMAIN":
+            rows[it.object_name] = it.item_id
+    return rows
+
+
+def member_slot_id(
+    obj,
+    puppet_item=None,
+    scene=None,
+    index: Optional[int] = None,
+    rows: Optional[Dict[str, str]] = None,
+) -> str:
+    """Derive a stable member slot identifier matching ``pose_library_panel.member_slot_id``.
+
+    Produces ``"<puppet_id>:<outliner_item_id>"`` (or ``"<puppet_id>:#<index>"`` when
+    no outliner row exists), identical to what pose capture stores on ``PuppetTransform.slot_id``.
+    """
     if obj is None:
         return ""
+    puppet_id = puppet_item.item_id if puppet_item is not None else ""
+    if rows is None and scene is not None:
+        rows = _pose_object_rows(scene)
+    if puppet_id:
+        try:
+            from ..panels import pose_library_panel
+            fn = getattr(pose_library_panel, "member_slot_id", None)
+            if fn is not None:
+                return str(fn(puppet_id, obj.name, 0 if index is None else int(index), rows))
+        except Exception:
+            pass
+        item_id = (rows or {}).get(obj.name)
+        if item_id:
+            return f"{puppet_id}:{item_id}"
+        return f"{puppet_id}:#{0 if index is None else int(index)}"
+
+    # Fallback when called without puppet_item context.
+    if rows and obj.name in rows:
+        return rows[obj.name]
     for key in ("pb_slot_id", "domain_id", "pb_morphset", "pb_hetero_id"):
         val = obj.get(key)
         if isinstance(val, str) and val:
             return val
-    if scene is not None:
-        for item in getattr(scene, "outliner_items", ()):
-            if item.object_name == obj.name and item.item_type in ("DOMAIN", "CHAIN", "HETERO", "MORPHSET"):
-                return item.item_id
     return obj.name
 
 
@@ -214,37 +393,110 @@ def _resolve_morphset_display_objects(scene, root_obj) -> List:
     return resolved
 
 
+def _sim_hidden_originals_map(scene) -> Dict[str, dict]:
+    """Return ``{object_name: record}`` for templates currently hidden BY the simulation."""
+    if scene is None:
+        return {}
+    s = getattr(scene, "pb_agent_sim", None)
+    raw = getattr(s, "hidden_originals_json", "") if s is not None else ""
+    if not raw:
+        return {}
+    try:
+        records = json.loads(raw)
+    except (ValueError, TypeError):
+        return {}
+    out: Dict[str, dict] = {}
+    if isinstance(records, list):
+        for rec in records:
+            if isinstance(rec, dict) and rec.get("name"):
+                out[str(rec["name"])] = rec
+    return out
+
+
 @contextmanager
-def temporary_unhide(context, objects: Iterable):
-    """Temporarily make ``objects`` visible in viewport/view_layer for depsgraph evaluation."""
-    view_layer = context.view_layer
+def temporary_unhide(context, objects: Iterable, *, sim_hidden_only: bool = True):
+    """Temporarily restore simulation-hidden objects for depsgraph evaluation.
+
+    When ``sim_hidden_only=True`` (the default), ONLY objects recorded in
+    ``scene.pb_agent_sim.hidden_originals_json`` (i.e., hidden BY a previous
+    simulation bake) are temporarily restored to their pre-simulation authored
+    visibility. User-hidden chains, ligands, and inactive morph alternatives
+    stay hidden so they never leak into baked copies.
+    """
+    scene = context.scene
+    active_vl = context.view_layer
+    sim_hidden = _sim_hidden_originals_map(scene) if sim_hidden_only else {}
+
     saved = []
     seen = set()
+    touched_vls = set()
+
     for obj in objects:
         if obj is None or obj.name in seen:
             continue
         seen.add(obj.name)
-        in_vl = obj.name in view_layer.objects
-        was_hide_vp = bool(obj.hide_viewport)
-        was_hide_get = bool(obj.hide_get(view_layer=view_layer)) if in_vl else False
-        saved.append((obj, in_vl, was_hide_vp, was_hide_get))
-        if was_hide_vp:
-            obj.hide_viewport = False
-        if in_vl and was_hide_get:
-            obj.hide_set(False, view_layer=view_layer)
+
+        if sim_hidden_only:
+            rec = sim_hidden.get(obj.name)
+            if rec is None:
+                # Never unhide objects that were hidden by the user!
+                continue
+            target_vl_name = rec.get("view_layer", "")
+            vl = scene.view_layers.get(target_vl_name) if target_vl_name else active_vl
+            if vl is None:
+                vl = active_vl
+            # Also handle the active view layer if different.
+            vls_to_touch = [vl]
+            if active_vl is not None and active_vl != vl:
+                vls_to_touch.append(active_vl)
+
+            cur_hide_vp = bool(obj.hide_viewport)
+            orig_hide_get = bool(rec.get("hide_get", False))
+
+            # _hide_originals only mutates view-layer hide_set (and hide_render), NEVER
+            # obj.hide_viewport. Never unhide an object whose hide_viewport is True!
+            if cur_hide_vp:
+                continue
+
+            vl_states = []
+            for v in vls_to_touch:
+                if v is None:
+                    continue
+                in_vl = obj.name in v.objects
+                cur_hg = bool(obj.hide_get(view_layer=v)) if in_vl else False
+                vl_states.append((v, in_vl, cur_hg))
+                if in_vl and cur_hg != orig_hide_get:
+                    obj.hide_set(orig_hide_get, view_layer=v)
+                    touched_vls.add(v.name)
+
+            saved.append((obj, cur_hide_vp, vl_states))
+        else:
+            in_vl = active_vl is not None and obj.name in active_vl.objects
+            was_hide_vp = bool(obj.hide_viewport)
+            was_hide_get = bool(obj.hide_get(view_layer=active_vl)) if in_vl else False
+            saved.append((obj, was_hide_vp, [(active_vl, in_vl, was_hide_get)]))
+            if was_hide_vp:
+                obj.hide_viewport = False
+            if in_vl and was_hide_get:
+                obj.hide_set(False, view_layer=active_vl)
+                touched_vls.add(active_vl.name)
+
     try:
-        view_layer.update()
+        if active_vl is not None:
+            active_vl.update()
         yield
     finally:
-        for obj, in_vl, was_hide_vp, was_hide_get in saved:
+        for obj, prev_hide_vp, vl_states in saved:
             try:
-                obj.hide_viewport = was_hide_vp
-                if in_vl and obj.name in view_layer.objects:
-                    obj.hide_set(was_hide_get, view_layer=view_layer)
+                obj.hide_viewport = prev_hide_vp
+                for v, in_vl, prev_hg in vl_states:
+                    if v is not None and in_vl and obj.name in v.objects:
+                        obj.hide_set(prev_hg, view_layer=v)
             except ReferenceError:
                 pass
         try:
-            view_layer.update()
+            if active_vl is not None:
+                active_vl.update()
         except Exception:
             pass
 
@@ -357,8 +609,9 @@ def snapshot_evaluated_members(
 
     owners = set(owner_to_member_idx.keys())
     geom_cache: Dict[Tuple[str, int], Tuple[Optional[object], Optional[Tuple[np.ndarray, np.ndarray]], bool]] = {}
+    view_layer = context.view_layer
 
-    with temporary_unhide(context, list(member_objects) + list(all_owner_objects)):
+    with temporary_unhide(context, list(member_objects) + list(all_owner_objects), sim_hidden_only=True):
         dg = context.evaluated_depsgraph_get()
         member_inv_world = [m.matrix_world.inverted() for m in member_objects]
 
@@ -368,6 +621,12 @@ def snapshot_evaluated_members(
                 continue
             owner = instance.parent.original if instance.is_instance else obj.original
             if owner.name not in owners:
+                continue
+            # Double-check owner authored visibility in the active view layer.
+            try:
+                if view_layer is not None and not owner.visible_get(view_layer=view_layer):
+                    continue
+            except RuntimeError:
                 continue
 
             m_idx = owner_to_member_idx[owner.name]
@@ -382,6 +641,7 @@ def snapshot_evaluated_members(
                         frozen = obj.data.copy()
                         frozen.name = f".PB_SimPC_{uuid.uuid4().hex[:6]}"
                         frozen[FROZEN_TAG] = True
+                        _sanitize_frozen_materials(frozen)
                         frozen_datablocks.append(frozen)
                         is_pc = True
                 elif obj.type == "MESH":
@@ -390,6 +650,7 @@ def snapshot_evaluated_members(
                         frozen = obj.data.copy()
                         frozen.name = f".PB_SimMesh_{uuid.uuid4().hex[:6]}"
                         frozen[FROZEN_TAG] = True
+                        _sanitize_frozen_materials(frozen)
                         frozen_datablocks.append(frozen)
                 else:
                     try:
@@ -402,6 +663,7 @@ def snapshot_evaluated_members(
                         if len(conv.vertices) > 0:
                             conv.name = f".PB_SimConv_{uuid.uuid4().hex[:6]}"
                             conv[FROZEN_TAG] = True
+                            _sanitize_frozen_materials(conv)
                             frozen_datablocks.append(conv)
                             local_pts = _extract_mesh_points(conv)
                             frozen = conv
@@ -426,16 +688,31 @@ def snapshot_evaluated_members(
             pts_chunks[m_idx].append(pts_in_member[finite])
             rad_chunks[m_idx].append(radii[finite] * scale_est)
 
-            # Preserve OBJECT-linked material slots verbatim (Illustration shaders intact!).
+            # Preserve OBJECT-linked material slots using persistent original material IDs
+            # (never evaluated depsgraph IDs, which vanish on save/reopen!).
             obj_slots = []
             for slot_idx, slot in enumerate(obj.material_slots):
                 if slot.link == "OBJECT":
-                    obj_slots.append((slot_idx, slot.material))
+                    orig_mat = resolve_original_material(slot.material)
+                    obj_slots.append((slot_idx, orig_mat))
+
+            piece_data = frozen
+            piece_local = local_in_member
+            if _has_shear(local_in_member):
+                # Assigning a sheared matrix to an object decomposes and drops shear;
+                # bake the affine transform into a private copy so visuals match physics.
+                piece_data = _bake_transform_into_datablock(frozen, local_in_member, frozen_datablocks)
+                piece_local = Matrix.Identity(4)
+
+            if obj_slots and hasattr(piece_data, "materials"):
+                max_slot = max(idx for idx, _m in obj_slots)
+                while len(piece_data.materials) <= max_slot:
+                    piece_data.materials.append(None)
 
             pieces_per_member[m_idx].append(
                 FrozenPiece(
-                    data=frozen,
-                    local_in_member=local_in_member,
+                    data=piece_data,
+                    local_in_member=piece_local,
                     object_material_slots=obj_slots,
                     is_pointcloud=is_pc,
                     source_name=owner.name,
@@ -564,7 +841,11 @@ def cluster_points_to_beads(
         return np.zeros((1, 3), dtype=np.float64), 0.5, 1.5
 
     hydro = compute_hydro_radius_nm(pts, radii_nm)
-    span_vec = pts.max(axis=0) - pts.min(axis=0)
+    if radii_nm is not None and len(radii_nm) == len(pts):
+        r_col = np.asarray(radii_nm, dtype=np.float64).reshape(-1, 1)
+        span_vec = (pts + r_col).max(axis=0) - (pts - r_col).min(axis=0)
+    else:
+        span_vec = pts.max(axis=0) - pts.min(axis=0)
     span_nm = float(np.linalg.norm(span_vec))
 
     if bead_radius_nm is None:
@@ -619,20 +900,138 @@ def _rigid_decompose(mat: Matrix) -> Tuple[Tuple[float, float, float],
     )
 
 
-def _match_member_transform(pose, puppet_id: str, obj_name: str, slot_id: str):
-    """Find the non-controller PuppetTransform matching a puppet member (slot_id first)."""
-    by_slot = None
+def _match_member_transform(
+    pose,
+    puppet_id: str,
+    obj_name: str,
+    slot_id: str,
+    index: Optional[int] = None,
+    scene=None,
+    by_id: Optional[Dict[str, object]] = None,
+):
+    """Find the non-controller PuppetTransform matching a puppet member.
+
+    Matches in priority order:
+    1. Exact ``slot_id`` (``puppet_id:item_id`` or ``puppet_id:#index``) matching
+       ``pose_library_panel.member_slot_id``.
+    2. Index fallback slot ``puppet_id:#index``.
+    3. Bare item_id match (legacy custom slot without ``puppet_id:`` prefix).
+    4. Outliner-resolved live object match (survives object renames when slot_id points
+       to the outliner row whose current ``object_name`` equals ``obj_name``).
+    5. Legacy ``object_name`` match.
+    """
+    if pose is None:
+        return None
+    bare_slot = slot_id.split(":", 1)[1] if ":" in slot_id else slot_id
+    idx_slot = f"{puppet_id}:#{int(index)}" if (puppet_id and index is not None) else ""
+
+    by_exact_slot = None
+    by_idx_slot = None
+    by_bare_slot = None
+    by_resolved_obj = None
     by_name = None
+
     for t in pose.transforms:
         if t.puppet_id != puppet_id or getattr(t, "is_controller", False):
             continue
         t_slot = getattr(t, "slot_id", "") or ""
         if slot_id and t_slot and t_slot == slot_id:
-            by_slot = t
+            by_exact_slot = t
             break
+        if idx_slot and t_slot and t_slot == idx_slot and by_idx_slot is None:
+            by_idx_slot = t
+        if bare_slot and t_slot and t_slot == bare_slot and by_bare_slot is None:
+            by_bare_slot = t
         if t.object_name == obj_name and by_name is None:
             by_name = t
-    return by_slot if by_slot is not None else by_name
+        if by_resolved_obj is None and scene is not None and t_slot and ":" in t_slot:
+            t_item = t_slot.split(":", 1)[1]
+            if t_item and t_item != "controller" and not t_item.startswith("#"):
+                row = (by_id or {}).get(t_item)
+                if row is not None and getattr(row, "object_name", "") == obj_name:
+                    by_resolved_obj = t
+
+    for cand in (by_exact_slot, by_idx_slot, by_bare_slot, by_resolved_obj, by_name):
+        if cand is not None:
+            return cand
+    return None
+
+
+def _build_articulated_bead_data(
+    members: Sequence[MemberSnapshot],
+    pose_member_transforms: Sequence[Sequence[Tuple[Tuple[float, float, float],
+                                                    Tuple[float, float, float, float],
+                                                    Tuple[float, float, float]]]],
+) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], List[np.ndarray], List[np.ndarray]]:
+    """Build articulated rigid-member bead data matching Blender's baked member F-curves.
+
+    Returns ``(bead_member_index, member_local_beads, member_pose_loc_nm, member_pose_quat_wxyz)``.
+    If any bead-bearing member changes scale across poses, returns ``(None, None, [], [])``
+    so the engine falls back cleanly to per-pose ``beads_per_pose``.
+    """
+    n_members = len(members)
+    n_poses = len(pose_member_transforms)
+    if n_members == 0 or n_poses == 0:
+        return None, None, [], []
+
+    # Verify scale constancy across poses for every member that owns beads.
+    scale0_by_member: List[np.ndarray] = []
+    for m_idx, m in enumerate(members):
+        s0 = np.array(pose_member_transforms[0][m_idx][2], dtype=np.float64)
+        scale0_by_member.append(s0)
+        if len(m.beads_in_member_nm) == 0:
+            continue
+        for p_idx in range(1, n_poses):
+            sp = np.array(pose_member_transforms[p_idx][m_idx][2], dtype=np.float64)
+            if float(np.max(np.abs(sp - s0))) > 1e-4:
+                return None, None, [], []
+
+    bead_m_chunks: List[np.ndarray] = []
+    local_bead_chunks: List[np.ndarray] = []
+    for m_idx, m in enumerate(members):
+        n_b = len(m.beads_in_member_nm)
+        if n_b == 0:
+            continue
+        bead_m_chunks.append(np.full(n_b, m_idx, dtype=np.int32))
+        # Fold constant member scale s0 into local bead coords so R(q) @ b_loc + t_loc
+        # matches Blender's T(t_loc) @ R(q) @ S(s0) @ b_raw identically at every blend u.
+        local_bead_chunks.append(
+            np.asarray(m.beads_in_member_nm, dtype=np.float64) * scale0_by_member[m_idx][None, :]
+        )
+
+    if not bead_m_chunks:
+        return None, None, [], []
+
+    bead_member_index = np.concatenate(bead_m_chunks, axis=0).astype(np.int32)
+    member_local_beads = np.concatenate(local_bead_chunks, axis=0).astype(np.float64)
+
+    member_pose_loc_nm: List[np.ndarray] = []
+    member_pose_quat_wxyz: List[np.ndarray] = []
+    for p_idx in range(n_poses):
+        locs = np.empty((n_members, 3), dtype=np.float64)
+        quats = np.empty((n_members, 4), dtype=np.float64)
+        for m_idx in range(n_members):
+            loc_bu, quat_wxyz, _sc = pose_member_transforms[p_idx][m_idx]
+            locs[m_idx] = (
+                float(loc_bu[0]) * NM_PER_BU,
+                float(loc_bu[1]) * NM_PER_BU,
+                float(loc_bu[2]) * NM_PER_BU,
+            )
+            q_arr = np.array(quat_wxyz, dtype=np.float64)
+            qn = float(np.linalg.norm(q_arr))
+            quats[m_idx] = q_arr / qn if qn > 1e-12 else np.array([1.0, 0.0, 0.0, 0.0])
+        member_pose_loc_nm.append(locs)
+        member_pose_quat_wxyz.append(quats)
+
+    return bead_member_index, member_local_beads, member_pose_loc_nm, member_pose_quat_wxyz
+
+
+def _matrices_close(a: Matrix, b: Matrix, tol: float = 1e-4) -> bool:
+    for r in range(4):
+        for c in range(4):
+            if abs(a[r][c] - b[r][c]) > tol:
+                return False
+    return True
 
 
 def _transform_points_bu_to_nm(pts_bu: np.ndarray, mat_bu: Matrix) -> np.ndarray:
@@ -671,6 +1070,18 @@ def build_puppet_shape(
     if not member_objs:
         raise ValueError(f"Puppet '{name}' has no drawable member objects.")
 
+    # Track raw member indices matching pose_library_panel.capture_puppet ordering.
+    raw_idx_by_name: Dict[str, int] = {}
+    try:
+        from ..utils.chain_utils import get_puppet_member_objects
+        from ..utils.scene_manager import ProteinBlenderScene
+        sm = ProteinBlenderScene.get_instance()
+        for r_idx, r_obj in enumerate(get_puppet_member_objects(scene, sm, puppet_item)):
+            if r_obj is not None and r_obj.name not in raw_idx_by_name:
+                raw_idx_by_name[r_obj.name] = r_idx
+    except Exception:
+        pass
+
     pieces_per_member, pts_per_member_bu, rad_per_member_bu, frozen_dbs = snapshot_evaluated_members(
         context, member_objs, owner_to_member_idx, all_owners
     )
@@ -679,6 +1090,7 @@ def build_puppet_shape(
         ctrl_world = ctrl.matrix_world.copy() if ctrl is not None else Matrix.Identity(4)
         ctrl_inv = ctrl_world.inverted()
         ctrl_rot_4x4 = ctrl_world.to_quaternion().normalized().to_matrix().to_4x4()
+        ctrl_world_rigid = Matrix.Translation(ctrl_world.to_translation()) @ ctrl_rot_4x4
 
         # Compute evaluated centroid of the puppet in world space at snapshot time.
         world_pts_list = []
@@ -689,34 +1101,38 @@ def build_puppet_shape(
             snapshot_rels.append(rel)
             if len(pts_per_member_bu[idx]) > 0:
                 m = np.array(obj.matrix_world, dtype=np.float64)
-                w_pts = pts_per_member_bu[idx] @ m[:3, :3].T + m[:3, 3]
+                linear = m[:3, :3]
+                w_pts = pts_per_member_bu[idx] @ linear.T + m[:3, 3]
+                # Scale member-frame PointCloud radii by the member-to-world mean scale factor.
+                m_scale = float(np.linalg.norm(linear, axis=1).mean())
                 world_pts_list.append(w_pts)
-                world_rad_list.append(rad_per_member_bu[idx])
+                world_rad_list.append(rad_per_member_bu[idx] * m_scale)
 
-        if world_pts_list:
-            all_world_bu = np.concatenate(world_pts_list, axis=0)
-            all_rad_bu = np.concatenate(world_rad_list, axis=0)
-            centroid_world_bu = Vector(all_world_bu.mean(axis=0))
-        else:
-            all_world_bu = np.zeros((0, 3), dtype=np.float64)
-            all_rad_bu = np.zeros((0,), dtype=np.float64)
-            centroid_world_bu = ctrl_world.to_translation().copy()
+        if not world_pts_list or not any(pieces_per_member):
+            raise ValueError(
+                f"Puppet '{name}' evaluated to empty geometry "
+                f"(all members are hidden or have no drawable vertices/points)."
+            )
+
+        all_world_bu = np.concatenate(world_pts_list, axis=0)
+        all_rad_bu = np.concatenate(world_rad_list, axis=0)
+        centroid_world_bu = Vector(all_world_bu.mean(axis=0))
 
         # Centered, unscaled root frame aligned with the controller's rotation.
         root_world_0 = Matrix.Translation(centroid_world_bu) @ ctrl_rot_4x4
-        root_to_ctrl = root_world_0.inverted() @ ctrl_world
+        root_world_0_inv = root_world_0.inverted()
+        root_to_ctrl = root_world_0_inv @ ctrl_world
+        root_to_ctrl_rigid = root_world_0_inv @ ctrl_world_rigid
 
         # Evaluate overall span & bead budget on snapshot pose in centered root frame (nm).
-        root_inv_np = np.array(root_world_0.inverted(), dtype=np.float64)
-        if len(all_world_bu) > 0:
-            all_root_nm = (all_world_bu @ root_inv_np[:3, :3].T + root_inv_np[:3, 3]) * NM_PER_BU
-            all_rad_nm = all_rad_bu * NM_PER_BU
-        else:
-            all_root_nm = np.zeros((1, 3), dtype=np.float64)
-            all_rad_nm = np.zeros((1,), dtype=np.float64)
+        root_inv_np = np.array(root_world_0_inv, dtype=np.float64)
+        all_root_nm = (all_world_bu @ root_inv_np[:3, :3].T + root_inv_np[:3, 3]) * NM_PER_BU
+        all_rad_nm = all_rad_bu * NM_PER_BU
 
         hydro_radius_nm = compute_hydro_radius_nm(all_root_nm, all_rad_nm)
-        span_nm = float(np.linalg.norm(all_root_nm.max(axis=0) - all_root_nm.min(axis=0)))
+        rad_col = all_rad_nm.reshape(-1, 1)
+        span_vec = (all_root_nm + rad_col).max(axis=0) - (all_root_nm - rad_col).min(axis=0)
+        span_nm = float(np.linalg.norm(span_vec))
         if span_nm < SMALL_PROTEIN_SPAN_NM:
             bead_radius_nm = max(0.28, min(0.55, span_nm * 0.16))
         else:
@@ -730,22 +1146,32 @@ def build_puppet_shape(
         total_pts = max(1, sum(member_counts))
         non_empty_members = [i for i, c in enumerate(member_counts) if c > 0]
         if not non_empty_members:
-            per_member_k = [1 if i == 0 else 0 for i in range(len(member_objs))]
-        else:
-            budget = max(total_target_k, len(non_empty_members))
-            per_member_k = [0] * len(member_objs)
-            for i in non_empty_members:
-                per_member_k[i] = max(1, int(round(budget * (member_counts[i] / total_pts))))
-            # Trim excess gently while keeping at least 1 bead per non-empty member.
-            while sum(per_member_k) > max(24, len(non_empty_members)):
-                largest = max(non_empty_members, key=lambda idx: per_member_k[idx])
-                if per_member_k[largest] <= 1:
-                    break
-                per_member_k[largest] -= 1
+            raise ValueError(f"Puppet '{name}' has no non-empty evaluated members.")
+
+        budget = max(total_target_k, len(non_empty_members))
+        per_member_k = [0] * len(member_objs)
+        for i in non_empty_members:
+            per_member_k[i] = max(1, int(round(budget * (member_counts[i] / total_pts))))
+        # Trim excess gently while keeping at least 1 bead per non-empty member.
+        while sum(per_member_k) > max(24, len(non_empty_members)):
+            largest = max(non_empty_members, key=lambda idx: per_member_k[idx])
+            if per_member_k[largest] <= 1:
+                break
+            per_member_k[largest] -= 1
+
+        pose_rows = _pose_object_rows(scene)
+        by_id_rows = {
+            it.item_id: it
+            for it in getattr(scene, "outliner_items", ())
+            if "_ref_" not in it.item_id
+        }
 
         members: List[MemberSnapshot] = []
         for idx, obj in enumerate(member_objs):
-            slot = member_slot_id(obj, puppet_item=puppet_item, scene=scene)
+            r_idx = raw_idx_by_name.get(obj.name, idx)
+            slot = member_slot_id(
+                obj, puppet_item=puppet_item, scene=scene, index=r_idx, rows=pose_rows
+            )
             pts_nm = pts_per_member_bu[idx] * NM_PER_BU
             k_m = per_member_k[idx]
             if k_m > 0 and len(pts_nm) > 0:
@@ -756,8 +1182,6 @@ def build_puppet_shape(
                     bead_radius_nm=bead_radius_nm,
                     inset_small=(span_nm < SMALL_PROTEIN_SPAN_NM),
                 )
-            elif k_m > 0:
-                beads_m = np.zeros((1, 3), dtype=np.float64)
             else:
                 beads_m = np.zeros((0, 3), dtype=np.float64)
 
@@ -771,6 +1195,7 @@ def build_puppet_shape(
                     local_radii_bu=rad_per_member_bu[idx],
                     beads_in_member_nm=beads_m,
                     snapshot_rel_to_ctrl=snapshot_rels[idx],
+                    raw_index=r_idx,
                 )
             )
 
@@ -785,29 +1210,117 @@ def build_puppet_shape(
             # Synthesize a single default pose from the live snapshot state.
             uid_list = [""]
 
-        pose_member_transforms = []
-        beads_per_pose: List[np.ndarray] = []
+        shape_warnings: List[str] = []
+        raw_mats_per_pose: List[List[Matrix]] = []
 
         for uid in uid_list:
             pose = find_pose_by_uid(scene, uid) if uid else None
-            member_tf_list = []
-            pose_bead_chunks = []
+            pose_pids = (
+                [p for p in (pose.puppet_ids or "").split(",") if p]
+                if pose is not None
+                else []
+            )
+            mats_for_pose: List[Matrix] = []
             for m in members:
                 if pose is not None:
-                    t = _match_member_transform(pose, puppet_id, m.object_name, m.slot_id)
-                    rel_to_ctrl = _pose_transform_matrix(t) if t is not None else m.snapshot_rel_to_ctrl
+                    t = _match_member_transform(
+                        pose,
+                        puppet_id,
+                        m.object_name,
+                        m.slot_id,
+                        index=m.raw_index,
+                        scene=scene,
+                        by_id=by_id_rows,
+                    )
+                    if t is not None:
+                        rel_to_ctrl = _pose_transform_matrix(t)
+                    else:
+                        rel_to_ctrl = m.snapshot_rel_to_ctrl
+                        if puppet_id in pose_pids:
+                            msg = (
+                                f"Pose '{pose.name}' ({pose.uid}): could not match member "
+                                f"'{m.object_name}' (slot '{m.slot_id}') of puppet '{name}'; "
+                                f"using live snapshot transform."
+                            )
+                            logger.warning(msg)
+                            shape_warnings.append(msg)
                 else:
                     rel_to_ctrl = m.snapshot_rel_to_ctrl
-                mat_in_root = root_to_ctrl @ rel_to_ctrl
-                member_tf_list.append(_rigid_decompose(mat_in_root))
+                mats_for_pose.append(root_to_ctrl @ rel_to_ctrl)
+            raw_mats_per_pose.append(mats_for_pose)
+
+        # If a member's mat_in_root itself has consistent shear (e.g. non-uniformly
+        # scaled controller + rotated member), bake the residual shear into private
+        # piece copies and local beads so visuals and physics match identically.
+        for m_idx, m in enumerate(members):
+            mat0 = raw_mats_per_pose[0][m_idx]
+            if not _has_shear(mat0):
+                continue
+            trs0 = _trs_matrix(*_rigid_decompose(mat0))
+            residual = trs0.inverted() @ mat0
+            same_residual = True
+            for p_idx in range(1, len(raw_mats_per_pose)):
+                mp = raw_mats_per_pose[p_idx][m_idx]
+                trsp = _trs_matrix(*_rigid_decompose(mp))
+                res_p = trsp.inverted() @ mp
+                if not _matrices_close(residual, res_p, tol=1e-3):
+                    same_residual = False
+                    break
+            if same_residual:
+                res_inv = residual.inverted()
+                for p_idx in range(len(raw_mats_per_pose)):
+                    raw_mats_per_pose[p_idx][m_idx] = raw_mats_per_pose[p_idx][m_idx] @ res_inv
+                new_pieces: List[FrozenPiece] = []
+                for piece in m.pieces:
+                    comb = residual @ piece.local_in_member
+                    baked_db = _bake_transform_into_datablock(piece.data, comb, frozen_dbs)
+                    if piece.object_material_slots and hasattr(baked_db, "materials"):
+                        max_slot = max(idx for idx, _mat in piece.object_material_slots)
+                        while len(baked_db.materials) <= max_slot:
+                            baked_db.materials.append(None)
+                    new_pieces.append(
+                        FrozenPiece(
+                            data=baked_db,
+                            local_in_member=Matrix.Identity(4),
+                            object_material_slots=piece.object_material_slots,
+                            is_pointcloud=piece.is_pointcloud,
+                            source_name=piece.source_name,
+                        )
+                    )
+                m.pieces = new_pieces
+                res_np = np.array(residual, dtype=np.float64)
+                res_lin = res_np[:3, :3]
+                res_scale = float(np.linalg.norm(res_lin, axis=1).mean())
+                if len(m.local_points_bu) > 0:
+                    m.local_points_bu = m.local_points_bu @ res_lin.T + res_np[:3, 3]
+                if len(m.local_radii_bu) > 0:
+                    m.local_radii_bu = m.local_radii_bu * res_scale
                 if len(m.beads_in_member_nm) > 0:
-                    pose_bead_chunks.append(_transform_points_nm(m.beads_in_member_nm, mat_in_root))
+                    m.beads_in_member_nm = _transform_points_nm(m.beads_in_member_nm, residual)
+
+        pose_member_transforms = []
+        beads_per_pose: List[np.ndarray] = []
+
+        for p_idx in range(len(uid_list)):
+            member_tf_list = []
+            pose_bead_chunks = []
+            for m_idx, m in enumerate(members):
+                mat_in_root = raw_mats_per_pose[p_idx][m_idx]
+                tf = _rigid_decompose(mat_in_root)
+                member_tf_list.append(tf)
+                if len(m.beads_in_member_nm) > 0:
+                    # Transform beads using the exact TRS matrix written to Blender F-curves.
+                    trs_mat = _trs_matrix(*tf)
+                    pose_bead_chunks.append(_transform_points_nm(m.beads_in_member_nm, trs_mat))
 
             pose_member_transforms.append(member_tf_list)
-            if pose_bead_chunks:
-                beads_per_pose.append(np.concatenate(pose_bead_chunks, axis=0).astype(np.float64))
-            else:
-                beads_per_pose.append(np.zeros((1, 3), dtype=np.float64))
+            if not pose_bead_chunks:
+                raise ValueError(f"Puppet '{name}' produced no collision beads for pose index {p_idx}.")
+            beads_per_pose.append(np.concatenate(pose_bead_chunks, axis=0).astype(np.float64))
+
+        bead_m_idx, m_local_beads, m_pose_loc, m_pose_quat = _build_articulated_bead_data(
+            members, pose_member_transforms
+        )
 
         return PuppetShape(
             puppet_id=puppet_id,
@@ -821,6 +1334,12 @@ def build_puppet_shape(
             bead_radius_nm=float(bead_radius_nm),
             hydro_radius_nm=float(hydro_radius_nm),
             frozen_datablocks=frozen_dbs,
+            root_to_ctrl_rigid=root_to_ctrl_rigid,
+            bead_member_index=bead_m_idx,
+            member_local_beads=m_local_beads,
+            member_pose_loc_nm=m_pose_loc,
+            member_pose_quat_wxyz=m_pose_quat,
+            warnings=shape_warnings,
         )
     except Exception:
         release_frozen_datablocks(frozen_dbs)
@@ -839,7 +1358,7 @@ def build_split_product_shape(
     matches the parent substrate's world coordinates with zero geometry pop.
     """
     valid_indices = tuple(
-        i for i in member_indices if 0 <= int(i) < len(parent_shape.members)
+        int(i) for i in member_indices if 0 <= int(i) < len(parent_shape.members)
     )
     if not valid_indices:
         raise ValueError(f"Split product '{name}' has no valid member indices.")
@@ -851,24 +1370,25 @@ def build_split_product_shape(
     rad_in_parent_root_bu = []
     for sub_idx, orig_idx in enumerate(valid_indices):
         loc, quat, scale = parent_shape.pose_member_transforms[0][orig_idx]
-        m_mat = Matrix.Translation(Vector(loc)) @ Quaternion(quat).to_matrix().to_4x4()
-        s_mat = Matrix.Identity(4)
-        s_mat[0][0], s_mat[1][1], s_mat[2][2] = scale
-        m_mat = m_mat @ s_mat
+        m_mat = _trs_matrix(loc, quat, scale)
         m_snap = sub_members[sub_idx]
         if len(m_snap.local_points_bu) > 0:
             mat_np = np.array(m_mat, dtype=np.float64)
-            pts_in_parent_root_bu.append(m_snap.local_points_bu @ mat_np[:3, :3].T + mat_np[:3, 3])
-            rad_in_parent_root_bu.append(m_snap.local_radii_bu)
+            linear = mat_np[:3, :3]
+            pts_in_parent_root_bu.append(m_snap.local_points_bu @ linear.T + mat_np[:3, 3])
+            m_scale = float(np.linalg.norm(linear, axis=1).mean())
+            rad_in_parent_root_bu.append(m_snap.local_radii_bu * m_scale)
 
-    if pts_in_parent_root_bu:
-        all_pts_bu = np.concatenate(pts_in_parent_root_bu, axis=0)
-        all_rad_bu = np.concatenate(rad_in_parent_root_bu, axis=0)
-        sub_center_in_parent_bu = Vector(all_pts_bu.mean(axis=0))
-        hydro_nm = compute_hydro_radius_nm(all_pts_bu * NM_PER_BU, all_rad_bu * NM_PER_BU)
-    else:
-        sub_center_in_parent_bu = Vector((0.0, 0.0, 0.0))
-        hydro_nm = max(0.45, parent_shape.hydro_radius_nm * 0.7)
+    if not pts_in_parent_root_bu:
+        raise ValueError(
+            f"Split product '{name}' evaluated to empty geometry "
+            f"(selected members are hidden or have no drawable vertices/points)."
+        )
+
+    all_pts_bu = np.concatenate(pts_in_parent_root_bu, axis=0)
+    all_rad_bu = np.concatenate(rad_in_parent_root_bu, axis=0)
+    sub_center_in_parent_bu = Vector(all_pts_bu.mean(axis=0))
+    hydro_nm = compute_hydro_radius_nm(all_pts_bu * NM_PER_BU, all_rad_bu * NM_PER_BU)
 
     # Pure translation offset keeps product orientation identical to parent substrate root.
     offset_mat = Matrix.Translation(sub_center_in_parent_bu)
@@ -882,22 +1402,23 @@ def build_split_product_shape(
         bead_chunks = []
         for sub_idx, orig_idx in enumerate(valid_indices):
             loc, quat, scale = parent_shape.pose_member_transforms[pose_idx][orig_idx]
-            orig_mat = Matrix.Translation(Vector(loc)) @ Quaternion(quat).to_matrix().to_4x4()
-            s_mat = Matrix.Identity(4)
-            s_mat[0][0], s_mat[1][1], s_mat[2][2] = scale
-            orig_mat = orig_mat @ s_mat
+            orig_mat = _trs_matrix(loc, quat, scale)
 
             mat_in_sub_root = inv_offset @ orig_mat
-            member_tfs.append(_rigid_decompose(mat_in_sub_root))
+            tf = _rigid_decompose(mat_in_sub_root)
+            member_tfs.append(tf)
             m_snap = sub_members[sub_idx]
             if len(m_snap.beads_in_member_nm) > 0:
-                bead_chunks.append(_transform_points_nm(m_snap.beads_in_member_nm, mat_in_sub_root))
+                bead_chunks.append(_transform_points_nm(m_snap.beads_in_member_nm, _trs_matrix(*tf)))
 
         pose_member_transforms.append(member_tfs)
-        if bead_chunks:
-            beads_per_pose.append(np.concatenate(bead_chunks, axis=0).astype(np.float64))
-        else:
-            beads_per_pose.append(np.zeros((1, 3), dtype=np.float64))
+        if not bead_chunks:
+            raise ValueError(f"Split product '{name}' has no collision beads in pose index {pose_idx}.")
+        beads_per_pose.append(np.concatenate(bead_chunks, axis=0).astype(np.float64))
+
+    bead_m_idx, m_local_beads, m_pose_loc, m_pose_quat = _build_articulated_bead_data(
+        sub_members, pose_member_transforms
+    )
 
     return PuppetShape(
         puppet_id=parent_shape.puppet_id,
@@ -914,6 +1435,11 @@ def build_split_product_shape(
         source_member_indices=valid_indices,
         offset_from_source_root_bu=offset_mat,
         frozen_datablocks=[],  # owned by parent_shape
+        root_to_ctrl_rigid=inv_offset @ parent_shape.root_to_ctrl_rigid,
+        bead_member_index=bead_m_idx,
+        member_local_beads=m_local_beads,
+        member_pose_loc_nm=m_pose_loc,
+        member_pose_quat_wxyz=m_pose_quat,
     )
 
 
@@ -964,17 +1490,18 @@ def extract_pose_controller_relative(
                     quat = Quaternion(t.anchor_relative_rotation).normalized()
                     return (Matrix.Translation(loc) @ quat.to_matrix().to_4x4()).inverted()
 
-        # 3. Legacy fallback: reconstruct both controllers relative to their parent proteins.
+        # 3. Legacy fallback: reconstruct both controllers relative to their parent proteins
+        # using the unscaled rigid controller basis (matching apply_anchor_relative).
         w_a = _controller_world_from_pose(scene, pose, anchor_puppet_id)
         w_b = _controller_world_from_pose(scene, pose, partner_puppet_id)
         if w_a is not None and w_b is not None:
-            return w_a.inverted() @ w_b
+            return _rigid_matrix(w_a).inverted() @ _rigid_matrix(w_b)
 
-    # 4. Live viewport fallback.
+    # 4. Live viewport fallback (unscaled rigid controller basis).
     ctrl_a = find_puppet_controller(scene, anchor_puppet_id)
     ctrl_b = find_puppet_controller(scene, partner_puppet_id)
     if ctrl_a is not None and ctrl_b is not None:
-        return ctrl_a.matrix_world.inverted() @ ctrl_b.matrix_world
+        return _rigid_matrix(ctrl_a.matrix_world).inverted() @ _rigid_matrix(ctrl_b.matrix_world)
     return None
 
 
@@ -990,7 +1517,9 @@ def extract_root_relative_transform(
     )
     if rel_ctrl is None:
         return None
-    rel_root = anchor_shape.root_to_ctrl @ rel_ctrl @ partner_shape.root_to_ctrl.inverted()
+    a_r2c = _rigid_matrix(anchor_shape.root_to_ctrl)
+    p_r2c = _rigid_matrix(partner_shape.root_to_ctrl)
+    rel_root = a_r2c @ _rigid_matrix(rel_ctrl) @ p_r2c.inverted()
     loc, quat, _ = _rigid_decompose(rel_root)
     rel_pos_nm = (loc[0] * NM_PER_BU, loc[1] * NM_PER_BU, loc[2] * NM_PER_BU)
     if quat[0] < 0.0:
@@ -1015,6 +1544,278 @@ def _beads_for_pose_uid(shape: PuppetShape, pose_uid: str) -> np.ndarray:
     return shape.beads_per_pose[0]
 
 
+def _compute_interface_patch(
+    pts_a: np.ndarray,
+    pts_b: np.ndarray,
+    rel_pos_nm: Tuple[float, float, float],
+    rel_quat_wxyz: Tuple[float, float, float, float],
+    rad_a: Optional[np.ndarray] = None,
+    rad_b: Optional[np.ndarray] = None,
+) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray], np.ndarray]:
+    """Compute opposing contact midpoint in anchor & partner frames plus interface normal.
+
+    Returns ``(contact_in_a, contact_in_b, interface_normal_in_a, dist_matrix)``.
+    """
+    pos_arr = np.asarray(rel_pos_nm, dtype=np.float64)
+    pts_b_in_a = _quat_rotate_points(pts_b, rel_quat_wxyz) + pos_arr
+
+    if len(pts_a) == 0 or len(pts_b) == 0:
+        contact_in_a = 0.5 * pos_arr
+        q_inv = _quat_conj_tuple(rel_quat_wxyz)
+        contact_in_b = _quat_rotate_points((contact_in_a - pos_arr)[None, :], q_inv)[0]
+        return contact_in_a, contact_in_b, None, np.zeros((0, 0), dtype=np.float64)
+
+    diff = pts_a[:, None, :] - pts_b_in_a[None, :, :]
+    dist = np.linalg.norm(diff, axis=2)
+    eff_dist = dist
+    if rad_a is not None and rad_b is not None and len(rad_a) == len(pts_a) and len(rad_b) == len(pts_b):
+        eff_dist = dist - rad_a[:, None] - rad_b[None, :]
+
+    d_min = float(eff_dist.min())
+    cutoff = d_min + 0.65
+    ia, ib = np.where(eff_dist <= cutoff)
+    if len(ia) == 0:
+        flat_idx = int(np.argmin(eff_dist))
+        ia = np.array([flat_idx // eff_dist.shape[1]])
+        ib = np.array([flat_idx % eff_dist.shape[1]])
+    d_sel = eff_dist[ia, ib]
+    weights = np.exp(-((d_sel - d_min) / 0.35) ** 2)
+    weights /= max(float(weights.sum()), 1e-12)
+    mean_a = (pts_a[ia] * weights[:, None]).sum(axis=0)
+    mean_b_in_a = (pts_b_in_a[ib] * weights[:, None]).sum(axis=0)
+    contact_in_a = 0.5 * (mean_a + mean_b_in_a)
+
+    vec_a = mean_b_in_a - mean_a
+    vn = float(np.linalg.norm(vec_a))
+    normal_in_a = (vec_a / vn) if vn > 1e-5 else None
+
+    q_inv = _quat_conj_tuple(rel_quat_wxyz)
+    contact_in_b = _quat_rotate_points((contact_in_a - pos_arr)[None, :], q_inv)[0]
+    return contact_in_a, contact_in_b, normal_in_a, dist
+
+
+def compute_two_fold_flip_quat(
+    beads_a: np.ndarray,
+    beads_b: np.ndarray,
+    rel_pos_nm: Tuple[float, float, float],
+    rel_quat_wxyz: Tuple[float, float, float, float],
+    patch_anchor_nm: Tuple[float, float, float],
+    patch_partner_nm: Tuple[float, float, float],
+    interface_normal_in_a: Optional[np.ndarray] = None,
+    r_sum_nm: float = 1.0,
+    baseline_overlap_nm: float = 0.0,
+) -> Tuple[float, float, float, float]:
+    """Compute the true partner-local 2-fold C2 symmetry flip quaternion ``(w, x, y, z)``.
+
+    Uses partner principal axes (PCA), DNA-duplex / elongated-rod transverse dyad
+    candidates, and interface normal — scoring self-symmetry RMSD, anchor steric
+    compatibility, patch preservation, and dyad alignment. Never degenerates when
+    the contact patch sits near the partner centroid (e.g. EcoRV wrapping DNA).
+    """
+    pos_arr = np.asarray(rel_pos_nm, dtype=np.float64)
+    patch_a = np.asarray(patch_anchor_nm, dtype=np.float64)
+    patch_b = np.asarray(patch_partner_nm, dtype=np.float64)
+    q_inv = _quat_conj_tuple(rel_quat_wxyz)
+
+    def _canonical_unit(vec: np.ndarray) -> Optional[np.ndarray]:
+        n = float(np.linalg.norm(vec))
+        if n < 1e-6 or not np.isfinite(n):
+            return None
+        u = vec / n
+        k = int(np.argmax(np.abs(u)))
+        if u[k] < 0.0:
+            u = -u
+        return u
+
+    # Non-degenerate interface normal expressed in partner local frame.
+    n_in_b: Optional[np.ndarray] = None
+    if interface_normal_in_a is not None and float(np.linalg.norm(interface_normal_in_a)) > 1e-5:
+        v = _quat_rotate_points(np.asarray(interface_normal_in_a, dtype=np.float64)[None, :], q_inv)[0]
+        n_in_b = _canonical_unit(v)
+    if n_in_b is None and float(np.linalg.norm(pos_arr)) > 1e-4:
+        v = _quat_rotate_points(pos_arr[None, :], q_inv)[0]
+        n_in_b = _canonical_unit(v)
+    if n_in_b is None and float(np.linalg.norm(patch_b)) > 1e-4:
+        n_in_b = _canonical_unit(-patch_b)
+
+    # Partner principal axes (sorted descending by variance eigenvalue).
+    evals = np.array([1.0, 1.0, 1.0], dtype=np.float64)
+    evecs = np.eye(3, dtype=np.float64)
+    is_elongated = False
+    if len(beads_b) >= 3:
+        pts_c = beads_b - beads_b.mean(axis=0)
+        cov = (pts_c.T @ pts_c) / max(1, len(beads_b))
+        ev, ec = np.linalg.eigh(cov)
+        order = np.argsort(ev)[::-1]
+        evals = np.maximum(0.0, ev[order])
+        evecs = ec[:, order]
+        is_elongated = bool(evals[0] > 1.8 * max(float(evals[1]), 1e-9))
+
+    e0, e1, e2 = evecs[:, 0], evecs[:, 1], evecs[:, 2]
+
+    raw_candidates: List[np.ndarray] = [e0, e1, e2]
+    if n_in_b is not None:
+        raw_candidates.append(n_in_b)
+        for ek in (e0, e1, e2):
+            proj = n_in_b - float(np.dot(n_in_b, ek)) * ek
+            if float(np.linalg.norm(proj)) > 1e-3:
+                raw_candidates.append(proj)
+    if is_elongated:
+        # Sample transverse axes perpendicular to major helical axis e0.
+        for k in range(12):
+            theta = (k * math.pi) / 12.0
+            raw_candidates.append(math.cos(theta) * e1 + math.sin(theta) * e2)
+    if float(np.linalg.norm(patch_b)) > 0.25:
+        raw_candidates.append(-patch_b)
+
+    # Deduplicate canonical unit axes.
+    candidates: List[np.ndarray] = []
+    for cand in raw_candidates:
+        u = _canonical_unit(np.asarray(cand, dtype=np.float64))
+        if u is None:
+            continue
+        if any(abs(float(np.dot(u, prev))) > 0.9995 for prev in candidates):
+            continue
+        candidates.append(u)
+
+    if not candidates:
+        return (0.0, 0.0, 0.0, 1.0)
+
+    # Subsample large point clouds for fast candidate scoring while keeping full bead sets intact.
+    eval_a = _subsample_points(beads_a, max_points=120) if len(beads_a) > 120 else beads_a
+    eval_b = _subsample_points(beads_b, max_points=120) if len(beads_b) > 120 else beads_b
+
+    best_axis = candidates[0]
+    best_score = math.inf
+
+    for u in candidates:
+        q_flip = (0.0, float(u[0]), float(u[1]), float(u[2]))
+        q_rel_flip = _quat_mul_tuple(rel_quat_wxyz, q_flip)
+
+        # 1. Partner self-symmetry Chamfer RMSD under 180-deg flip about u.
+        self_rmsd = 0.0
+        if len(eval_b) > 1:
+            b_flip = _quat_rotate_points(eval_b, q_flip)
+            d_self = np.linalg.norm(eval_b[:, None, :] - b_flip[None, :, :], axis=2)
+            self_rmsd = float(np.sqrt(np.mean(np.min(d_self, axis=1) ** 2)))
+
+        # 2. Steric compatibility with anchor under flipped orientation.
+        excess_clash = 0.0
+        if len(eval_a) > 0 and len(eval_b) > 0:
+            b_flip_in_a = _quat_rotate_points(eval_b, q_rel_flip) + pos_arr
+            d_ab = np.linalg.norm(eval_a[:, None, :] - b_flip_in_a[None, :, :], axis=2)
+            raw_ov = np.maximum(0.0, float(r_sum_nm) - d_ab)
+            if raw_ov.size:
+                excess_clash = max(0.0, float(raw_ov.max()) - float(baseline_overlap_nm))
+
+        # 3. Interface patch shift under flip.
+        patch_flip_in_a = pos_arr + _quat_rotate_points(patch_b[None, :], q_rel_flip)[0]
+        patch_shift = float(np.linalg.norm(patch_flip_in_a - patch_a))
+
+        # 4. Alignment with interface normal.
+        align_pen = (1.0 - abs(float(np.dot(u, n_in_b)))) if n_in_b is not None else 0.0
+
+        # 5. For elongated rods/duplexes, penalize spinning along the long axis e0.
+        rod_pen = 0.5 * (float(np.dot(u, e0)) ** 2) if is_elongated else 0.0
+
+        score = 2.0 * self_rmsd + 2.0 * excess_clash + 1.0 * patch_shift + 0.5 * align_pen + rod_pen
+        if score < best_score:
+            best_score = score
+            best_axis = u
+
+    return (0.0, float(best_axis[0]), float(best_axis[1]), float(best_axis[2]))
+
+
+def compute_pair_baseline_overlap_nm(
+    anchor_shape: PuppetShape,
+    partner_shape: PuppetShape,
+    pose_uid: str,
+    rel_pos_nm: Tuple[float, float, float],
+    rel_quat_wxyz: Tuple[float, float, float, float],
+    flip_quat_wxyz: Optional[Tuple[float, float, float, float]] = None,
+) -> float:
+    """Compute scalar crystal bead overlap (nm) between ``anchor_shape`` and ``partner_shape``.
+
+    When ``flip_quat_wxyz`` is provided (e.g. for a 2-fold symmetric partner), returns
+    the maximum of the unflipped and flipped overlaps so neither orientation is falsely
+    blocked during tighter complex pose transitions (ES -> TS -> EP).
+    """
+    beads_a = _beads_for_pose_uid(anchor_shape, pose_uid)
+    beads_b = _beads_for_pose_uid(partner_shape, pose_uid)
+    if len(beads_a) == 0 or len(beads_b) == 0:
+        return 0.0
+
+    pos_arr = np.asarray(rel_pos_nm, dtype=np.float64)
+    r_sum = float(anchor_shape.bead_radius_nm + partner_shape.bead_radius_nm)
+
+    def _max_ov(q_wxyz: Tuple[float, float, float, float]) -> float:
+        b_in_a = _quat_rotate_points(beads_b, q_wxyz) + pos_arr
+        dist = np.linalg.norm(beads_a[:, None, :] - b_in_a[None, :, :], axis=2)
+        if dist.size == 0:
+            return 0.0
+        return float(max(0.0, float(np.max(r_sum - dist))))
+
+    ov = _max_ov(rel_quat_wxyz)
+    if flip_quat_wxyz is not None:
+        q_flipped = _quat_mul_tuple(rel_quat_wxyz, flip_quat_wxyz)
+        ov = max(ov, _max_ov(q_flipped))
+    return ov
+
+
+def score_dock_transform(
+    rel_pos_actual_nm: Tuple[float, float, float],
+    rel_quat_actual_wxyz: Tuple[float, float, float, float],
+    rel_pos_saved_nm: Tuple[float, float, float],
+    rel_quat_saved_wxyz: Tuple[float, float, float, float],
+    patch_partner_nm: Tuple[float, float, float],
+    two_fold_symmetry: bool = False,
+    flip_quat_wxyz: Optional[Tuple[float, float, float, float]] = None,
+) -> Tuple[float, float, bool]:
+    """Unified dock scorer matching ``engine._evaluate_dock_geometry`` bit-for-bit.
+
+    Returns ``(offset_nm, rotation_deg, matched_flipped)``.
+    Uses the saved interface patch and partner-local ``flip_quat_wxyz`` — never
+    arbitrary Cartesian X/Y/Z half-turns.
+    """
+    qa = Quaternion(rel_quat_actual_wxyz).normalized()
+    qs = Quaternion(rel_quat_saved_wxyz).normalized()
+
+    def _angle_deg(q1: Quaternion, q2: Quaternion) -> float:
+        dot = min(1.0, max(-1.0, abs(float(q1.dot(q2)))))
+        return math.degrees(2.0 * math.acos(dot))
+
+    best_ang = _angle_deg(qa, qs)
+    matched_flipped = False
+    q_target = qs
+
+    if two_fold_symmetry:
+        if flip_quat_wxyz is not None and Quaternion(flip_quat_wxyz).magnitude > 1e-6:
+            q_flip = Quaternion(flip_quat_wxyz).normalized()
+        else:
+            p_arr = np.asarray(patch_partner_nm, dtype=np.float64)
+            pn = float(np.linalg.norm(p_arr))
+            if pn > 1e-6:
+                ax = -p_arr / pn
+            else:
+                ax = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+            q_flip = Quaternion((0.0, float(ax[0]), float(ax[1]), float(ax[2]))).normalized()
+        qs_alt = (qs @ q_flip).normalized()
+        ang_alt = _angle_deg(qa, qs_alt)
+        if ang_alt < best_ang:
+            best_ang = ang_alt
+            matched_flipped = True
+            q_target = qs_alt
+
+    p_b = np.asarray(patch_partner_nm, dtype=np.float64)
+    q_target_t = (float(q_target.w), float(q_target.x), float(q_target.y), float(q_target.z))
+    q_actual_t = (float(qa.w), float(qa.x), float(qa.y), float(qa.z))
+
+    patch_target_in_a = np.asarray(rel_pos_saved_nm, dtype=np.float64) + _quat_rotate_points(p_b[None, :], q_target_t)[0]
+    patch_actual_in_a = np.asarray(rel_pos_actual_nm, dtype=np.float64) + _quat_rotate_points(p_b[None, :], q_actual_t)[0]
+    offset_nm = float(np.linalg.norm(patch_actual_in_a - patch_target_in_a))
+    return offset_nm, float(best_ang), matched_flipped
+
+
 def extract_dock_spec(
     scene,
     pose,
@@ -1027,8 +1828,9 @@ def extract_dock_spec(
     capture_rotation_deg: Optional[float] = None,
     two_fold_symmetry: Optional[bool] = None,
     ref_contact_ns: float = 1.0,
+    partner_pose_index: Optional[int] = None,
 ) -> DockSpec:
-    """Build an authoritative ``DockSpec`` with patches and cached crystal baseline overlaps.
+    """Build an authoritative ``DockSpec`` with patches, 2-fold dyad, and baseline overlaps.
 
     ``patch_anchor_nm`` and ``patch_partner_nm`` represent the SAME interface contact
     midpoint expressed in anchor root space and partner root space respectively, so at
@@ -1037,6 +1839,11 @@ def extract_dock_spec(
     pose_uid = pose.uid if pose is not None else ""
     rel = extract_root_relative_transform(scene, pose, anchor_shape, partner_shape)
     if rel is None:
+        if pose is not None:
+            logger.warning(
+                "Could not extract relative transform for dock pose '%s' (%s -> %s); using fallback.",
+                pose.name, anchor_shape.name, partner_shape.name,
+            )
         rel_pos_nm = (3.0, 0.0, 0.0)
         rel_quat_wxyz = (1.0, 0.0, 0.0, 0.0)
     else:
@@ -1061,38 +1868,50 @@ def extract_dock_spec(
     beads_a = _beads_for_pose_uid(anchor_shape, pose_uid)
     beads_b = _beads_for_pose_uid(partner_shape, pose_uid)
 
-    pos_arr = np.array(rel_pos_nm, dtype=np.float64)
-    beads_b_in_a = _quat_rotate_points(beads_b, rel_quat_wxyz) + pos_arr
-
-    # Pairwise bead distances (M_A, M_B) in nm.
-    diff = beads_a[:, None, :] - beads_b_in_a[None, :, :]
-    dist = np.linalg.norm(diff, axis=2)
+    contact_in_a, contact_in_b, normal_in_a, dist = _compute_interface_patch(
+        beads_a, beads_b, rel_pos_nm, rel_quat_wxyz
+    )
 
     r_sum = float(anchor_shape.bead_radius_nm + partner_shape.bead_radius_nm)
-    baseline_pair_overlap = np.maximum(0.0, r_sum - dist).astype(np.float64)
+    baseline_pair_overlap = (
+        np.maximum(0.0, r_sum - dist).astype(np.float64)
+        if dist.size
+        else np.zeros((len(beads_a), len(beads_b)), dtype=np.float64)
+    )
     baseline_overlap_nm = float(baseline_pair_overlap.max()) if baseline_pair_overlap.size else 0.0
 
-    # Closest opposing interface contact midpoint.
-    if dist.size > 0:
-        d_min = float(dist.min())
-        cutoff = d_min + 0.65
-        ia, ib = np.where(dist <= cutoff)
-        if len(ia) == 0:
-            flat_idx = int(np.argmin(dist))
-            ia = np.array([flat_idx // dist.shape[1]])
-            ib = np.array([flat_idx % dist.shape[1]])
-        d_sel = dist[ia, ib]
-        weights = np.exp(-((d_sel - d_min) / 0.35) ** 2)
-        weights /= max(float(weights.sum()), 1e-12)
-        mean_a = (beads_a[ia] * weights[:, None]).sum(axis=0)
-        mean_b_in_a = (beads_b_in_a[ib] * weights[:, None]).sum(axis=0)
-        contact_in_a = 0.5 * (mean_a + mean_b_in_a)
-    else:
-        contact_in_a = 0.5 * pos_arr
+    # Compute true partner-local 2-fold symmetry dyad quaternion (never degenerates near centroid).
+    flip_quat_wxyz = compute_two_fold_flip_quat(
+        beads_a,
+        beads_b,
+        rel_pos_nm,
+        rel_quat_wxyz,
+        tuple(float(v) for v in contact_in_a),
+        tuple(float(v) for v in contact_in_b),
+        interface_normal_in_a=normal_in_a,
+        r_sum_nm=r_sum,
+        baseline_overlap_nm=baseline_overlap_nm,
+    )
 
-    # Express exact same contact point in partner root frame.
-    q_inv = (rel_quat_wxyz[0], -rel_quat_wxyz[1], -rel_quat_wxyz[2], -rel_quat_wxyz[3])
-    contact_in_b = _quat_rotate_points((contact_in_a - pos_arr)[None, :], q_inv)[0]
+    # When 2-fold symmetry is enabled, include the flipped crystal contact in the
+    # per-pair overlap baseline so flipped binds settle without false clashes.
+    if tol_two_fold and len(beads_a) > 0 and len(beads_b) > 0:
+        pos_arr = np.asarray(rel_pos_nm, dtype=np.float64)
+        q_rel_flip = _quat_mul_tuple(rel_quat_wxyz, flip_quat_wxyz)
+        beads_b_flip_in_a = _quat_rotate_points(beads_b, q_rel_flip) + pos_arr
+        dist_flip = np.linalg.norm(beads_a[:, None, :] - beads_b_flip_in_a[None, :, :], axis=2)
+        ov_flip = np.maximum(0.0, r_sum - dist_flip).astype(np.float64)
+        baseline_pair_overlap = np.maximum(baseline_pair_overlap, ov_flip)
+        baseline_overlap_nm = float(baseline_pair_overlap.max()) if baseline_pair_overlap.size else 0.0
+
+    # Partner's saved conformation index matching pose.uid (or -1 if absent).
+    if partner_pose_index is None:
+        if pose_uid and pose_uid in partner_shape.pose_uids:
+            p_pose_idx = int(partner_shape.pose_uids.index(pose_uid))
+        else:
+            p_pose_idx = -1
+    else:
+        p_pose_idx = int(partner_pose_index)
 
     return DockSpec(
         pose_uid=pose_uid,
@@ -1109,6 +1928,9 @@ def extract_dock_spec(
         ref_contact_ns=float(ref_contact_ns),
         baseline_overlap_nm=baseline_overlap_nm,
         baseline_pair_overlap=baseline_pair_overlap,
+        flip_quat_wxyz=tuple(float(v) for v in flip_quat_wxyz),
+        has_flip_quat=True,
+        partner_pose_index=p_pose_idx,
     )
 
 
@@ -1117,6 +1939,7 @@ def rotation_error_deg(
     q_target_wxyz: Tuple[float, float, float, float],
     two_fold_symmetry: bool = False,
     axis_local: Optional[np.ndarray] = None,
+    flip_quat_wxyz: Optional[Tuple[float, float, float, float]] = None,
 ) -> float:
     """Full 3D rotation angle (degrees, including twist) between two unit quaternions."""
     qa = Quaternion(q_actual_wxyz).normalized()
@@ -1128,34 +1951,58 @@ def rotation_error_deg(
 
     err = _angle_deg(qa, qt)
     if two_fold_symmetry:
-        if axis_local is None or float(np.linalg.norm(axis_local)) < 1e-6:
-            # Check 180-degree flips about principal axes (palindromic duplex / C2 dimer).
-            for axis in ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (0.0, 0.0, 1.0)):
-                q_flip = qt @ Quaternion(Vector(axis), math.pi)
-                err = min(err, _angle_deg(qa, q_flip))
-        else:
+        if flip_quat_wxyz is not None and Quaternion(flip_quat_wxyz).magnitude > 1e-6:
+            q_flip = (qt @ Quaternion(flip_quat_wxyz).normalized()).normalized()
+            err = min(err, _angle_deg(qa, q_flip))
+        elif axis_local is not None and float(np.linalg.norm(axis_local)) >= 1e-6:
             ax = Vector(axis_local / float(np.linalg.norm(axis_local)))
-            q_flip = qt @ Quaternion(ax, math.pi)
+            q_flip = (qt @ Quaternion(ax, math.pi)).normalized()
+            err = min(err, _angle_deg(qa, q_flip))
+        else:
+            q_flip = (qt @ Quaternion(Vector((0.0, 0.0, 1.0)), math.pi)).normalized()
             err = min(err, _angle_deg(qa, q_flip))
     return float(err)
 
 
-def evaluated_puppet_world_points_nm(context, puppet_id: str, max_points: int = 1500) -> np.ndarray:
-    """Fast evaluated world-space point sample (nm) for ``puppet_id`` (for live Dock Edit checks)."""
+def evaluated_puppet_world_points_and_radii_nm(
+    context,
+    puppet_id: str,
+    max_points: int = 1500,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Fast evaluated world-space ``(points_nm, radii_nm)`` sample for ``puppet_id``.
+
+    Respects authored visibility and scales PointCloud radii by each instance's
+    world linear mean scale factor.
+    """
     from ..core import evaluated_bounds as ev_bounds
 
     _members, _o2m, owners = resolve_puppet_drawables(context, puppet_id)
     if not owners:
-        return np.zeros((0, 3), dtype=np.float64)
+        return np.zeros((0, 3), dtype=np.float64), np.zeros((0,), dtype=np.float64)
     owner_names = {o.name for o in owners}
-    chunks = []
-    for _name, world_bu, _radii, _lin in ev_bounds.evaluated_points(context, owner_names):
+    pt_chunks = []
+    rad_chunks = []
+    for _name, world_bu, local_radii, linear in ev_bounds.evaluated_points(context, owner_names):
         if len(world_bu) > 0:
-            chunks.append(world_bu * NM_PER_BU)
-    if not chunks:
-        return np.zeros((0, 3), dtype=np.float64)
-    pts = np.concatenate(chunks, axis=0)
-    return _subsample_points(pts, max_points=max_points)
+            scale_est = float(np.linalg.norm(linear, axis=1).mean())
+            pt_chunks.append(world_bu * NM_PER_BU)
+            rad_chunks.append(local_radii * scale_est * NM_PER_BU)
+    if not pt_chunks:
+        return np.zeros((0, 3), dtype=np.float64), np.zeros((0,), dtype=np.float64)
+    pts = np.concatenate(pt_chunks, axis=0)
+    rads = np.concatenate(rad_chunks, axis=0)
+    n = len(pts)
+    if n > max_points:
+        step = max(1, n // max_points)
+        pts = pts[::step][:max_points]
+        rads = rads[::step][:max_points]
+    return pts, rads
+
+
+def evaluated_puppet_world_points_nm(context, puppet_id: str, max_points: int = 1500) -> np.ndarray:
+    """Fast evaluated world-space point sample (nm) for ``puppet_id`` (for live Dock Edit checks)."""
+    pts, _rads = evaluated_puppet_world_points_and_radii_nm(context, puppet_id, max_points=max_points)
+    return pts
 
 
 def compute_interface_clash_and_error(
@@ -1167,95 +2014,225 @@ def compute_interface_clash_and_error(
     tol_rot_deg: float = 45.0,
     two_fold: bool = False,
     clash_cutoff_nm: float = 0.22,
+    dock_spec: Optional[DockSpec] = None,
 ) -> Dict[str, object]:
-    """Compute live Dock Edit Mode diagnostics: interface clash count + acceptance readout.
+    """Compute live Dock Edit Mode diagnostics using the exact same scorer as the engine.
+
+    Uses the saved interface patch and partner-local 2-fold dyad quaternion
+    (``score_dock_transform`` + ``compute_two_fold_flip_quat``), accounts for
+    PointCloud sphere radii in clash/clearance measurements, and explicitly reports
+    missing geometry or comparison transforms instead of silently returning 0 error.
 
     Returns dict with keys: ``clashes``, ``min_dist_nm``, ``offset_nm``, ``rot_deg``,
-    ``passes``, ``status``, ``contact_anchor_bu``, ``contact_partner_bu``, ``contact_normal_bu``.
+    ``passes``, ``status``, ``contact_anchor_bu``, ``contact_partner_bu``,
+    ``contact_normal_bu``, ``geometry_available``, ``steric_ok``, ``matched_flipped``,
+    ``flip_quat_wxyz``.
     """
     scene = context.scene
-    pts_a = evaluated_puppet_world_points_nm(context, anchor_puppet_id, max_points=900)
-    pts_b = evaluated_puppet_world_points_nm(context, partner_puppet_id, max_points=900)
+    pts_a, rad_a = evaluated_puppet_world_points_and_radii_nm(context, anchor_puppet_id, max_points=900)
+    pts_b, rad_b = evaluated_puppet_world_points_and_radii_nm(context, partner_puppet_id, max_points=900)
 
     clashes = 0
     min_dist_nm = 0.0
     contact_a_nm = np.zeros(3, dtype=np.float64)
     contact_b_nm = np.zeros(3, dtype=np.float64)
     normal_nm = np.array([0.0, 0.0, 1.0], dtype=np.float64)
+    flip_quat_wxyz: Tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
 
-    if len(pts_a) > 0 and len(pts_b) > 0:
-        # Chunked pairwise distance so memory stays small even for 900x900.
-        min_d_b = np.full(len(pts_b), math.inf, dtype=np.float64)
-        nearest_a_for_b = np.zeros(len(pts_b), dtype=np.int64)
-        chunk = 200
-        for start in range(0, len(pts_b), chunk):
-            sub_b = pts_b[start:start + chunk]
-            diff = sub_b[:, None, :] - pts_a[None, :, :]
-            d2 = np.einsum("bki,bki->bk", diff, diff)
-            idx_min = np.argmin(d2, axis=1)
-            min_d_b[start:start + chunk] = np.sqrt(d2[np.arange(len(sub_b)), idx_min])
-            nearest_a_for_b[start:start + chunk] = idx_min
+    if len(pts_a) == 0 or len(pts_b) == 0:
+        return {
+            "clashes": 0,
+            "min_dist_nm": 0.0,
+            "offset_nm": 0.0,
+            "rot_deg": 0.0,
+            "passes": False,
+            "geometry_available": False,
+            "steric_ok": False,
+            "matched_flipped": False,
+            "flip_quat_wxyz": flip_quat_wxyz,
+            "status": "Geometry unavailable — anchor or partner has no visible evaluated geometry",
+            "contact_anchor_bu": Vector((0.0, 0.0, 0.0)),
+            "contact_partner_bu": Vector((0.0, 0.0, 0.0)),
+            "contact_normal_bu": Vector((0.0, 0.0, 1.0)),
+        }
 
-        min_dist_nm = float(min_d_b.min())
-        clashes = int(np.sum(min_d_b < clash_cutoff_nm))
+    # Chunked radius-aware surface-to-surface pairwise distances (exact for meshes & spheres).
+    min_d_b = np.full(len(pts_b), math.inf, dtype=np.float64)
+    nearest_a_for_b = np.zeros(len(pts_b), dtype=np.int64)
+    chunk = 200
+    for start in range(0, len(pts_b), chunk):
+        sub_b = pts_b[start:start + chunk]
+        sub_rb = rad_b[start:start + chunk]
+        diff = sub_b[:, None, :] - pts_a[None, :, :]
+        center_d = np.sqrt(np.einsum("bki,bki->bk", diff, diff))
+        surf_d = center_d - sub_rb[:, None] - rad_a[None, :]
+        idx_min = np.argmin(surf_d, axis=1)
+        min_d_b[start:start + chunk] = surf_d[np.arange(len(sub_b)), idx_min]
+        nearest_a_for_b[start:start + chunk] = idx_min
 
-        # Interface contact points & outward normal from anchor to partner.
-        best_b = int(np.argmin(min_d_b))
-        best_a = int(nearest_a_for_b[best_b])
-        close_mask = min_d_b <= (min_dist_nm + 0.35)
-        if np.any(close_mask):
-            contact_b_nm = pts_b[close_mask].mean(axis=0)
-            contact_a_nm = pts_a[nearest_a_for_b[close_mask]].mean(axis=0)
-        else:
-            contact_b_nm = pts_b[best_b]
-            contact_a_nm = pts_a[best_a]
-        vec = contact_b_nm - contact_a_nm
-        vnorm = float(np.linalg.norm(vec))
-        if vnorm > 1e-6:
-            normal_nm = vec / vnorm
-        else:
-            ca = pts_a.mean(axis=0)
-            cb = pts_b.mean(axis=0)
-            dv = cb - ca
-            dn = float(np.linalg.norm(dv))
-            normal_nm = dv / dn if dn > 1e-6 else np.array([0.0, 0.0, 1.0])
+    min_dist_nm = float(min_d_b.min())
+    clashes = int(np.sum(min_d_b < clash_cutoff_nm))
+    steric_ok = clashes == 0
 
-    # Compare live relative controller transform against saved dock pose.
-    offset_nm = 0.0
-    rot_deg = 0.0
+    # Live interface contact points & outward normal (anchor -> partner) for viewport overlay.
+    best_b = int(np.argmin(min_d_b))
+    best_a = int(nearest_a_for_b[best_b])
+    close_mask = min_d_b <= (min_dist_nm + 0.35)
+    if np.any(close_mask):
+        contact_b_nm = pts_b[close_mask].mean(axis=0)
+        contact_a_nm = pts_a[nearest_a_for_b[close_mask]].mean(axis=0)
+    else:
+        contact_b_nm = pts_b[best_b]
+        contact_a_nm = pts_a[best_a]
+    vec = contact_b_nm - contact_a_nm
+    vnorm = float(np.linalg.norm(vec))
+    if vnorm > 1e-6:
+        normal_nm = vec / vnorm
+    else:
+        ca = pts_a.mean(axis=0)
+        cb = pts_b.mean(axis=0)
+        dv = cb - ca
+        dn = float(np.linalg.norm(dv))
+        normal_nm = dv / dn if dn > 1e-6 else np.array([0.0, 0.0, 1.0])
+
+    # Compare live relative transform against saved dock pose using the unified scorer.
     ctrl_a = find_puppet_controller(scene, anchor_puppet_id)
     ctrl_b = find_puppet_controller(scene, partner_puppet_id)
-    if ctrl_a is not None and ctrl_b is not None and saved_pose is not None:
-        saved_rel = extract_pose_controller_relative(
+    if ctrl_a is None or ctrl_b is None:
+        return {
+            "clashes": clashes,
+            "min_dist_nm": min_dist_nm,
+            "offset_nm": 0.0,
+            "rot_deg": 0.0,
+            "passes": False,
+            "geometry_available": False,
+            "steric_ok": steric_ok,
+            "matched_flipped": False,
+            "flip_quat_wxyz": flip_quat_wxyz,
+            "status": "Puppet controller missing — cannot evaluate dock geometry",
+            "contact_anchor_bu": Vector(contact_a_nm * BU_PER_NM),
+            "contact_partner_bu": Vector(contact_b_nm * BU_PER_NM),
+            "contact_normal_bu": Vector(normal_nm),
+        }
+
+    if dock_spec is None and saved_pose is None:
+        return {
+            "clashes": clashes,
+            "min_dist_nm": min_dist_nm,
+            "offset_nm": 0.0,
+            "rot_deg": 0.0,
+            "passes": False,
+            "geometry_available": True,
+            "steric_ok": steric_ok,
+            "matched_flipped": False,
+            "flip_quat_wxyz": flip_quat_wxyz,
+            "status": "No saved dock pose available for comparison",
+            "contact_anchor_bu": Vector(contact_a_nm * BU_PER_NM),
+            "contact_partner_bu": Vector(contact_b_nm * BU_PER_NM),
+            "contact_normal_bu": Vector(normal_nm),
+        }
+
+    # Construct centered rigid root frames matching build_puppet_shape / extract_dock_spec.
+    ctrl_a_rigid = _rigid_matrix(ctrl_a.matrix_world)
+    ctrl_b_rigid = _rigid_matrix(ctrl_b.matrix_world)
+    loc_a_nm = np.array(ctrl_a_rigid.to_translation(), dtype=np.float64) * NM_PER_BU
+    loc_b_nm = np.array(ctrl_b_rigid.to_translation(), dtype=np.float64) * NM_PER_BU
+    rot_a_np = np.array(ctrl_a_rigid.to_3x3(), dtype=np.float64)
+    rot_b_np = np.array(ctrl_b_rigid.to_3x3(), dtype=np.float64)
+
+    pts_a_ctrl = (pts_a - loc_a_nm) @ rot_a_np
+    pts_b_ctrl = (pts_b - loc_b_nm) @ rot_b_np
+    c_a_ctrl_nm = pts_a_ctrl.mean(axis=0)
+    c_b_ctrl_nm = pts_b_ctrl.mean(axis=0)
+    pts_a_root = pts_a_ctrl - c_a_ctrl_nm
+    pts_b_root = pts_b_ctrl - c_b_ctrl_nm
+
+    root_to_ctrl_a = Matrix.Translation(Vector(-c_a_ctrl_nm * BU_PER_NM))
+    root_to_ctrl_b = Matrix.Translation(Vector(-c_b_ctrl_nm * BU_PER_NM))
+
+    live_rel_ctrl = ctrl_a_rigid.inverted() @ ctrl_b_rigid
+    live_rel_root = root_to_ctrl_a @ live_rel_ctrl @ root_to_ctrl_b.inverted()
+    live_loc_bu, live_quat, _ = _rigid_decompose(live_rel_root)
+    live_pos_nm = (live_loc_bu[0] * NM_PER_BU, live_loc_bu[1] * NM_PER_BU, live_loc_bu[2] * NM_PER_BU)
+
+    if dock_spec is not None:
+        saved_pos_nm = dock_spec.rel_pos_nm
+        saved_quat = dock_spec.rel_quat_wxyz
+        patch_partner_nm = dock_spec.patch_partner_nm
+        if dock_spec.has_flip_quat:
+            flip_quat_wxyz = dock_spec.flip_quat_wxyz
+        else:
+            sub_a = _subsample_points(pts_a_root, max_points=120)
+            sub_b = _subsample_points(pts_b_root, max_points=120)
+            flip_quat_wxyz = compute_two_fold_flip_quat(
+                sub_a, sub_b, saved_pos_nm, saved_quat, dock_spec.patch_anchor_nm, patch_partner_nm
+            )
+    else:
+        saved_rel_ctrl = extract_pose_controller_relative(
             scene, saved_pose, anchor_puppet_id, partner_puppet_id
         )
-        if saved_rel is not None:
-            live_rel = ctrl_a.matrix_world.inverted() @ ctrl_b.matrix_world
-            # Measure offset at the contact point (in anchor controller frame) when available.
-            if len(pts_a) > 0 and len(pts_b) > 0:
-                contact_mid_bu = Vector(0.5 * (contact_a_nm + contact_b_nm) * BU_PER_NM)
-                contact_in_a = ctrl_a.matrix_world.inverted() @ contact_mid_bu
-                # Where that same partner point would be under saved_rel:
-                contact_in_b = live_rel.inverted() @ contact_in_a
-                saved_contact_in_a = saved_rel @ contact_in_b
-                offset_nm = float((contact_in_a - saved_contact_in_a).length) * NM_PER_BU
-            else:
-                offset_nm = float((live_rel.to_translation() - saved_rel.to_translation()).length) * NM_PER_BU
+        if saved_rel_ctrl is None:
+            return {
+                "clashes": clashes,
+                "min_dist_nm": min_dist_nm,
+                "offset_nm": 0.0,
+                "rot_deg": 0.0,
+                "passes": False,
+                "geometry_available": True,
+                "steric_ok": steric_ok,
+                "matched_flipped": False,
+                "flip_quat_wxyz": flip_quat_wxyz,
+                "status": "Saved dock transform unavailable in pose",
+                "contact_anchor_bu": Vector(contact_a_nm * BU_PER_NM),
+                "contact_partner_bu": Vector(contact_b_nm * BU_PER_NM),
+                "contact_normal_bu": Vector(normal_nm),
+            }
+        saved_rel_root = root_to_ctrl_a @ _rigid_matrix(saved_rel_ctrl) @ root_to_ctrl_b.inverted()
+        s_loc_bu, saved_quat, _ = _rigid_decompose(saved_rel_root)
+        saved_pos_nm = (s_loc_bu[0] * NM_PER_BU, s_loc_bu[1] * NM_PER_BU, s_loc_bu[2] * NM_PER_BU)
 
-            q_live = live_rel.to_quaternion().normalized()
-            q_saved = saved_rel.to_quaternion().normalized()
-            rot_deg = rotation_error_deg(
-                (q_live.w, q_live.x, q_live.y, q_live.z),
-                (q_saved.w, q_saved.x, q_saved.y, q_saved.z),
-                two_fold_symmetry=two_fold,
-            )
+        # Compute invariant saved-dock contact patch & true 2-fold dyad from saved_rel_root
+        # (never shifting with the user's live drag position!).
+        sub_idx_a = np.arange(0, len(pts_a_root), max(1, len(pts_a_root) // 120))[:120]
+        sub_idx_b = np.arange(0, len(pts_b_root), max(1, len(pts_b_root) // 120))[:120]
+        sub_a = pts_a_root[sub_idx_a]
+        sub_b = pts_b_root[sub_idx_b]
+        sub_ra = rad_a[sub_idx_a]
+        sub_rb = rad_b[sub_idx_b]
+
+        saved_patch_a, saved_patch_b, saved_norm_a, _saved_dist = _compute_interface_patch(
+            sub_a, sub_b, saved_pos_nm, saved_quat, rad_a=sub_ra, rad_b=sub_rb
+        )
+        patch_partner_nm = tuple(float(v) for v in saved_patch_b)
+        flip_quat_wxyz = compute_two_fold_flip_quat(
+            sub_a,
+            sub_b,
+            saved_pos_nm,
+            saved_quat,
+            tuple(float(v) for v in saved_patch_a),
+            patch_partner_nm,
+            interface_normal_in_a=saved_norm_a,
+        )
+
+    offset_nm, rot_deg, matched_flipped = score_dock_transform(
+        live_pos_nm,
+        live_quat,
+        saved_pos_nm,
+        saved_quat,
+        patch_partner_nm,
+        two_fold_symmetry=two_fold,
+        flip_quat_wxyz=flip_quat_wxyz,
+    )
 
     offset_ok = offset_nm <= tol_offset_nm + 1e-6
     rot_ok = rot_deg <= tol_rot_deg + 1e-6
     passes = offset_ok and rot_ok
 
     if passes:
-        status = f"{offset_nm:.2f} nm, {rot_deg:.0f} deg — Geometry passes"
+        if steric_ok:
+            status = f"{offset_nm:.2f} nm, {rot_deg:.0f} deg — Geometry passes"
+        else:
+            status = f"{offset_nm:.2f} nm, {rot_deg:.0f} deg — Geometry passes ({clashes} steric clashes)"
     elif not offset_ok and not rot_ok:
         status = (
             f"Would miss: offset {offset_nm:.2f} nm > {tol_offset_nm:.2f} nm, "
@@ -1272,6 +2249,10 @@ def compute_interface_clash_and_error(
         "offset_nm": offset_nm,
         "rot_deg": rot_deg,
         "passes": passes,
+        "geometry_available": True,
+        "steric_ok": steric_ok,
+        "matched_flipped": matched_flipped,
+        "flip_quat_wxyz": flip_quat_wxyz,
         "status": status,
         "contact_anchor_bu": Vector(contact_a_nm * BU_PER_NM),
         "contact_partner_bu": Vector(contact_b_nm * BU_PER_NM),

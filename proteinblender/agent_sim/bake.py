@@ -11,6 +11,7 @@ import hashlib
 import json
 import logging
 import math
+import uuid
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import bpy
@@ -33,6 +34,7 @@ from .spec import (
     SimConfig,
     SimResult,
     WALL_BOUNCE,
+    WALL_WRAP,
 )
 
 logger = logging.getLogger(__name__)
@@ -40,16 +42,52 @@ logger = logging.getLogger(__name__)
 SIM_TAG = "pb_agent_sim_managed"
 PREVIEW_TAG = "pb_agent_sim_preview"
 ACTION_TAG = "pb_agent_sim_action"
+GENERATED_TAG = "pb_sim_generated"
+SCENE_NAME_TAG = "pb_sim_scene_name"
+CAST_UID_TAG = "pb_sim_cast_uid"
+CAST_NAME_TAG = "pb_sim_cast_name"
+INSTANCE_IDX_TAG = "pb_sim_instance_idx"
 
 COLLECTION_NAME = "PB Simulation"
 PREVIEW_COLLECTION_NAME = "PB Simulation Preview"
+
+# Tracks the placement-input signature that produced the last preview_placement()
+# result so stale placement_ok=False flags never block Simulate after box/count edits.
+_LAST_PLACEMENT_SIG: Dict[str, str] = {}
 
 
 # ---------------------------------------------------------------------------
 # Readiness checks & stale-bake signature (strictly read-only, safe in draw())
 # ---------------------------------------------------------------------------
 
-def readiness_problems(scene) -> List[str]:
+def _placement_inputs_sig(scene) -> str:
+    """Lightweight deterministic signature of inputs that affect Frame-1 placement."""
+    from . import props
+
+    s = props.settings(scene)
+    box = s.box
+    if box is not None and box.name in scene.objects:
+        mw = box.matrix_world
+        disp = abs(float(getattr(box, "empty_display_size", 1.0))) if box.type == "EMPTY" else 1.0
+        cols = mw.to_3x3().col
+        world_size = [round(float(cols[i].length) * disp * props.NM_PER_SCALE, 4) for i in range(3)]
+    else:
+        world_size = [round(float(v), 4) for v in s.box_size_nm]
+    payload = {
+        "box_size": world_size,
+        "prop_size": [round(float(v), 4) for v in s.box_size_nm],
+        "wall_mode": str(s.wall_mode),
+        "seed": int(s.seed),
+        "cast": [
+            (int(c.uid), str(c.puppet_id), int(c.count), bool(getattr(c, "is_derived_product", False)))
+            for c in s.cast
+        ],
+    }
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha1(blob).hexdigest()
+
+
+def readiness_problems(scene, *, include_placement_preview: bool = True) -> List[str]:
     """Return a list of plain-English problems blocking simulation, or ``[]`` if ready."""
     from . import brain_tree, props
 
@@ -94,15 +132,20 @@ def readiness_problems(scene) -> List[str]:
             continue
 
         if item.brain is not None:
+            prefix = f"{item.name}: "
             try:
                 errs = brain_tree.validate_brain_tree(scene, item)
                 for err in errs:
-                    problems.append(f"{item.name}: {err}")
+                    msg = err if err.startswith(prefix) else f"{prefix}{err}"
+                    if msg not in problems:
+                        problems.append(msg)
             except Exception as exc:
                 problems.append(f"{item.name}: brain validation error ({exc})")
 
-            # Extra check for dangling pose UIDs directly on nodes.
+            # Extra check for dangling pose UIDs directly on active (unmuted) nodes.
             for node in getattr(item.brain, "nodes", ()):
+                if getattr(node, "mute", False):
+                    continue
                 p_uid = getattr(node, "pose_uid", "") or ""
                 if p_uid and p_uid not in pose_uids:
                     msg = f"{item.name}: node '{node.label or node.name}' references a missing pose."
@@ -113,9 +156,11 @@ def readiness_problems(scene) -> List[str]:
     for warn in geometry.detect_cast_linkers(scene, s.cast):
         problems.append(warn)
 
-    # Box overflow check from last placement preview (if flagged impossible).
-    if not s.placement_ok and s.placement_summary:
-        problems.append(f"Box placement failed: {s.placement_summary}")
+    # Box overflow check from last placement preview ONLY if inputs have not changed.
+    if include_placement_preview and not s.placement_ok and s.placement_summary:
+        last_sig = _LAST_PLACEMENT_SIG.get(scene.name)
+        if last_sig and last_sig == _placement_inputs_sig(scene):
+            problems.append(f"Box placement failed: {s.placement_summary}")
 
     return problems
 
@@ -125,9 +170,15 @@ def _serialize_brain_for_sig(tree) -> object:
         return None
     nodes_data = []
     for node in sorted(tree.nodes, key=lambda n: n.name):
+        parent = node.parent
+        parent_name = parent.name if parent is not None else ""
+        seq_frames = 0
+        if parent is not None and getattr(parent, "bl_idname", "") == "NodeFrame":
+            seq_frames = int(parent.get("pb_sequence_frames", 0) or 0)
         entry = [
             node.bl_idname,
             node.name,
+            bool(getattr(node, "mute", False)),
             getattr(node, "node_id", ""),
             getattr(node, "pose_uid", ""),
             bool(getattr(node, "start_here", False)),
@@ -148,105 +199,337 @@ def _serialize_brain_for_sig(tree) -> object:
             getattr(node, "input_cast_uids", ""),
             getattr(node, "output_cast_uids", ""),
             getattr(node, "split_groups_json", ""),
+            bool(getattr(node, "release_all", True)),
             getattr(node, "target_node_id", ""),
-            node.parent.name if node.parent is not None else "",
-            int(getattr(node, "sequence_total_frames", 0)),
+            parent_name,
+            seq_frames,
         ]
         nodes_data.append(entry)
+
     links_data = sorted(
-        (lk.from_node.name, lk.from_socket.name, lk.to_node.name, lk.to_socket.name)
+        (
+            lk.from_node.name,
+            lk.from_socket.name,
+            lk.to_node.name,
+            lk.to_socket.name,
+            bool(getattr(lk, "is_muted", False)),
+        )
         for lk in tree.links
         if lk.is_valid
     )
-    return {"name": tree.name, "nodes": nodes_data, "links": links_data}
+
+    # Record relative visual ordering of multi-branch fan-outs (used by brain_tree.next_nodes).
+    fanout_order = []
+    by_socket: Dict[Tuple[str, str], List[object]] = {}
+    for lk in tree.links:
+        if lk.is_valid and not getattr(lk, "is_muted", False):
+            by_socket.setdefault((lk.from_node.name, lk.from_socket.name), []).append(lk.to_node)
+    for key in sorted(by_socket.keys()):
+        targets = by_socket[key]
+        if len(targets) > 1:
+            ordered = [
+                tn.name
+                for tn in sorted(
+                    targets,
+                    key=lambda n: (-float(n.location.y), float(n.location.x), n.name),
+                )
+            ]
+            fanout_order.append([key[0], key[1], ordered])
+
+    return {
+        "name": tree.name,
+        "nodes": nodes_data,
+        "links": links_data,
+        "fanout_order": fanout_order,
+    }
+
+
+def _safe_prop_val(val):
+    """Convert an IDProperty/modifier input value into a deterministic JSON-serializable value."""
+    if val is None or isinstance(val, (bool, int, str)):
+        return val
+    if isinstance(val, float):
+        return round(val, 5)
+    if isinstance(val, bpy.types.ID):
+        return f"ID:{type(val).__name__}:{val.name}"
+    try:
+        seq = list(val)
+        return [_safe_prop_val(x) for x in seq[:16]]
+    except TypeError:
+        return str(type(val).__name__)
+
+
+def _material_sig(mat) -> object:
+    if mat is None:
+        return None
+    orig = geometry.resolve_original_material(mat)
+    if orig is None:
+        return None
+    sig = {
+        "name": orig.name,
+        "diffuse": [round(float(v), 4) for v in getattr(orig, "diffuse_color", (0.0, 0.0, 0.0, 1.0))],
+    }
+    nt = getattr(orig, "node_tree", None)
+    if nt is not None:
+        n_nodes = len(nt.nodes)
+        n_links = len(nt.links)
+        key_vals = []
+        for nd in sorted(nt.nodes, key=lambda n: n.name):
+            if nd.type in ("BSDF_PRINCIPLED", "RGB", "EMISSION", "MIX_SHADER"):
+                vals = []
+                for inp in nd.inputs[:6]:
+                    dv = getattr(inp, "default_value", None)
+                    if dv is not None:
+                        vals.append((inp.name, _safe_prop_val(dv)))
+                key_vals.append((nd.name, nd.type, vals))
+        sig["nt"] = (n_nodes, n_links, key_vals)
+    return sig
+
+
+def _template_revision_for_puppet(
+    scene,
+    puppet_id: str,
+    sim_hidden: Dict[str, dict],
+    has_saved_poses: bool,
+) -> object:
+    """Fast, strictly read-only revision fingerprint of a cast puppet's templates.
+
+    Captures authored visibility (excluding simulation-induced hiding), mesh/pointcloud
+    geometry bounds & counts, visual styles/modifiers, materials, ligands, and live
+    transforms (when the puppet has no saved poses).
+    """
+    from ..core import hetero_groups, morphsets
+    from ..utils.chain_utils import get_puppet_member_objects
+    from ..utils.scene_manager import ProteinBlenderScene
+
+    puppet_item = geometry.find_puppet_item(scene, puppet_id)
+    if puppet_item is None:
+        return None
+
+    scene_obj_names = set(scene.objects.keys())
+    sm = ProteinBlenderScene.get_instance()
+    raw_members = get_puppet_member_objects(scene, sm, puppet_item)
+    ctrl = geometry.find_puppet_controller(scene, puppet_id)
+
+    # Pick active view layer if bound to this scene, else first view layer.
+    ctx_vl = getattr(bpy.context, "view_layer", None)
+    ctx_scene = getattr(bpy.context, "scene", None)
+    if ctx_vl is not None and ctx_scene == scene:
+        vl = ctx_vl
+    else:
+        vl = scene.view_layers[0] if len(scene.view_layers) > 0 else None
+
+    tracked = []
+    seen = set()
+
+    def _add(o):
+        if o is None or o.name in seen or o.name not in scene_obj_names:
+            return
+        seen.add(o.name)
+        tracked.append(o)
+
+    for obj in raw_members:
+        if obj is None or obj.name not in scene_obj_names:
+            continue
+        _add(obj)
+        if obj.get(morphsets.TAG):
+            for disp in geometry._resolve_morphset_display_objects(scene, obj):
+                _add(disp)
+                for lig in hetero_groups.ligands_on(disp):
+                    _add(lig)
+        else:
+            for lig in hetero_groups.ligands_on(obj):
+                _add(lig)
+
+    ctrl_inv = ctrl.matrix_world.inverted() if ctrl is not None else Matrix.Identity(4)
+
+    obj_sigs = []
+    for obj in tracked:
+        rec = sim_hidden.get(obj.name)
+        authored_hide_vp = bool(obj.hide_viewport)
+        in_vl = vl is not None and obj.name in vl.objects
+        cur_hg = bool(obj.hide_get(view_layer=vl)) if in_vl else False
+        # Simulation hiding sets hide_set(True) without modifying hide_viewport.
+        authored_hide_get = bool(rec.get("hide_get", False)) if (rec is not None and cur_hg) else cur_hg
+
+        data = obj.data
+        data_sig = None
+        if data is not None:
+            if isinstance(data, bpy.types.Mesh):
+                data_sig = ("MESH", data.name, len(data.vertices), len(data.polygons))
+            elif hasattr(bpy.types, "PointCloud") and isinstance(data, bpy.types.PointCloud):
+                data_sig = ("PC", data.name, len(data.points))
+            else:
+                data_sig = (obj.type, data.name)
+
+        bbox_sig = [round(float(c), 4) for corner in obj.bound_box for c in corner]
+
+        mods_sig = []
+        from ..utils import gn_compat
+        for mod in obj.modifiers:
+            ng = getattr(mod, "node_group", None)
+            m_items = []
+            if mod.type == "NODES" and ng is not None:
+                iface = getattr(ng, "interface", None)
+                items_tree = getattr(iface, "items_tree", ()) if iface is not None else ()
+                for item in items_tree:
+                    if getattr(item, "in_out", "") != "INPUT":
+                        continue
+                    if getattr(item, "socket_type", "") == "NodeSocketGeometry":
+                        continue
+                    ident = getattr(item, "identifier", "")
+                    if not ident:
+                        continue
+                    val = gn_compat.read_modifier_socket(mod, ident, None)
+                    m_items.append((ident, _safe_prop_val(val)))
+            mods_sig.append((
+                mod.name,
+                mod.type,
+                bool(mod.show_viewport),
+                bool(mod.show_render),
+                ng.name if ng is not None else "",
+                m_items,
+            ))
+
+        mats_sig = [(slot.link, _material_sig(slot.material)) for slot in obj.material_slots]
+
+        entry = {
+            "name": obj.name,
+            "type": obj.type,
+            "hide_vp": authored_hide_vp,
+            "hide_get": authored_hide_get,
+            "data": data_sig,
+            "bbox": bbox_sig,
+            "d_style": str(getattr(obj, "domain_style", "")),
+            "d_color": [round(float(v), 4) for v in getattr(obj, "domain_color", ())],
+            "mods": mods_sig,
+            "mats": mats_sig,
+        }
+        if not has_saved_poses:
+            rel = ctrl_inv @ obj.matrix_world
+            entry["live_rel"] = [round(float(rel[r][c]), 4) for r in range(4) for c in range(4)]
+        obj_sigs.append(entry)
+
+    return {
+        "memberships": str(getattr(puppet_item, "puppet_memberships", "")),
+        "controller": str(getattr(puppet_item, "controller_object_name", "")),
+        "objects": obj_sigs,
+    }
 
 
 def compute_signature(scene) -> str:
-    """Compute a deterministic SHA1 signature over cast, box, run settings, brains, and poses."""
-    from . import props
+    """Compute a deterministic SHA1 signature over cast, box, run settings, brains, poses & templates.
 
-    s = props.settings(scene)
-    box = s.box
-    if box is not None and box.name in scene.objects:
-        box_data = {
-            "name": box.name,
-            "loc": [round(float(v), 5) for v in box.location],
-            "rot": [round(float(v), 5) for v in box.matrix_world.to_quaternion()],
-            "scale": [round(float(v), 5) for v in box.scale],
-            "size_nm": [round(float(v), 4) for v in s.box_size_nm],
-            "wall_mode": s.wall_mode,
+    Returns ``"__ERROR__"`` if signature computation raises so callers never mistake
+    a broken state for an up-to-date bake.
+    """
+    try:
+        from . import props
+
+        s = props.settings(scene)
+        box = s.box
+        if box is not None and box.name in scene.objects:
+            mw = box.matrix_world
+            box_data = {
+                "name": box.name,
+                "matrix_world": [round(float(mw[r][c]), 5) for r in range(4) for c in range(4)],
+                "disp_size": round(float(getattr(box, "empty_display_size", 1.0)), 5),
+                "size_nm": [round(float(v), 4) for v in s.box_size_nm],
+                "wall_mode": s.wall_mode,
+            }
+        else:
+            box_data = {
+                "size_nm": [round(float(v), 4) for v in s.box_size_nm],
+                "wall_mode": s.wall_mode,
+            }
+
+        sim_hidden = geometry._sim_hidden_originals_map(scene)
+
+        cast_puppets = set()
+        for c in s.cast:
+            if c.puppet_id:
+                cast_puppets.add(c.puppet_id)
+
+        poses_by_puppet: Dict[str, int] = {}
+        poses_data = []
+        for pose in getattr(scene, "pose_library", ()):
+            pids = [p for p in (pose.puppet_ids or "").split(",") if p]
+            if not (cast_puppets.intersection(pids)):
+                continue
+            for pid in pids:
+                poses_by_puppet[pid] = poses_by_puppet.get(pid, 0) + 1
+            t_list = []
+            for t in pose.transforms:
+                t_list.append([
+                    t.puppet_id,
+                    t.object_name,
+                    getattr(t, "slot_id", ""),
+                    bool(t.is_controller),
+                    [round(float(v), 5) for v in t.location],
+                    [round(float(v), 5) for v in t.rotation_euler],
+                    [round(float(v), 5) for v in t.scale],
+                    bool(getattr(t, "has_anchor_relative", False)),
+                    [round(float(v), 5) for v in getattr(t, "anchor_relative_location", (0, 0, 0))],
+                    [round(float(v), 5) for v in getattr(t, "anchor_relative_rotation", (1, 0, 0, 0))],
+                    round(float(getattr(t, "capture_offset_nm", 0.55)), 4),
+                    round(float(getattr(t, "capture_rotation_deg", 45.0)), 4),
+                    bool(getattr(t, "two_fold_symmetry", False)),
+                ])
+            poses_data.append({
+                "uid": pose.uid,
+                "name": pose.name,
+                "puppet_ids": pose.puppet_ids,
+                "modified": pose.modified_timestamp,
+                "transforms": t_list,
+            })
+
+        cast_data = []
+        for c in s.cast:
+            is_derived = bool(getattr(c, "is_derived_product", False))
+            tmpl_rev = (
+                None
+                if is_derived or not c.puppet_id
+                else _template_revision_for_puppet(
+                    scene,
+                    c.puppet_id,
+                    sim_hidden,
+                    has_saved_poses=(poses_by_puppet.get(c.puppet_id, 0) > 0),
+                )
+            )
+            cast_data.append({
+                "uid": int(c.uid),
+                "name": c.name,
+                "puppet_id": c.puppet_id,
+                "count": int(c.count),
+                "mobility": round(float(c.mobility), 4),
+                "tumbling": round(float(c.tumbling), 4),
+                "is_derived": is_derived,
+                "source_cast_uid": int(c.source_cast_uid),
+                "source_members": c.source_member_indices_json,
+                "brain": _serialize_brain_for_sig(c.brain),
+                "template": tmpl_rev,
+            })
+
+        payload = {
+            "box": box_data,
+            "run": {
+                "frame_start": int(s.frame_start),
+                "frames": int(s.frames),
+                "ns_per_frame": round(float(s.ns_per_frame), 6),
+                "seed": int(s.seed),
+                "skip_idle_wait": bool(s.skip_idle_wait),
+                "hide_originals": bool(s.hide_originals),
+                "chem_on": bool(s.chemistry_clock_enabled),
+                "chem_ms": round(float(s.chemistry_ms_per_frame), 6),
+            },
+            "cast": cast_data,
+            "poses": poses_data,
         }
-    else:
-        box_data = {
-            "size_nm": [round(float(v), 4) for v in s.box_size_nm],
-            "wall_mode": s.wall_mode,
-        }
-
-    cast_puppets = set()
-    cast_data = []
-    for c in s.cast:
-        if c.puppet_id:
-            cast_puppets.add(c.puppet_id)
-        cast_data.append({
-            "uid": int(c.uid),
-            "name": c.name,
-            "puppet_id": c.puppet_id,
-            "count": int(c.count),
-            "mobility": round(float(c.mobility), 4),
-            "tumbling": round(float(c.tumbling), 4),
-            "is_derived": bool(c.is_derived_product),
-            "source_cast_uid": int(c.source_cast_uid),
-            "source_members": c.source_member_indices_json,
-            "brain": _serialize_brain_for_sig(c.brain),
-        })
-
-    poses_data = []
-    for pose in getattr(scene, "pose_library", ()):
-        pids = [p for p in (pose.puppet_ids or "").split(",") if p]
-        if not (cast_puppets.intersection(pids)):
-            continue
-        t_list = []
-        for t in pose.transforms:
-            t_list.append([
-                t.puppet_id,
-                t.object_name,
-                getattr(t, "slot_id", ""),
-                bool(t.is_controller),
-                [round(float(v), 5) for v in t.location],
-                [round(float(v), 5) for v in t.rotation_euler],
-                [round(float(v), 5) for v in t.scale],
-                bool(getattr(t, "has_anchor_relative", False)),
-                [round(float(v), 5) for v in getattr(t, "anchor_relative_location", (0, 0, 0))],
-                [round(float(v), 5) for v in getattr(t, "anchor_relative_rotation", (1, 0, 0, 0))],
-                round(float(getattr(t, "capture_offset_nm", 0.55)), 4),
-                round(float(getattr(t, "capture_rotation_deg", 45.0)), 4),
-                bool(getattr(t, "two_fold_symmetry", False)),
-            ])
-        poses_data.append({
-            "uid": pose.uid,
-            "name": pose.name,
-            "puppet_ids": pose.puppet_ids,
-            "modified": pose.modified_timestamp,
-            "transforms": t_list,
-        })
-
-    payload = {
-        "box": box_data,
-        "run": {
-            "frame_start": int(s.frame_start),
-            "frames": int(s.frames),
-            "ns_per_frame": round(float(s.ns_per_frame), 6),
-            "seed": int(s.seed),
-            "skip_idle_wait": bool(s.skip_idle_wait),
-            "hide_originals": bool(s.hide_originals),
-            "chem_on": bool(s.chemistry_clock_enabled),
-            "chem_ms": round(float(s.chemistry_ms_per_frame), 6),
-        },
-        "cast": cast_data,
-        "poses": poses_data,
-    }
-    blob = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha1(blob).hexdigest()
+        blob = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        return hashlib.sha1(blob).hexdigest()
+    except Exception as exc:
+        logger.warning("compute_signature failed: %s", exc)
+        return "__ERROR__"
 
 
 # ---------------------------------------------------------------------------
@@ -275,10 +558,18 @@ def _box_world_rigid(scene) -> Tuple[Vector, Quaternion, Tuple[float, float, flo
         mw = s.box.matrix_world
         loc = mw.to_translation().copy()
         rot = mw.to_quaternion().normalized()
+        # Derive world-space extents directly from world matrix columns so parented
+        # scaled boxes match their visible wireframe dimensions accurately.
+        disp = abs(float(getattr(s.box, "empty_display_size", 1.0))) if s.box.type == "EMPTY" else 1.0
+        cols = mw.to_3x3().col
+        size_nm = tuple(
+            min(500.0, max(2.0, float(cols[i].length) * disp * props.NM_PER_SCALE))
+            for i in range(3)
+        )
     else:
         loc = Vector((0.0, 0.0, 0.0))
         rot = Quaternion((1.0, 0.0, 0.0, 0.0))
-    size_nm = (float(s.box_size_nm[0]), float(s.box_size_nm[1]), float(s.box_size_nm[2]))
+        size_nm = (float(s.box_size_nm[0]), float(s.box_size_nm[1]), float(s.box_size_nm[2]))
     return loc, rot, size_nm
 
 
@@ -289,14 +580,25 @@ def _enrich_brain_nodes(
     shapes: Sequence[geometry.PuppetShape],
     docks: Dict[str, DockSpec],
 ) -> Optional[BrainSpec]:
-    """Populate ``NodeSpec.complex_partners`` and ``ReactSpec`` relative product transforms."""
+    """Populate complex-pose partner poses/baselines and React substrate-relative transforms."""
     if brain is None:
         return None
 
     anchor_shape = shapes[cast_idx]
     new_nodes = dict(brain.nodes)
 
-    # First pass: hydrate complex_partners on every NODE_POSE node.
+    # Lookup 2-fold flip quaternions by partner type for this anchor so complex
+    # baselines account for both unflipped and flipped symmetric bindings.
+    flip_by_partner: Dict[int, Tuple[float, float, float, float]] = {}
+    flip_by_puppet: Dict[str, Tuple[float, float, float, float]] = {}
+    for dock in docks.values():
+        if dock.anchor_type == cast_idx and dock.two_fold_symmetry and dock.has_flip_quat:
+            flip_by_partner.setdefault(int(dock.partner_type), dock.flip_quat_wxyz)
+            if 0 <= dock.partner_type < len(shapes):
+                flip_by_puppet.setdefault(shapes[dock.partner_type].puppet_id, dock.flip_quat_wxyz)
+
+    # First pass: hydrate complex_partners, complex_partner_poses, and complex_pair_baselines_nm
+    # on every multi-puppet NODE_POSE node (ES, TS, EP).
     for nid, node in list(new_nodes.items()):
         if node.kind != NODE_POSE or not node.pose_uid:
             continue
@@ -307,17 +609,92 @@ def _enrich_brain_nodes(
         if len(pose_pids) < 2:
             continue
         partners = []
+        partner_poses = []
+        pair_baselines = []
         for other_idx, other_shape in enumerate(shapes):
-            if other_idx == cast_idx or other_shape.is_derived_product:
+            if other_idx == cast_idx:
                 continue
-            if other_shape.puppet_id in pose_pids:
+            if other_shape.puppet_id not in pose_pids:
+                continue
+
+            # Partner's conformation index matching this complex pose.
+            if node.pose_uid in other_shape.pose_uids:
+                p_pose_idx = int(other_shape.pose_uids.index(node.pose_uid))
+            else:
+                p_pose_idx = -1
+
+            if not other_shape.is_derived_product:
                 rel = geometry.extract_root_relative_transform(
                     scene, pose, anchor_shape, other_shape
                 )
                 if rel is not None:
                     partners.append((other_idx, rel[0], rel[1]))
-        if partners:
-            new_nodes[nid] = dc_replace(node, complex_partners=tuple(partners))
+                    partner_poses.append((other_idx, p_pose_idx))
+                    ov_nm = geometry.compute_pair_baseline_overlap_nm(
+                        anchor_shape,
+                        other_shape,
+                        node.pose_uid,
+                        rel[0],
+                        rel[1],
+                        flip_quat_wxyz=flip_by_partner.get(other_idx),
+                    )
+                    pair_baselines.append((other_idx, float(ov_nm)))
+            else:
+                # Derived split products keep their live post-cleavage transforms
+                # (do NOT override via complex_partners), but DO get partner pose index
+                # and crystal baseline overlap so post-cleavage EP transitions never
+                # falsely block against the ES substrate baseline!
+                rel_prod = geometry.extract_root_relative_transform(
+                    scene, pose, anchor_shape, other_shape
+                )
+                if rel_prod is not None:
+                    partner_poses.append((other_idx, p_pose_idx))
+                    ov_nm = geometry.compute_pair_baseline_overlap_nm(
+                        anchor_shape,
+                        other_shape,
+                        node.pose_uid,
+                        rel_prod[0],
+                        rel_prod[1],
+                    )
+                    # Also check the parent's flipped orientation if the parent substrate had 2-fold dock.
+                    parent_flip = flip_by_puppet.get(other_shape.puppet_id)
+                    if parent_flip is not None:
+                        # Find the non-derived parent shape sharing puppet_id.
+                        parent_shape = next(
+                            (sh for sh in shapes if not sh.is_derived_product and sh.puppet_id == other_shape.puppet_id),
+                            None,
+                        )
+                        if parent_shape is not None:
+                            parent_rel = geometry.extract_root_relative_transform(
+                                scene, pose, anchor_shape, parent_shape
+                            )
+                            if parent_rel is not None:
+                                p_pos, p_quat = parent_rel
+                                p_quat_flip = geometry._quat_mul_tuple(p_quat, parent_flip)
+                                p_mat_flip = (
+                                    Matrix.Translation(Vector(p_pos) * geometry.BU_PER_NM)
+                                    @ Quaternion(p_quat_flip).to_matrix().to_4x4()
+                                )
+                                prod_flip_mat = p_mat_flip @ other_shape.offset_from_source_root_bu
+                                fl_loc, fl_quat, _ = geometry._rigid_decompose(prod_flip_mat)
+                                fl_pos_nm = (
+                                    fl_loc[0] * geometry.NM_PER_BU,
+                                    fl_loc[1] * geometry.NM_PER_BU,
+                                    fl_loc[2] * geometry.NM_PER_BU,
+                                )
+                                ov_flip = geometry.compute_pair_baseline_overlap_nm(
+                                    anchor_shape, other_shape, node.pose_uid, fl_pos_nm, fl_quat
+                                )
+                                ov_nm = max(ov_nm, ov_flip)
+                    pair_baselines.append((other_idx, float(ov_nm)))
+
+        if partners or partner_poses or pair_baselines:
+            new_nodes[nid] = dc_replace(
+                node,
+                complex_partners=tuple(partners),
+                complex_partner_poses=tuple(partner_poses),
+                complex_pair_baselines_nm=tuple(pair_baselines),
+            )
 
     # Build quick lookup from partner_type -> dock rel transform for fallback in React nodes.
     dock_rel_by_partner: Dict[int, Tuple[Tuple[float, float, float], Tuple[float, float, float, float]]] = {}
@@ -343,7 +720,7 @@ def _enrich_brain_nodes(
                 parent_pose_of.setdefault(cur, nid)
                 stack.extend(cnode.outputs)
 
-    # Second pass: hydrate ReactSpec output_rel_pos_nm / output_rel_quat_wxyz / split_member_groups.
+    # Second pass: hydrate ReactSpec output_rel_*, output_sub_rel_*, and split_member_groups.
     for nid, node in list(new_nodes.items()):
         if node.kind != NODE_REACT or node.react is None:
             continue
@@ -363,13 +740,15 @@ def _enrich_brain_nodes(
 
         out_positions = []
         out_quats = []
+        out_sub_positions = []
+        out_sub_quats = []
         split_groups = []
 
         if react.mode == REACT_SPLIT:
             in_type = react.input_types[0] if react.input_types else -1
             sub_rel = None
             if 0 <= in_type < len(shapes):
-                for candidate_pose in (dest_pose, src_pose):
+                for candidate_pose in (src_pose, dest_pose):
                     if candidate_pose is not None:
                         sub_rel = geometry.extract_root_relative_transform(
                             scene, candidate_pose, anchor_shape, shapes[in_type]
@@ -391,6 +770,22 @@ def _enrich_brain_nodes(
             for out_t in react.output_types:
                 if 0 <= out_t < len(shapes):
                     out_shape = shapes[out_t]
+                    # Substrate-root-relative offset (composed with live held substrate at cleavage).
+                    sub_loc_bu, sub_q, _sub_sc = geometry._rigid_decompose(
+                        out_shape.offset_from_source_root_bu
+                    )
+                    if sub_q[0] < 0.0:
+                        sub_q = (-sub_q[0], -sub_q[1], -sub_q[2], -sub_q[3])
+                    out_sub_positions.append((
+                        float(sub_loc_bu[0]) * geometry.NM_PER_BU,
+                        float(sub_loc_bu[1]) * geometry.NM_PER_BU,
+                        float(sub_loc_bu[2]) * geometry.NM_PER_BU,
+                    ))
+                    out_sub_quats.append((
+                        float(sub_q[0]), float(sub_q[1]), float(sub_q[2]), float(sub_q[3])
+                    ))
+
+                    # Also keep anchor-relative fallback populated for backwards compatibility.
                     prod_mat_bu = sub_mat_bu @ out_shape.offset_from_source_root_bu
                     loc_bu = prod_mat_bu.to_translation()
                     quat = prod_mat_bu.to_quaternion().normalized()
@@ -404,6 +799,8 @@ def _enrich_brain_nodes(
                     out_quats.append((float(quat.w), float(quat.x), float(quat.y), float(quat.z)))
                     split_groups.append(tuple(int(i) for i in out_shape.source_member_indices))
                 else:
+                    out_sub_positions.append((0.0, 0.0, 0.0))
+                    out_sub_quats.append((1.0, 0.0, 0.0, 0.0))
                     out_positions.append((0.0, 0.0, 0.0))
                     out_quats.append((1.0, 0.0, 0.0, 0.0))
                     split_groups.append(())
@@ -439,6 +836,8 @@ def _enrich_brain_nodes(
             output_rel_pos_nm=tuple(out_positions),
             output_rel_quat_wxyz=tuple(out_quats),
             split_member_groups=tuple(split_groups) if split_groups else react.split_member_groups,
+            output_sub_rel_pos_nm=tuple(out_sub_positions) if out_sub_positions else react.output_sub_rel_pos_nm,
+            output_sub_rel_quat_wxyz=tuple(out_sub_quats) if out_sub_quats else react.output_sub_rel_quat_wxyz,
         )
         new_nodes[nid] = dc_replace(node, react=new_react)
 
@@ -524,6 +923,7 @@ def build_sim_config(context) -> Tuple[SimConfig, dict]:
                 pose = geometry.find_pose_by_uid(scene, req.pose_uid)
                 a_t, p_t = req.anchor_type, req.partner_type
                 if 0 <= a_t < n_cast and 0 <= p_t < n_cast:
+                    p_pose_idx = pose_maps[p_t].get(req.pose_uid, -1)
                     docks[dock_id] = geometry.extract_dock_spec(
                         scene,
                         pose,
@@ -536,6 +936,7 @@ def build_sim_config(context) -> Tuple[SimConfig, dict]:
                         capture_rotation_deg=req.capture_rotation_deg,
                         two_fold_symmetry=req.two_fold_symmetry,
                         ref_contact_ns=req.ref_contact_ns,
+                        partner_pose_index=p_pose_idx,
                     )
                 else:
                     docks[dock_id] = req
@@ -546,6 +947,7 @@ def build_sim_config(context) -> Tuple[SimConfig, dict]:
                 if not (0 <= a_t < n_cast and 0 <= p_t < n_cast):
                     continue
                 pose = geometry.find_pose_by_uid(scene, pose_uid)
+                p_pose_idx = pose_maps[p_t].get(pose_uid, -1)
                 docks[dock_id] = geometry.extract_dock_spec(
                     scene,
                     pose,
@@ -558,21 +960,33 @@ def build_sim_config(context) -> Tuple[SimConfig, dict]:
                     capture_rotation_deg=req.get("capture_rotation_deg"),
                     two_fold_symmetry=req.get("two_fold_symmetry"),
                     ref_contact_ns=float(req.get("ref_contact_ns", 1.0)),
+                    partner_pose_index=p_pose_idx,
                 )
 
-        # Step 4: Hydrate complex_partners and React product relative transforms on brains.
+        # Step 4: Hydrate complex_partners, partner poses, pair baselines & React offsets.
         hydrated_brains: List[Optional[BrainSpec]] = [
             _enrich_brain_nodes(scene, idx, compiled_brains[idx], shapes, docks)
             for idx in range(n_cast)
         ]
 
         # Step 5: Compute pre-allocated max_instances per cast type for React Split/Swap outputs.
-        max_inst = [
+        # Sum across repeated outputs & converging reactions via fixed-point iteration until stable.
+        base_inst = [
             0 if getattr(item, "is_derived_product", False) else max(0, int(item.count))
             for item in cast_items
         ]
-        # Two passes handle chained reactions cleanly.
-        for _ in range(2):
+        max_inst = list(base_inst)
+        max_fanout = 1
+        for brain in hydrated_brains:
+            if brain is None:
+                continue
+            for node in brain.nodes.values():
+                if node.kind == NODE_REACT and node.react is not None:
+                    max_fanout = max(max_fanout, len(node.react.output_types))
+        pool_cap = max(256, sum(base_inst) * max_fanout * 4)
+
+        max_iters = max(n_cast + 2, 10)
+        for _ in range(max_iters):
             extra = [0] * n_cast
             for brain in hydrated_brains:
                 if brain is None:
@@ -581,21 +995,34 @@ def build_sim_config(context) -> Tuple[SimConfig, dict]:
                     if node.kind != NODE_REACT or node.react is None:
                         continue
                     react = node.react
-                    if react.input_types:
-                        potential = min(max_inst[t] for t in react.input_types if 0 <= t < n_cast)
-                    else:
+                    in_counts: Dict[int, int] = {}
+                    for t in react.input_types:
+                        if 0 <= t < n_cast:
+                            in_counts[t] = in_counts.get(t, 0) + 1
+                    if not in_counts:
                         potential = 0
+                    else:
+                        potential = min(max_inst[t] // cnt for t, cnt in in_counts.items())
+                    if potential <= 0:
+                        continue
                     for out_t in react.output_types:
                         if 0 <= out_t < n_cast:
-                            extra[out_t] = max(extra[out_t], potential)
+                            extra[out_t] += potential
+            changed = False
             for t in range(n_cast):
-                base = 0 if getattr(cast_items[t], "is_derived_product", False) else max(0, int(cast_items[t].count))
-                max_inst[t] = max(max_inst[t], base + extra[t])
+                new_val = min(pool_cap, max(max_inst[t], base_inst[t] + extra[t]))
+                if new_val != max_inst[t]:
+                    max_inst[t] = new_val
+                    changed = True
+            if not changed:
+                break
 
         # Step 6: Assemble CastSpecs and SimConfig.
         cast_specs: List[CastSpec] = []
+        shape_warnings: List[str] = []
         for idx, item in enumerate(cast_items):
             shape = shapes[idx]
+            shape_warnings.extend(getattr(shape, "warnings", ()))
             is_derived = bool(getattr(item, "is_derived_product", False))
             src_type = cast_index_map.get(int(item.source_cast_uid), -1) if is_derived else -1
             cast_specs.append(
@@ -614,6 +1041,11 @@ def build_sim_config(context) -> Tuple[SimConfig, dict]:
                     is_derived_product=is_derived,
                     source_type=src_type,
                     source_member_indices=tuple(shape.source_member_indices),
+                    cast_uid=int(item.uid),
+                    bead_member_index=shape.bead_member_index,
+                    member_local_beads=shape.member_local_beads,
+                    member_pose_loc_nm=tuple(shape.member_pose_loc_nm),
+                    member_pose_quat_wxyz=tuple(shape.member_pose_quat_wxyz),
                 )
             )
 
@@ -638,6 +1070,7 @@ def build_sim_config(context) -> Tuple[SimConfig, dict]:
             "box_rot": box_rot,
             "box_size_nm": box_size_nm,
             "frame_start": int(s.frame_start),
+            "warnings": shape_warnings,
         }
         return config, meta
     except Exception:
@@ -668,17 +1101,9 @@ def _ensure_fcurve(action, obj, data_path: str, index: int = -1):
     if obj.animation_data.action != action:
         obj.animation_data.action = action
 
-    if hasattr(action, "fcurve_ensure_for_datablock"):
-        if index >= 0:
-            return action.fcurve_ensure_for_datablock(obj, data_path, index=index)
-        return action.fcurve_ensure_for_datablock(obj, data_path)
-
-    # Legacy fallback (Blender < 4.4).
-    idx_arg = index if index >= 0 else 0
-    fc = action.fcurves.find(data_path, index=idx_arg)
-    if fc is None:
-        fc = action.fcurves.new(data_path=data_path, index=idx_arg)
-    return fc
+    if index >= 0:
+        return action.fcurve_ensure_for_datablock(obj, data_path, index=index)
+    return action.fcurve_ensure_for_datablock(obj, data_path)
 
 
 def _write_fcurve_bulk(
@@ -689,6 +1114,7 @@ def _write_fcurve_bulk(
     values: np.ndarray,
     index: int = -1,
     interpolation: str = "LINEAR",
+    constant_indices: Optional[Sequence[int]] = None,
 ) -> None:
     """Bulk-write ``(frames, values)`` into a slotted Action F-Curve using ``foreach_set``."""
     n = len(frames)
@@ -706,7 +1132,13 @@ def _write_fcurve_bulk(
 
     fallback = 0 if interpolation == "CONSTANT" else (1 if interpolation == "LINEAR" else 2)
     interp_code = _interp_enum_value(fc, interpolation, fallback)
-    fc.keyframe_points.foreach_set("interpolation", [interp_code] * n)
+    interp_list = [interp_code] * n
+    if constant_indices:
+        const_code = _interp_enum_value(fc, "CONSTANT", 0)
+        for ci in constant_indices:
+            if 0 <= int(ci) < n:
+                interp_list[int(ci)] = const_code
+    fc.keyframe_points.foreach_set("interpolation", interp_list)
     fc.update()
 
 
@@ -815,9 +1247,21 @@ def _is_identity_matrix(mat: Matrix, tol: float = 1e-5) -> bool:
 
 def _apply_object_material_slots(obj, slots: Sequence[Tuple[int, object]]) -> None:
     for slot_idx, mat in slots:
+        orig_mat = geometry.resolve_original_material(mat)
+        if hasattr(obj.data, "materials"):
+            while len(obj.data.materials) <= slot_idx:
+                obj.data.materials.append(None)
         if 0 <= slot_idx < len(obj.material_slots):
             obj.material_slots[slot_idx].link = "OBJECT"
-            obj.material_slots[slot_idx].material = mat
+            obj.material_slots[slot_idx].material = orig_mat
+
+
+def _tag_sim_object(obj, cast_uid: int, inst_idx: int, scene_name: str) -> None:
+    obj[SIM_TAG] = True
+    obj[GENERATED_TAG] = True
+    obj[CAST_UID_TAG] = int(cast_uid)
+    obj[INSTANCE_IDX_TAG] = int(inst_idx)
+    obj[SCENE_NAME_TAG] = str(scene_name)
 
 
 def _spawn_instance_hierarchy(
@@ -826,45 +1270,51 @@ def _spawn_instance_hierarchy(
     root_name: str,
     cast_uid: int,
     inst_idx: int,
-) -> Tuple[object, List[object], List[object]]:
+    scene_name: str = "",
+) -> Tuple[object, List[object], List[object], List[Tuple[object, str]]]:
     """Create unscaled root Empty + articulated member children sharing frozen datablocks.
 
-    Returns ``(root_obj, member_anim_objs, all_instance_objs)``.
+    Returns ``(root_obj, member_anim_objs, visibility_objs, child_renames)``.
+    ``visibility_objs`` excludes empty-member pivots (from user-hidden members) so
+    React visibility F-curves never unhide user-hidden members.
     """
     root = bpy.data.objects.new(root_name, None)
     root.empty_display_type = "PLAIN_AXES"
     root.empty_display_size = 0.05
     root.rotation_mode = "QUATERNION"
     root.scale = (1.0, 1.0, 1.0)
-    root[SIM_TAG] = True
-    root["pb_sim_cast_uid"] = int(cast_uid)
-    root["pb_sim_instance_idx"] = int(inst_idx)
+    _tag_sim_object(root, cast_uid, inst_idx, scene_name)
     collection.objects.link(root)
 
     member_anim_objs: List[object] = []
-    all_objs: List[object] = [root]
+    visibility_objs: List[object] = [root]
+    child_renames: List[Tuple[object, str]] = []
 
     for m_idx, member in enumerate(shape.members):
         loc0, quat0, scale0 = shape.pose_member_transforms[0][m_idx]
+        has_pieces = len(member.pieces) > 0
         single_direct = (
             len(member.pieces) == 1
             and _is_identity_matrix(member.pieces[0].local_in_member)
         )
         if single_direct:
             piece = member.pieces[0]
-            m_obj = bpy.data.objects.new(f"{root_name}_m{m_idx}", piece.data)
+            suffix = f"_m{m_idx}"
+            m_obj = bpy.data.objects.new(f"{root_name}{suffix}", piece.data)
             m_obj.parent = root
             m_obj.rotation_mode = "QUATERNION"
             m_obj.location = loc0
             m_obj.rotation_quaternion = quat0
             m_obj.scale = scale0
-            m_obj[SIM_TAG] = True
+            _tag_sim_object(m_obj, cast_uid, inst_idx, scene_name)
             _apply_object_material_slots(m_obj, piece.object_material_slots)
             collection.objects.link(m_obj)
             member_anim_objs.append(m_obj)
-            all_objs.append(m_obj)
+            visibility_objs.append(m_obj)
+            child_renames.append((m_obj, suffix))
         else:
-            pivot = bpy.data.objects.new(f"{root_name}_m{m_idx}", None)
+            suffix = f"_m{m_idx}"
+            pivot = bpy.data.objects.new(f"{root_name}{suffix}", None)
             pivot.empty_display_type = "PLAIN_AXES"
             pivot.empty_display_size = 0.02
             pivot.parent = root
@@ -872,21 +1322,28 @@ def _spawn_instance_hierarchy(
             pivot.location = loc0
             pivot.rotation_quaternion = quat0
             pivot.scale = scale0
-            pivot[SIM_TAG] = True
+            _tag_sim_object(pivot, cast_uid, inst_idx, scene_name)
+            if not has_pieces:
+                pivot.hide_viewport = True
+                pivot.hide_render = True
             collection.objects.link(pivot)
             member_anim_objs.append(pivot)
-            all_objs.append(pivot)
+            if has_pieces:
+                visibility_objs.append(pivot)
+            child_renames.append((pivot, suffix))
 
             for p_idx, piece in enumerate(member.pieces):
-                p_obj = bpy.data.objects.new(f"{root_name}_m{m_idx}_p{p_idx}", piece.data)
+                p_suffix = f"_m{m_idx}_p{p_idx}"
+                p_obj = bpy.data.objects.new(f"{root_name}{p_suffix}", piece.data)
                 p_obj.parent = pivot
                 p_obj.matrix_basis = piece.local_in_member.copy()
-                p_obj[SIM_TAG] = True
+                _tag_sim_object(p_obj, cast_uid, inst_idx, scene_name)
                 _apply_object_material_slots(p_obj, piece.object_material_slots)
                 collection.objects.link(p_obj)
-                all_objs.append(p_obj)
+                visibility_objs.append(p_obj)
+                child_renames.append((p_obj, p_suffix))
 
-    return root, member_anim_objs, all_objs
+    return root, member_anim_objs, visibility_objs, child_renames
 
 
 def _write_visibility_keys(
@@ -921,7 +1378,7 @@ def _write_visibility_keys(
 
 
 # ---------------------------------------------------------------------------
-# Originals hide / restore & managed cleanup
+# Originals hide / restore & ownership-safe managed cleanup
 # ---------------------------------------------------------------------------
 
 def _collect_cast_template_objects(context) -> List[object]:
@@ -951,6 +1408,33 @@ def _collect_cast_template_objects(context) -> List[object]:
     return objs
 
 
+def _resolve_record_view_layer(scene, rec: dict, fallback_view_layer=None):
+    vl_name = rec.get("view_layer", "") if isinstance(rec, dict) else ""
+    if vl_name:
+        vl = scene.view_layers.get(vl_name)
+        if vl is not None:
+            return vl
+    if fallback_view_layer is not None:
+        return fallback_view_layer
+    ctx_vl = getattr(bpy.context, "view_layer", None)
+    ctx_scene = getattr(bpy.context, "scene", None)
+    if ctx_vl is not None and ctx_scene == scene:
+        return ctx_vl
+    return scene.view_layers[0] if len(scene.view_layers) > 0 else None
+
+
+def _restore_single_original_record(scene, rec: dict, fallback_view_layer=None) -> None:
+    name = rec.get("name", "")
+    obj = bpy.data.objects.get(name) if name else None
+    if obj is None:
+        return
+    vl = _resolve_record_view_layer(scene, rec, fallback_view_layer=fallback_view_layer)
+    obj.hide_viewport = bool(rec.get("hide_viewport", False))
+    obj.hide_render = bool(rec.get("hide_render", False))
+    if vl is not None and obj.name in vl.objects:
+        obj.hide_set(bool(rec.get("hide_get", False)), view_layer=vl)
+
+
 def _hide_originals(context) -> None:
     from . import props
 
@@ -959,21 +1443,31 @@ def _hide_originals(context) -> None:
     if not s.hide_originals:
         return
 
-    # Preserve previously recorded baseline visibility if originals are already hidden.
-    records = {}
+    # Load previously recorded baseline visibility so rebakes preserve original states.
+    records: Dict[str, dict] = {}
     if s.hidden_originals_json:
         try:
             for rec in json.loads(s.hidden_originals_json):
-                records[rec["name"]] = rec
+                if isinstance(rec, dict) and rec.get("name"):
+                    records[str(rec["name"])] = rec
         except (ValueError, TypeError, KeyError):
             records = {}
 
     view_layer = context.view_layer
-    for obj in _collect_cast_template_objects(context):
-        in_vl = obj.name in view_layer.objects
+    current_objs = _collect_cast_template_objects(context)
+    current_names = {o.name for o in current_objs}
+
+    # Restore templates belonging to cast members that were removed since the last bake.
+    for old_name in list(records.keys()):
+        if old_name not in current_names:
+            _restore_single_original_record(scene, records.pop(old_name), fallback_view_layer=view_layer)
+
+    for obj in current_objs:
+        in_vl = view_layer is not None and obj.name in view_layer.objects
         if obj.name not in records:
             records[obj.name] = {
                 "name": obj.name,
+                "view_layer": view_layer.name if view_layer is not None else "",
                 "hide_viewport": bool(obj.hide_viewport),
                 "hide_render": bool(obj.hide_render),
                 "hide_get": bool(obj.hide_get(view_layer=view_layer)) if in_vl else False,
@@ -985,7 +1479,7 @@ def _hide_originals(context) -> None:
     s.hidden_originals_json = json.dumps(list(records.values()))
 
 
-def restore_hidden_originals(scene) -> None:
+def restore_hidden_originals(scene, view_layer=None) -> None:
     """Restore original template visibility previously hidden by ``simulate()``."""
     from . import props
 
@@ -998,36 +1492,123 @@ def restore_hidden_originals(scene) -> None:
         s.hidden_originals_json = ""
         return
 
-    view_layer = scene.view_layers[0] if len(scene.view_layers) > 0 else None
     for rec in records:
-        name = rec.get("name", "")
-        obj = bpy.data.objects.get(name)
-        if obj is None:
-            continue
-        obj.hide_viewport = bool(rec.get("hide_viewport", False))
-        obj.hide_render = bool(rec.get("hide_render", False))
-        if view_layer is not None and obj.name in view_layer.objects:
-            obj.hide_set(bool(rec.get("hide_get", False)), view_layer=view_layer)
+        if isinstance(rec, dict):
+            _restore_single_original_record(scene, rec, fallback_view_layer=view_layer)
 
     s.hidden_originals_json = ""
 
 
-def _remove_collection_tree(scene, coll, keep_actions: Optional[set] = None) -> None:
-    """Delete ``coll`` and all objects inside it, then purge unused managed actions/frozen data."""
+def _is_owned_sim_collection(scene, coll) -> bool:
     if coll is None:
-        return
-    keep_actions = keep_actions or set()
-    objs = list(coll.objects)
-    for obj in objs:
-        bpy.data.objects.remove(obj, do_unlink=True)
-    if coll.name in scene.collection.children:
-        scene.collection.children.unlink(coll)
-    try:
-        bpy.data.collections.remove(coll)
-    except RuntimeError:
-        pass
+        return False
+    tagged = bool(coll.get(GENERATED_TAG) or coll.get(SIM_TAG) or coll.get(PREVIEW_TAG))
+    if not tagged:
+        return False
+    owner_scene = coll.get(SCENE_NAME_TAG, "")
+    return (not owner_scene) or (owner_scene == scene.name)
 
-    # Clean up unreferenced managed actions.
+
+def _is_owned_sim_object(scene, obj, *, preview_only: bool = False) -> bool:
+    if obj is None:
+        return False
+    if preview_only:
+        tagged = bool(obj.get(PREVIEW_TAG))
+    else:
+        tagged = bool(obj.get(GENERATED_TAG) or obj.get(SIM_TAG) or obj.get(PREVIEW_TAG))
+    if not tagged:
+        return False
+    owner_scene = obj.get(SCENE_NAME_TAG, "")
+    return (not owner_scene) or (owner_scene == scene.name)
+
+
+def _unlink_object_from_scene_tree(coll, obj) -> None:
+    """Unlink ``obj`` from ``coll`` and any nested child collections inside ``coll``."""
+    if obj.name in coll.objects:
+        try:
+            coll.objects.unlink(obj)
+        except RuntimeError:
+            pass
+    for ch in list(coll.children):
+        _unlink_object_from_scene_tree(ch, obj)
+
+
+def _find_layer_collection(layer_coll, target_coll):
+    if layer_coll is None or target_coll is None:
+        return None
+    if layer_coll.collection == target_coll:
+        return layer_coll
+    for child in layer_coll.children:
+        found = _find_layer_collection(child, target_coll)
+        if found is not None:
+            return found
+    return None
+
+
+def _snapshot_collection_visibility(scene, root_coll) -> Tuple[Dict[str, bool], bool, Dict[Tuple[str, int], bool], Dict[int, bool]]:
+    """Capture master & per-cast-uid viewport/render visibility across view layers."""
+    master_vp: Dict[str, bool] = {}
+    master_render = bool(root_coll.hide_render) if root_coll is not None else False
+    type_vp: Dict[Tuple[str, int], bool] = {}
+    type_render: Dict[int, bool] = {}
+    if root_coll is None:
+        return master_vp, master_render, type_vp, type_render
+
+    for vl in scene.view_layers:
+        lc = _find_layer_collection(vl.layer_collection, root_coll)
+        if lc is not None:
+            master_vp[vl.name] = bool(lc.hide_viewport)
+
+    for ch in root_coll.children:
+        if CAST_UID_TAG not in ch:
+            continue
+        c_uid = int(ch[CAST_UID_TAG])
+        type_render[c_uid] = bool(ch.hide_render)
+        for vl in scene.view_layers:
+            lc = _find_layer_collection(vl.layer_collection, ch)
+            if lc is not None:
+                type_vp[(vl.name, c_uid)] = bool(lc.hide_viewport)
+
+    return master_vp, master_render, type_vp, type_render
+
+
+def _apply_collection_visibility(
+    scene,
+    root_coll,
+    type_colls_by_uid: Dict[int, object],
+    master_vp: Dict[str, bool],
+    master_render: bool,
+    type_vp: Dict[Tuple[str, int], bool],
+    type_render: Dict[int, bool],
+) -> None:
+    """Restore preserved master & per-cast-uid viewport/render visibility after rebake."""
+    if root_coll is None:
+        return
+    root_coll.hide_render = bool(master_render)
+    for vl in scene.view_layers:
+        if vl.name in master_vp:
+            lc = _find_layer_collection(vl.layer_collection, root_coll)
+            if lc is not None:
+                lc.hide_viewport = bool(master_vp[vl.name])
+
+    for c_uid, ch in type_colls_by_uid.items():
+        if c_uid in type_render:
+            ch.hide_render = bool(type_render[c_uid])
+        for vl in scene.view_layers:
+            key = (vl.name, c_uid)
+            if key in type_vp:
+                lc = _find_layer_collection(vl.layer_collection, ch)
+                if lc is not None:
+                    lc.hide_viewport = bool(type_vp[key])
+
+
+def _purge_unused_managed_datablocks(
+    keep_actions: Optional[set] = None,
+    keep_datablocks: Optional[set] = None,
+) -> None:
+    keep_actions = keep_actions or set()
+    keep_datablocks = keep_datablocks or set()
+
     for act in list(bpy.data.actions):
         if act.get(ACTION_TAG) and act.name not in keep_actions and act.users == 0:
             try:
@@ -1035,20 +1616,109 @@ def _remove_collection_tree(scene, coll, keep_actions: Optional[set] = None) -> 
             except RuntimeError:
                 pass
 
-    # Clean up unreferenced frozen datablocks.
     for mesh in list(bpy.data.meshes):
-        if mesh.get(geometry.FROZEN_TAG) and mesh.users == 0:
+        if mesh.get(geometry.FROZEN_TAG) and mesh.name not in keep_datablocks and mesh.users == 0:
             try:
                 bpy.data.meshes.remove(mesh)
             except RuntimeError:
                 pass
+
     if hasattr(bpy.data, "pointclouds"):
         for pc in list(bpy.data.pointclouds):
-            if pc.get(geometry.FROZEN_TAG) and pc.users == 0:
+            if pc.get(geometry.FROZEN_TAG) and pc.name not in keep_datablocks and pc.users == 0:
                 try:
                     bpy.data.pointclouds.remove(pc)
                 except RuntimeError:
                     pass
+
+
+def _remove_collection_tree(
+    scene,
+    coll,
+    keep_actions: Optional[set] = None,
+    keep_datablocks: Optional[set] = None,
+) -> None:
+    """Ownership-safe recursive cleanup of ``coll`` and its owned child collections.
+
+    - Foreign (non-sim-tagged) objects or objects linked into other scenes/collections
+      are ONLY unlinked from our collection — NEVER globally deleted!
+    - Foreign child collections are unlinked without deleting them or their contents.
+    - Only exclusively owned simulation-generated objects and collections are removed.
+    """
+    if coll is None:
+        return
+
+    # 1. Discover owned child collections (post-order: children before parents).
+    owned_colls: List[object] = []
+    visited_names: set = set()
+
+    def _walk(c) -> None:
+        if c is None or c.name in visited_names:
+            return
+        visited_names.add(c.name)
+        for ch in list(c.children):
+            if _is_owned_sim_collection(scene, ch):
+                _walk(ch)
+            else:
+                # Foreign child collection placed inside sim collection: unlink only!
+                try:
+                    c.children.unlink(ch)
+                except RuntimeError:
+                    pass
+        owned_colls.append(c)
+
+    _walk(coll)
+    owned_coll_names = {c.name for c in owned_colls}
+
+    # 2. Unlink every object from our owned collections; mark exclusively-owned generated
+    #    objects for deletion only when not linked anywhere else or in another scene.
+    removable_objs: List[object] = []
+    removable_seen: set = set()
+
+    for c in owned_colls:
+        for obj in list(c.objects):
+            is_ours = _is_owned_sim_object(scene, obj)
+            in_foreign_coll = any(uc.name not in owned_coll_names for uc in obj.users_collection)
+            in_other_scene = any(sc != scene and obj.name in sc.objects for sc in bpy.data.scenes)
+            try:
+                c.objects.unlink(obj)
+            except RuntimeError:
+                pass
+            if is_ours and not in_foreign_coll and not in_other_scene and obj.name not in removable_seen:
+                removable_seen.add(obj.name)
+                removable_objs.append(obj)
+
+    # 3. Remove exclusively owned generated objects now that they are unlinked.
+    for obj in removable_objs:
+        try:
+            if len(obj.users_collection) == 0:
+                bpy.data.objects.remove(obj, do_unlink=True)
+        except (ReferenceError, RuntimeError):
+            pass
+
+    # 4a. Unlink all owned child collections while all collection references are live.
+    for parent_c in owned_colls:
+        for ch in list(parent_c.children):
+            if ch.name in owned_coll_names:
+                try:
+                    parent_c.children.unlink(ch)
+                except RuntimeError:
+                    pass
+    if coll.name in scene.collection.children:
+        try:
+            scene.collection.children.unlink(coll)
+        except RuntimeError:
+            pass
+
+    # 4b. Remove unreferenced owned collections bottom-up.
+    for c in owned_colls:
+        try:
+            if c.users == 0:
+                bpy.data.collections.remove(c)
+        except (ReferenceError, RuntimeError):
+            pass
+
+    _purge_unused_managed_datablocks(keep_actions=keep_actions, keep_datablocks=keep_datablocks)
 
 
 def clear_preview(scene) -> None:
@@ -1061,8 +1731,14 @@ def clear_preview(scene) -> None:
     if coll is not None:
         _remove_collection_tree(scene, coll)
     for obj in list(scene.objects):
-        if obj.get(PREVIEW_TAG):
-            bpy.data.objects.remove(obj, do_unlink=True)
+        if _is_owned_sim_object(scene, obj, preview_only=True):
+            in_other_scene = any(sc != scene and obj.name in sc.objects for sc in bpy.data.scenes)
+            _unlink_object_from_scene_tree(scene.collection, obj)
+            if not in_other_scene and len(obj.users_collection) == 0:
+                try:
+                    bpy.data.objects.remove(obj, do_unlink=True)
+                except (ReferenceError, RuntimeError):
+                    pass
 
 
 def clear(scene) -> None:
@@ -1077,31 +1753,32 @@ def clear(scene) -> None:
     if coll is not None:
         _remove_collection_tree(scene, coll)
 
-    # Catch any orphaned managed objects left in the scene.
+    # Ownership-safe orphan sweep for any generated sim objects left in this scene.
     for obj in list(scene.objects):
-        if obj.get(SIM_TAG):
-            bpy.data.objects.remove(obj, do_unlink=True)
+        if not _is_owned_sim_object(scene, obj):
+            continue
+        in_other_scene = any(sc != scene and obj.name in sc.objects for sc in bpy.data.scenes)
+        # Only unlink from scene's collections; never delete if linked in another scene or foreign collection.
+        foreign_colls = [
+            uc for uc in obj.users_collection
+            if not _is_owned_sim_collection(scene, uc) and uc != scene.collection
+        ]
+        if in_other_scene or foreign_colls:
+            for uc in list(obj.users_collection):
+                if _is_owned_sim_collection(scene, uc) or uc == scene.collection:
+                    try:
+                        uc.objects.unlink(obj)
+                    except RuntimeError:
+                        pass
+            continue
+        _unlink_object_from_scene_tree(scene.collection, obj)
+        if len(obj.users_collection) == 0:
+            try:
+                bpy.data.objects.remove(obj, do_unlink=True)
+            except (ReferenceError, RuntimeError):
+                pass
 
-    # Final pass on unused managed actions & frozen datablocks.
-    for act in list(bpy.data.actions):
-        if act.get(ACTION_TAG) and act.users == 0:
-            try:
-                bpy.data.actions.remove(act)
-            except RuntimeError:
-                pass
-    for mesh in list(bpy.data.meshes):
-        if mesh.get(geometry.FROZEN_TAG) and mesh.users == 0:
-            try:
-                bpy.data.meshes.remove(mesh)
-            except RuntimeError:
-                pass
-    if hasattr(bpy.data, "pointclouds"):
-        for pc in list(bpy.data.pointclouds):
-            if pc.get(geometry.FROZEN_TAG) and pc.users == 0:
-                try:
-                    bpy.data.pointclouds.remove(pc)
-                except RuntimeError:
-                    pass
+    _purge_unused_managed_datablocks()
 
     restore_hidden_originals(scene)
     s.signature = ""
@@ -1111,6 +1788,7 @@ def clear(scene) -> None:
     s.node_timeline_json = ""
     s.warnings_json = ""
     s.active_event_index = 0
+    _LAST_PLACEMENT_SIG.pop(scene.name, None)
 
 
 # ---------------------------------------------------------------------------
@@ -1209,7 +1887,11 @@ def _build_node_timeline(
             if nid != last_nid:
                 runs.append([int(frame_start + f), nid])
                 last_nid = nid
-        timeline[instance_names[inst_idx]] = {"cast_uid": c_uid, "runs": runs}
+        timeline[instance_names[inst_idx]] = {
+            "cast_uid": c_uid,
+            "instance_idx": int(inst_idx),
+            "runs": runs,
+        }
     return timeline
 
 
@@ -1261,7 +1943,8 @@ def simulate(context) -> SimResult:
     scene = context.scene
     s = props.settings(scene)
 
-    problems = readiness_problems(scene)
+    # Never block Simulate on a stale placement preview failure; run fresh placement below.
+    problems = readiness_problems(scene, include_placement_preview=False)
     if problems:
         raise ValueError("Cannot simulate:\n- " + "\n- ".join(problems))
 
@@ -1273,64 +1956,128 @@ def simulate(context) -> SimResult:
     box_size_nm: Tuple[float, float, float] = meta["box_size_nm"]
     frame_start: int = meta["frame_start"]
 
-    # Run deterministic offline engine BEFORE mutating existing baked scene collections.
+    # Run deterministic offline engine BEFORE mutating any scene collections or state.
     try:
         result: SimResult = engine.Simulation(config).run()
     except Exception:
         geometry.release_frozen_datablocks(meta["frozen_datablocks"])
         raise
 
-    # Create brand-new collection & slotted Actions; swap atomically only after success.
-    new_coll = bpy.data.collections.new(COLLECTION_NAME)
+    # Snapshot previous per-type eye visibility so rebakes preserve DP1 outliner toggles.
+    old_coll = s.output_collection
+    prev_master_vp, prev_master_render, prev_type_vp, prev_type_render = (
+        _snapshot_collection_visibility(scene, old_coll)
+    )
+
+    stage_tok = uuid.uuid4().hex[:6]
+
+    # Phase 1: Stage new collections, Actions, hierarchies, F-curves, AND ALL metadata
+    # BEFORE touching old_coll, s.output_collection, originals, timeline, or lighting!
+    new_coll = bpy.data.collections.new(f"__pb_stage_{stage_tok}_{COLLECTION_NAME}")
     new_coll[SIM_TAG] = True
+    new_coll[GENERATED_TAG] = True
+    new_coll[SCENE_NAME_TAG] = scene.name
     scene.collection.children.link(new_coll)
 
     created_actions: List[object] = []
+    staged_action_names: List[Tuple[object, str]] = []
+    type_colls: Dict[int, object] = {}
+    type_colls_by_uid: Dict[int, object] = {}
+    staged_type_coll_names: List[Tuple[object, str]] = []
+    staged_roots: List[Tuple[object, str, List[Tuple[object, str]]]] = []
+    committed = False
+
     try:
         n_frames, n_inst, _ = result.position_nm.shape
         frames_arr = np.arange(frame_start, frame_start + n_frames, dtype=np.float64)
         rot_mat_np = np.array(box_rot.to_matrix(), dtype=np.float64)
         box_loc_np = np.array(box_loc, dtype=np.float64)
+        box_half_arr = np.asarray(box_size_nm, dtype=np.float64) * 0.5
+        is_wrap_box = config.box.wall_mode == WALL_WRAP
 
-        # One slotted Action per cast type (each object gets its own ActionSlot).
+        # Create ONE child collection per cast type (for DP1 PB Outliner per-type eyes)
+        # and ONE slotted Action per cast type.
         actions_by_type: Dict[int, object] = {}
         for t_idx, spec in enumerate(config.cast):
-            act = bpy.data.actions.new(name=f"PB_Sim_{spec.name}")
+            shape = shapes[t_idx]
+            c_uid = cast_uids[t_idx]
+
+            t_coll = bpy.data.collections.new(f"__pb_stage_{stage_tok}_{shape.name}")
+            t_coll[SIM_TAG] = True
+            t_coll[GENERATED_TAG] = True
+            t_coll[CAST_UID_TAG] = int(c_uid)
+            t_coll[CAST_NAME_TAG] = str(shape.name)
+            t_coll[SCENE_NAME_TAG] = scene.name
+            new_coll.children.link(t_coll)
+            type_colls[t_idx] = t_coll
+            type_colls_by_uid[int(c_uid)] = t_coll
+            staged_type_coll_names.append((t_coll, str(shape.name)))
+
+            act = bpy.data.actions.new(name=f"__pb_stage_{stage_tok}_PB_Sim_{spec.name}")
             act[ACTION_TAG] = True
             act[SIM_TAG] = True
+            act[GENERATED_TAG] = True
+            act[SCENE_NAME_TAG] = scene.name
             actions_by_type[t_idx] = act
             created_actions.append(act)
+            staged_action_names.append((act, f"PB_Sim_{spec.name}"))
 
         copy_counters: Dict[int, int] = {}
-        instance_names: List[str] = []
+        clean_instance_names: List[str] = []
 
         for inst_idx in range(n_inst):
             t_idx = int(result.agent_types[inst_idx])
             shape = shapes[t_idx]
             c_uid = cast_uids[t_idx]
             action = actions_by_type[t_idx]
+            t_coll = type_colls[t_idx]
 
             copy_num = copy_counters.get(t_idx, 0) + 1
             copy_counters[t_idx] = copy_num
-            root_name = f"{shape.name}_{copy_num:02d}"
+            clean_root_name = f"{shape.name}_{copy_num:02d}"
+            stage_root_name = f"__pb_stage_{stage_tok}_{clean_root_name}"
 
-            root, member_anim_objs, all_objs = _spawn_instance_hierarchy(
-                new_coll, shape, root_name, c_uid, inst_idx
+            root, member_anim_objs, vis_objs, child_renames = _spawn_instance_hierarchy(
+                t_coll, shape, stage_root_name, c_uid, inst_idx, scene_name=scene.name
             )
-            instance_names.append(root.name)
+            clean_instance_names.append(clean_root_name)
+            staged_roots.append((root, clean_root_name, child_renames))
 
             # 1. Root world-space trajectory (rigid box_loc + box_rot ONLY — never scaled!).
-            pos_local_bu = result.position_nm[:, inst_idx, :] * geometry.BU_PER_NM
+            pos_local_nm = result.position_nm[:, inst_idx, :]
+            pos_local_bu = pos_local_nm * geometry.BU_PER_NM
             pos_world_bu = pos_local_bu @ rot_mat_np.T + box_loc_np
             quat_world = _hemisphere_continuous(
                 _quat_mul_batch(box_rot, result.rotation_wxyz[:, inst_idx, :])
             )
 
+            # Detect periodic boundary crossings in WALL_WRAP mode so subframe evaluation
+            # and motion blur never streak across the box interior.
+            crossing_indices: Optional[List[int]] = None
+            if is_wrap_box and n_frames > 1:
+                deltas = np.abs(np.diff(pos_local_nm, axis=0))
+                crossed = np.any(deltas > box_half_arr[None, :], axis=1)
+                if np.any(crossed):
+                    crossing_indices = [int(i) for i in np.nonzero(crossed)[0]]
+
             for axis in range(3):
-                _write_fcurve_bulk(action, root, "location", frames_arr, pos_world_bu[:, axis], index=axis)
+                _write_fcurve_bulk(
+                    action,
+                    root,
+                    "location",
+                    frames_arr,
+                    pos_world_bu[:, axis],
+                    index=axis,
+                    constant_indices=crossing_indices,
+                )
             for comp in range(4):
                 _write_fcurve_bulk(
-                    action, root, "rotation_quaternion", frames_arr, quat_world[:, comp], index=comp
+                    action,
+                    root,
+                    "rotation_quaternion",
+                    frames_arr,
+                    quat_world[:, comp],
+                    index=comp,
                 )
 
             # Set initial transform on frame 0 so frame 0 matches immediately.
@@ -1377,38 +2124,27 @@ def simulate(context) -> SimResult:
                         for axis in range(3):
                             _write_fcurve_bulk(action, m_obj, "scale", sparse_frames, scales[:, axis], index=axis)
 
-            # 3. React Split/Swap visibility keys (CONSTANT interpolation on every object's slot).
-            _write_visibility_keys(action, all_objs, result.active[:, inst_idx], frame_start)
+            # 3. React Split/Swap visibility keys (CONSTANT interpolation on visible objects).
+            _write_visibility_keys(action, vis_objs, result.active[:, inst_idx], frame_start)
 
-        # Atomic swap: remove old collection & preview only now that the new bake succeeded!
-        clear_preview(scene)
-        old_coll = s.output_collection
-        s.output_collection = new_coll
-        if old_coll is not None and old_coll != new_coll:
-            _remove_collection_tree(scene, old_coll, keep_actions={a.name for a in created_actions})
+        # Stage ALL metadata BEFORE swapping output_collection or deleting old_coll!
+        all_warnings = list(meta.get("warnings", ())) + list(result.warnings)
+        event_log = _build_event_log(result, clean_instance_names, cast_uids, frame_start)
+        node_timeline = _build_node_timeline(result, clean_instance_names, cast_uids, frame_start)
 
-        # Hide originals if requested.
-        if s.hide_originals:
-            _hide_originals(context)
-        else:
-            restore_hidden_originals(scene)
-
-        # Re-fit scene lighting / Illustration outline scale to Simulation Box if active.
-        _refit_lighting_to_box(context, box_loc, box_size_nm)
-
-        # Update scene timeline bounds & bake telemetry.
-        scene.frame_start = frame_start
-        scene.frame_end = frame_start + max(1, n_frames - 1)
-
-        event_log = _build_event_log(result, instance_names, cast_uids, frame_start)
-        node_timeline = _build_node_timeline(result, instance_names, cast_uids, frame_start)
+        n_initial_active = int(np.sum(result.active[0])) if n_frames > 0 else 0
+        ever_active = np.any(result.active, axis=0) if n_frames > 0 else np.zeros(n_inst, dtype=bool)
+        n_created_products = int(np.sum(ever_active & (~result.active[0]))) if n_frames > 0 else 0
 
         n_binds = sum(1 for e in result.events if e.kind == "BIND")
         n_reacts = sum(1 for e in result.events if e.kind == "REACT")
         n_releases = sum(1 for e in result.events if e.kind == "RELEASE")
         n_misses = sum(1 for e in result.events if e.kind == "NEAR_MISS")
 
-        parts = [f"{n_inst} copies", f"{n_frames} frames"]
+        parts = [f"{n_initial_active} copies"]
+        if n_created_products:
+            parts.append(f"+{n_created_products} created")
+        parts.append(f"{n_frames} frames")
         if n_binds:
             parts.append(f"{n_binds} bound")
         if n_reacts:
@@ -1419,28 +2155,108 @@ def simulate(context) -> SimResult:
             parts.append(f"{n_misses} near misses")
         if result.skipped_frames > 0:
             parts.append(f"skipped {result.skipped_frames} idle frames")
-        s.summary = " • ".join(parts)
+        staged_summary = " • ".join(parts)
 
-        s.event_log_json = json.dumps(event_log, separators=(",", ":"))
-        s.funnel_json = json.dumps(result.funnel, separators=(",", ":"))
-        s.node_timeline_json = json.dumps(node_timeline, separators=(",", ":"))
-        s.warnings_json = json.dumps(list(result.warnings), separators=(",", ":"))
+        staged_event_log_json = json.dumps(event_log, separators=(",", ":"))
+        staged_funnel_json = json.dumps(result.funnel, separators=(",", ":"))
+        staged_node_timeline_json = json.dumps(node_timeline, separators=(",", ":"))
+        staged_warnings_json = json.dumps(all_warnings, separators=(",", ":"))
+        staged_signature = compute_signature(scene)
+
+        # Phase 2: Atomic commit! Everything above succeeded; now swap cleanly.
+        keep_action_names = {a.name for a in created_actions}
+        keep_db_names = {db.name for db in meta["frozen_datablocks"] if db is not None}
+
+        clear_preview(scene)
+        s.output_collection = new_coll
+        committed = True
+        if old_coll is not None and old_coll != new_coll:
+            _remove_collection_tree(
+                scene,
+                old_coll,
+                keep_actions=keep_action_names,
+                keep_datablocks=keep_db_names,
+            )
+
+        # Rename staged collections, actions, and roots to clean stable names now that
+        # old_coll's objects/collections/actions have been released!
+        new_coll.name = COLLECTION_NAME
+        for t_coll, clean_cname in staged_type_coll_names:
+            t_coll.name = clean_cname
+        for act, clean_aname in staged_action_names:
+            act.name = clean_aname
+
+        actual_instance_names: List[str] = []
+        name_mismatch = False
+        for root, clean_rname, child_renames in staged_roots:
+            root.name = clean_rname
+            final_rname = root.name
+            actual_instance_names.append(final_rname)
+            if final_rname != clean_rname:
+                name_mismatch = True
+            for ch_obj, suffix in child_renames:
+                ch_obj.name = f"{final_rname}{suffix}"
+
+        # If an unrelated scene object held one of our clean names, refresh JSON with actual names.
+        if name_mismatch:
+            event_log = _build_event_log(result, actual_instance_names, cast_uids, frame_start)
+            node_timeline = _build_node_timeline(result, actual_instance_names, cast_uids, frame_start)
+            staged_event_log_json = json.dumps(event_log, separators=(",", ":"))
+            staged_node_timeline_json = json.dumps(node_timeline, separators=(",", ":"))
+
+        # Reconcile preserved per-type & master DP1 visibility states across view layers.
+        context.view_layer.update()
+        _apply_collection_visibility(
+            scene,
+            new_coll,
+            type_colls_by_uid,
+            prev_master_vp,
+            prev_master_render,
+            prev_type_vp,
+            prev_type_render,
+        )
+
+        # Hide originals if requested (and restore any removed cast templates).
+        if s.hide_originals:
+            _hide_originals(context)
+        else:
+            restore_hidden_originals(scene, view_layer=context.view_layer)
+
+        # Re-fit scene lighting / Illustration outline scale to Simulation Box if active.
+        _refit_lighting_to_box(context, box_loc, box_size_nm)
+
+        # Update scene timeline bounds & commit staged telemetry.
+        scene.frame_start = frame_start
+        scene.frame_end = frame_start + max(1, n_frames - 1)
+
+        s.summary = staged_summary
+        s.event_log_json = staged_event_log_json
+        s.funnel_json = staged_funnel_json
+        s.node_timeline_json = staged_node_timeline_json
+        s.warnings_json = staged_warnings_json
         s.active_event_index = 0
-        s.signature = compute_signature(scene)
+        s.placement_ok = True
+        _LAST_PLACEMENT_SIG[scene.name] = _placement_inputs_sig(scene)
+
+        # Compute fresh signature after hide_originals (authored visibility is invariant).
+        final_sig = compute_signature(scene)
+        s.signature = final_sig if final_sig != "__ERROR__" else staged_signature
 
         context.view_layer.update()
         scene.frame_set(frame_start)
         return result
     except Exception:
-        # Roll back partial collection & actions cleanly so old bake stays intact.
-        _remove_collection_tree(scene, new_coll)
-        for act in created_actions:
-            try:
-                if act.users == 0:
-                    bpy.data.actions.remove(act)
-            except (ReferenceError, RuntimeError):
-                pass
-        geometry.release_frozen_datablocks(meta["frozen_datablocks"])
+        if not committed:
+            # Roll back ONLY the failed staged collection, actions & frozen datablocks
+            # so the previous successful bake remains 100% intact!
+            _remove_collection_tree(scene, new_coll)
+            for act in created_actions:
+                try:
+                    if act.users == 0:
+                        bpy.data.actions.remove(act)
+                except (ReferenceError, RuntimeError):
+                    pass
+            geometry.release_frozen_datablocks(meta["frozen_datablocks"])
         raise
 
 
@@ -1468,7 +2284,7 @@ def preview_placement(context) -> Tuple[bool, str]:
             rotations = np.asarray(res.get("rotations", []), dtype=np.float64)
             ok = bool(res.get("ok", False))
             message = str(res.get("message", ""))
-            molarity_map = res.get("molarity_mM_by_type", {})
+            molarity_map = res.get("molarity_mM_by_uid") or res.get("molarity_mM_by_type", {})
             fill_frac = float(res.get("fill_fraction", 0.0))
         else:
             positions, rotations, ok, message, _vol, molarity_map, fill_frac = res
@@ -1489,10 +2305,13 @@ def preview_placement(context) -> Tuple[bool, str]:
 
         s.placement_ok = bool(ok)
         s.placement_summary = summary
+        _LAST_PLACEMENT_SIG[scene.name] = _placement_inputs_sig(scene)
 
         if ok and len(positions) > 0:
             prev_coll = bpy.data.collections.new(PREVIEW_COLLECTION_NAME)
             prev_coll[PREVIEW_TAG] = True
+            prev_coll[GENERATED_TAG] = True
+            prev_coll[SCENE_NAME_TAG] = scene.name
             scene.collection.children.link(prev_coll)
             s.preview_collection = prev_coll
 
@@ -1516,6 +2335,8 @@ def preview_placement(context) -> Tuple[bool, str]:
                 empty.rotation_mode = "QUATERNION"
                 empty.rotation_quaternion = world_q
                 empty[PREVIEW_TAG] = True
+                empty[GENERATED_TAG] = True
+                empty[SCENE_NAME_TAG] = scene.name
                 prev_coll.objects.link(empty)
 
         return bool(ok), summary
@@ -1528,17 +2349,71 @@ def preview_placement(context) -> Tuple[bool, str]:
 # Lightweight frame_change_post handler (Follow Agent highlight ONLY)
 # ---------------------------------------------------------------------------
 
+def resolve_follow_agent_root_name(scene, obj_name: str) -> str:
+    """Resolve a Follow Agent object name (including child pivots/pieces) to its instance root."""
+    if not obj_name:
+        return ""
+    obj = bpy.data.objects.get(obj_name)
+    if obj is None:
+        return obj_name
+    cur = obj
+    seen = set()
+    while cur.parent is not None and cur.name not in seen:
+        seen.add(cur.name)
+        if CAST_UID_TAG in cur.parent or cur.parent.get(SIM_TAG):
+            cur = cur.parent
+        else:
+            break
+    if CAST_UID_TAG in cur and INSTANCE_IDX_TAG in cur:
+        # Also verify against node_timeline_json by (cast_uid, instance_idx) in case renamed.
+        from . import props
+        s = props.settings(scene)
+        if s is not None and s.node_timeline_json:
+            try:
+                tl = json.loads(s.node_timeline_json)
+                if isinstance(tl, dict):
+                    if cur.name in tl:
+                        return cur.name
+                    want_uid = int(cur[CAST_UID_TAG])
+                    want_idx = int(cur[INSTANCE_IDX_TAG])
+                    for k, entry in tl.items():
+                        if (
+                            isinstance(entry, dict)
+                            and int(entry.get("cast_uid", -1)) == want_uid
+                            and int(entry.get("instance_idx", -2)) == want_idx
+                        ):
+                            return str(k)
+            except (ValueError, TypeError):
+                pass
+        return cur.name
+    return obj_name
+
+
+def _is_render_job_running() -> bool:
+    try:
+        return bool(bpy.app.is_job_running("RENDER"))
+    except Exception:
+        return False
+
+
 @persistent
 def _on_frame_change_post(scene, depsgraph=None):
     """Update Brain Editor active-node highlight when ``follow_agent_name`` is set."""
-    if scene is None:
+    if scene is None or _is_render_job_running():
         return
     try:
         from . import brain_tree, props
 
         s = props.settings(scene)
         if not s.follow_agent_name:
+            # Clear stale highlight if any brain tree still has one active.
+            key_follow = getattr(brain_tree, "KEY_FOLLOW", "pb_follow_node_id")
+            if any(c.brain is not None and c.brain.get(key_follow, "") for c in s.cast):
+                brain_tree.highlight_followed_node(scene, scene.frame_current)
             return
+        resolved = resolve_follow_agent_root_name(scene, s.follow_agent_name)
+        if resolved and resolved != s.follow_agent_name:
+            s.follow_agent_name = resolved
         brain_tree.highlight_followed_node(scene, scene.frame_current)
     except Exception:
         pass
