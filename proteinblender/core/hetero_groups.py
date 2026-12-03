@@ -140,13 +140,71 @@ IN_CHAIN = "pb_in_chain"
 _BOND = 1.9
 
 
+# A phosphodiester O3'-P bond is 1.6 A; successive phosphorus atoms of a strand
+# are 5-7 A apart, for a trace that has nothing but them.
+_O3_P_LINK = 2.2
+_P_P_LINK = 8.0
+
+
+def _free_nucleotides(array) -> np.ndarray:
+    """Atoms of modified nucleotides that are bonded into no strand.
+
+    The chemical dictionary lists GDP as "RNA linking", as it does the modified
+    bases of a tRNA, so a name cannot tell a bound ligand from a chain residue.
+    1EFC imported EF-Tu's chain A as 8-513: the protein is 8-393 and its GDP
+    513. A modified nucleotide is a chain residue only when it is bonded into a
+    strand; the four plain bases of RNA and DNA are never taken for ligands.
+    """
+    import biotite.structure as struc
+
+    free = np.zeros(len(array), dtype=bool)
+    odd = struc.filter_nucleotides(array) & ~struc.filter_canonical_nucleotides(array)
+    if not odd.any():
+        return free
+
+    starts = struc.get_residue_starts(array, add_exclusive_stop=True)
+    spans = list(zip(starts[:-1], starts[1:]))
+    residue = np.repeat(np.arange(len(spans)), np.diff(starts))
+    coord = array.coord
+    nucleic = struc.filter_nucleotides(array)
+
+    def of(name):
+        return np.flatnonzero(nucleic & (array.atom_name == name))
+
+    p_atoms, o3_atoms = of("P"), of("O3'")
+
+    def near(here, others, cutoff):
+        """Whether an atom of *others* in another residue is within *cutoff*."""
+        if not len(here) or not len(others):
+            return False
+        others = others[residue[others] != residue[here[0]]]
+        if not len(others):
+            return False
+        gaps = coord[here][:, None] - coord[others][None]
+        return bool((np.sqrt((gaps ** 2).sum(-1)) < cutoff).any())
+
+    for start, stop in spans:
+        if not odd[start]:
+            continue
+        atoms = np.arange(start, stop)
+        p = atoms[array.atom_name[atoms] == "P"]
+        o3 = atoms[array.atom_name[atoms] == "O3'"]
+        linked = near(p, o3_atoms, _O3_P_LINK) or near(o3, p_atoms, _O3_P_LINK)
+        if not linked and stop - start == 1:
+            linked = near(p, p_atoms, _P_P_LINK)
+        free[start:stop] = not linked
+    return free
+
+
 def polymer_mask(array) -> np.ndarray:
     """Boolean mask of the atoms of the chains: amino-acid and nucleotide
-    residues, and any other residue the file puts in a chain's sequence
+    residues (not a nucleotide bound as a ligand, :func:`_free_nucleotides`),
+    and any other residue the file puts in a chain's sequence
     (:func:`mark_chain_residues`)."""
     import biotite.structure as struc
     try:
-        mask = struc.filter_amino_acids(array) | struc.filter_nucleotides(array)
+        nucleotide = struc.filter_nucleotides(array) & ~_free_nucleotides(array)
+        mask = struc.filter_amino_acids(array) | nucleotide
     except Exception:
         logger.exception("Could not classify polymer atoms; treating all as polymer")
         return np.ones(len(array), dtype=bool)

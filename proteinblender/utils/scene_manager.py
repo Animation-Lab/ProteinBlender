@@ -1724,6 +1724,53 @@ def purge_orphaned_molecules_on_load(_dummy):
     purge_orphaned_molecules()
 
 
+#: Molecule signature (:func:`_molecule_undo_signature`) after the last full
+#: undo sync; None until one has run.
+_undo_molecule_signature = [None]
+
+
+def _molecule_undo_signature(scene):
+    """What an undo step would have to change for the molecules to need a
+    full resync: the object counts, and each molecule row's object and
+    domains, with whether its object exists."""
+    objects = bpy.data.objects
+    rows = []
+    for item in getattr(scene, "molecule_list_items", ()):
+        name = getattr(item, "object_name", "") or ""
+        domains = getattr(item, "domains", None)
+        rows.append((getattr(item, "identifier", ""), name, name in objects,
+                     len(domains) if domains is not None else -1))
+    return (len(objects), scene.name, len(scene.objects), tuple(sorted(rows)))
+
+
+def _brain_editor_active(context=None):
+    """Whether the undo was made from the Agent Brain Editor (a Node Editor
+    showing a PBBrainTree)."""
+    context = context or bpy.context
+    area = getattr(context, "area", None)
+    if area is None or area.type != 'NODE_EDITOR':
+        return False
+    space = area.spaces.active if area.spaces else None
+    return getattr(space, "tree_type", "") == 'PBBrainTree'
+
+
+def _brain_undo_fast_path(scene):
+    """Ctrl+Z in the Brain Editor only undoes the brain graph: when the
+    molecules are exactly as the last full sync left them, skip the outliner
+    rebuild and only heal the wrappers' object references (cheap)."""
+    try:
+        if not _brain_editor_active():
+            return False
+        previous = _undo_molecule_signature[0]
+        if previous is None or previous != _molecule_undo_signature(scene):
+            return False
+        _heal_all_wrapper_references(ProteinBlenderScene.get_instance())
+        return True
+    except Exception:
+        logger.exception("brain-editor undo fast path failed; doing a full sync")
+        return False
+
+
 @persistent
 def sync_molecule_list_after_undo(*args):
     """Sync molecule state after undo/redo operations.
@@ -1741,8 +1788,11 @@ def sync_molecule_list_after_undo(*args):
     handles correctly across undo/redo operations.
     """
     try:
-        scene_manager = ProteinBlenderScene.get_instance()
         scene = bpy.context.scene
+        # Brain Editor undo: nothing molecular changed, stay instant.
+        if _brain_undo_fast_path(scene):
+            return
+        scene_manager = ProteinBlenderScene.get_instance()
 
         # Step 1: Heal all existing wrapper references
         _heal_all_wrapper_references(scene_manager)
@@ -1780,6 +1830,7 @@ def sync_molecule_list_after_undo(*args):
             molecule.restore_domain_masks()
             follow_chains(molecule)
         _schedule_molecule_purge()
+        _undo_molecule_signature[0] = _molecule_undo_signature(scene)
         print("========== UNDO/REDO HANDLER COMPLETE ==========\n")
 
     except Exception as e:

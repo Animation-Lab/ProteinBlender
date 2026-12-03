@@ -105,13 +105,19 @@ def _resolve_morphset_display_objects(scene, root_obj) -> List[bpy.types.Object]
 
 
 def _anchor_rotation(scene, puppet_ids: Sequence[str]) -> Matrix:
-    """Orthonormal 3x3 world rotation of the deterministic anchor controller."""
+    """Orthonormal 3x3 world rotation of the anchor controller.
+
+    The anchor is the pose's FIRST puppet (the one a complex pose docks its
+    partners to), so a free-enzyme pose ``[EcoRV]`` and a complex pose
+    ``[EcoRV, DNA]`` store their camera in the same controller's frame. Falls
+    back to the next listed puppet that has a controller.
+    """
     by_id = {
         it.item_id: it
         for it in getattr(scene, "outliner_items", ())
         if it.item_type == "PUPPET"
     }
-    for pid in sorted(set(filter(None, puppet_ids))):
+    for pid in dict.fromkeys(filter(None, puppet_ids)):
         item = by_id.get(pid)
         if item and item.controller_object_name:
             ctrl = bpy.data.objects.get(item.controller_object_name)
@@ -1235,21 +1241,37 @@ def _create_packed_thumbnail_image(uid: str, pixels_hwc4: np.ndarray) -> bpy.typ
 
 
 def _find_reference_view(scene, pose, puppet_ids: Sequence[str]) -> Optional[Tuple[float, float, float, float]]:
-    """Return a controller-local view quaternion from ``pose`` or a sibling pose."""
+    """Return a controller-local view quaternion from ``pose`` or a sibling pose.
+
+    Siblings with exactly the same puppets are preferred; failing that, any
+    sibling with the same ANCHOR (first) puppet, so the enzyme faces the camera
+    the same way in its free poses and in its complexes with a partner. The
+    view is stored relative to the anchor's controller, so a sibling anchored
+    on another puppet never lends its view.
+    """
     if getattr(pose, "has_thumbnail_view", False):
         return tuple(pose.thumbnail_view)
-    target_key = tuple(sorted(set(filter(None, puppet_ids))))
+    ordered = [pid for pid in puppet_ids if pid]
+    target_key = tuple(sorted(set(ordered)))
     if not target_key or not hasattr(scene, "pose_library"):
         return None
+    anchor = ordered[0]
+    same_anchor = None
     for other in reversed(list(scene.pose_library)):
         if other == pose:
             continue
         if not getattr(other, "has_thumbnail_view", False):
             continue
-        other_key = tuple(sorted(set(filter(None, (other.puppet_ids or "").split(",")))))
-        if other_key == target_key:
+        other_ids = [pid for pid in (other.puppet_ids or "").split(",") if pid]
+        # The view is stored in the anchor's frame, so only a sibling with
+        # the same anchor shares it.
+        if not other_ids or other_ids[0] != anchor:
+            continue
+        if tuple(sorted(set(other_ids))) == target_key:
             return tuple(other.thumbnail_view)
-    return None
+        if same_anchor is None:
+            same_anchor = tuple(other.thumbnail_view)
+    return same_anchor
 
 
 def capture_pose_thumbnail(context, pose, resolution: int = THUMBNAIL_RESOLUTION) -> bool:

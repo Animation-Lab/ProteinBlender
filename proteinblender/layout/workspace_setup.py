@@ -5,6 +5,16 @@ import bpy
 # to create the panel from scratch.
 PANEL_WIDTH_FRACTION = 0.30
 
+# The Agent Simulation's own workspace. Its layout (viewport, properties,
+# Brain Editor, timeline) is not ours to rebuild, and a window showing it is
+# never switched away by the Protein Blender setup.
+AGENT_BRAINS_WORKSPACE = "Agent Brains"
+
+
+def _window_shows_agent_brains(window):
+    workspace = getattr(window, "workspace", None) if window is not None else None
+    return workspace is not None and workspace.name == AGENT_BRAINS_WORKSPACE
+
 
 def _is_headless():
     """True when this Blender has no window event loop to finish UI operators.
@@ -46,6 +56,11 @@ class ProteinWorkspaceManager:
         original_workspace_names = [ws.name for ws in bpy.data.workspaces]
         original_workspace_names.append(self.name)
         original_workspace_name = bpy.context.workspace.name
+        # Duplicating would copy (and switch the window away from) the Agent
+        # Brains layout; wait until the user is back on another workspace.
+        if original_workspace_name == AGENT_BRAINS_WORKSPACE or _window_shows_agent_brains(
+                bpy.context.window):
+            return None
 
         # Duplicate the current workspace
         bpy.ops.workspace.duplicate()
@@ -78,18 +93,30 @@ class ProteinWorkspaceManager:
         return self.workspace
 
     def _bind_workspace_context(self):
-        """Activate the managed workspace and discover its editor areas."""
+        """Activate the managed workspace and discover its editor areas.
+
+        A window on the Agent Brains workspace keeps it: the managed
+        workspace's own screen is resolved without activating it.
+        """
         ctx = bpy.context
         self.window = ctx.window or next(iter(ctx.window_manager.windows), None)
         if self.window is None:
             raise RuntimeError("Protein Blender workspace setup requires a window")
-        if self.window.workspace != self.workspace:
-            self.window.workspace = self.workspace
-        self.screen = self.window.screen
+        if _window_shows_agent_brains(self.window):
+            screens = list(getattr(self.workspace, "screens", ()) or ())
+            self.screen = screens[0] if screens else None
+        else:
+            if self.window.workspace != self.workspace:
+                self.window.workspace = self.workspace
+            self.screen = self.window.screen
         if self.screen is None:
             raise RuntimeError("Protein Blender workspace has no active screen")
 
         self._discover_editor_areas()
+
+    def agent_brains_active(self):
+        """Whether the bound window is showing the Agent Brains workspace."""
+        return _window_shows_agent_brains(self.window)
 
     def _discover_editor_areas(self):
         """(Re)resolve the managed editor-area handles from the live screen.
@@ -169,6 +196,19 @@ class ProteinWorkspaceManager:
     def add_panels_to_workspace(self):
         if _is_headless():
             return
+        # Never rearrange editors while the window shows Agent Brains: the
+        # screen operators act on the window's visible screen, which is the
+        # Brain Editor's layout, not ours.
+        if self.window is None:
+            self.window = (bpy.context.window
+                           or next(iter(bpy.context.window_manager.windows), None))
+        if _window_shows_agent_brains(self.window):
+            return
+        if self.screen is None and self.workspace is not None:
+            screens = list(getattr(self.workspace, "screens", ()) or ())
+            self.screen = screens[0] if screens else None
+        if self.screen is None:
+            return
 
         self._discover_editor_areas()
         if not self.main_area:
@@ -222,6 +262,14 @@ class ProteinWorkspaceManager:
     def set_properties_context(self):
         # Set panel area to scene context (all panels in one area)
         if self.panel_area:
+            if _window_shows_agent_brains(self.window):
+                # Our screen is not the window's: set it without an override.
+                try:
+                    self.panel_area.type = 'PROPERTIES'
+                    self.panel_area.spaces.active.context = 'SCENE'
+                except (AttributeError, TypeError, RuntimeError):
+                    pass
+                return
             override = {
                 'window': self.window,
                 'screen': self.screen,
