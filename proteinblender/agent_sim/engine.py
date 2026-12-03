@@ -1751,7 +1751,7 @@ class Simulation:
             if ov_ap > max_excess:
                 max_excess = ov_ap
             ap_tol = (
-                min(0.22, 0.22 * (rad_a + rad_p))
+                min(0.16, 0.18 * (rad_a + rad_p))
                 if (s < samples and (pose_from != pose_to or p_from != p_to))
                 else CLASH_EPS_NM
             )
@@ -2043,7 +2043,7 @@ class Simulation:
                 rad_i = float(self.cast[int(self.agent_types[i])].bead_radius_nm)
                 rad_p_cur = float(self.cast[int(self.agent_types[p])].bead_radius_nm)
                 ap_tol = (
-                    min(0.22, 0.22 * (rad_i + rad_p_cur))
+                    min(0.16, 0.18 * (rad_i + rad_p_cur))
                     if (u < 1.0 - 1e-12 and (st.pose_from != st.pose_to or st.partner_pose_from != st.partner_pose_to))
                     else 0.0
                 )
@@ -4301,7 +4301,7 @@ def probe_settle_feasibility(
             None,
         )
         init_tol = (
-            min(0.22, 0.22 * (rad_a + rad_p))
+            min(0.16, 0.18 * (rad_a + rad_p))
             if pose_from != pose_to
             else CLASH_EPS_NM
         )
