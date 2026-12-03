@@ -1321,7 +1321,10 @@ def test_jaw_closure_clash_vs_baseline_overlap_and_seat_then_close():
         nodes={
             "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("prox",)),
             "prox": S.NodeSpec(node_id="prox", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("bind", "")),
-            "bind": S.NodeSpec(node_id="bind", kind=S.NODE_BIND, settle_mode=S.SETTLE_FRAMES, settle_frames=6, outputs=("es",)),
+            "bind": S.NodeSpec(
+                node_id="bind", kind=S.NODE_BIND, settle_mode=S.SETTLE_FRAMES,
+                settle_frames=6, max_settle_nm=1.5, outputs=("es",),
+            ),
             "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=1),
         },
     )
@@ -2139,3 +2142,1208 @@ def test_equal_fixed_waits_have_no_rule_index_tie_bias():
     wins_b = int(np.sum(res.pose_index[-1] == 2))
     assert wins_a + wins_b == 200
     assert 70 <= wins_a <= 130, f"Tie-break bias detected: {wins_a} vs {wins_b}"
+
+
+# ===========================================================================
+# 14. Red-Team P0 / P1 / P2 Regression Tests (Fixes 1–10)
+# ===========================================================================
+@pytest.mark.unit
+def test_react_split_live_transform_and_pose_continuity():
+    """Fix 1: REACT_SPLIT composes substrate-relative offsets with live held substrate & preserves pose."""
+    # --- Part A: SETTLE_HOLD (0.45 nm off, 30 deg twisted) + non-zero substrate pose ---
+    dock = S.DockSpec(
+        pose_uid="es",
+        anchor_type=0,
+        partner_type=1,
+        partner_slot="DNA",
+        rel_pos_nm=(0.0, 0.0, 3.0),
+        rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.5),
+        patch_partner_nm=(0.0, 0.0, -1.5),
+        capture_offset_nm=0.60,
+        capture_rotation_deg=45.0,
+    )
+    sub_rel_p1 = (-1.2, 0.2, 0.0)
+    sub_rel_p2 = (1.2, -0.2, 0.0)
+    sub_q_p1 = tuple(E.qaxis_angle(np.array([0.0, 1.0, 0.0]), math.radians(10.0)))
+    sub_q_p2 = tuple(E.qaxis_angle(np.array([0.0, 1.0, 0.0]), math.radians(-10.0)))
+
+    # Intentionally bogus precomputed EP destination transforms to verify they are NOT used!
+    react_split = S.ReactSpec(
+        mode=S.REACT_SPLIT,
+        input_types=(1,),
+        output_types=(2, 3),
+        output_rel_pos_nm=((9.0, 9.0, 9.0), (-9.0, -9.0, -9.0)),
+        output_rel_quat_wxyz=((1.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)),
+        output_sub_rel_pos_nm=(sub_rel_p1, sub_rel_p2),
+        output_sub_rel_quat_wxyz=(sub_q_p1, sub_q_p2),
+    )
+    brain = S.BrainSpec(
+        name="EcoRV",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("prox",)),
+            "prox": S.NodeSpec(node_id="prox", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("bind", "")),
+            "bind": S.NodeSpec(node_id="bind", kind=S.NODE_BIND, settle_mode=S.SETTLE_HOLD, outputs=("es",)),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0, outputs=("w",)),
+            "w": S.NodeSpec(node_id="w", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=2.0, outputs=("rx",)),
+            "rx": S.NodeSpec(node_id="rx", kind=S.NODE_REACT, react=react_split, outputs=("ep",)),
+            "ep": S.NodeSpec(node_id="ep", kind=S.NODE_POSE, pose_index=0),
+        },
+    )
+    # Substrate & products share 2 poses; substrate starts in pose 1!
+    sub_brain = S.BrainSpec(
+        name="DNA_b",
+        start_node_id="bent",
+        nodes={"bent": S.NodeSpec(node_id="bent", kind=S.NODE_POSE, pose_index=1)},
+    )
+    two_poses = (np.zeros((1, 3), dtype=np.float64), np.array([[0.1, 0.0, 0.0]], dtype=np.float64))
+    cfg = S.SimConfig(
+        cast=(
+            _sphere_cast("EcoRV", count=1, radius=1.0, hydro_radius=2.5, mobility=0.0, brain=brain),
+            S.CastSpec(
+                name="DNA", puppet_id="p_DNA", count=1, max_instances=1,
+                pose_uids=("straight", "bent"), beads_per_pose=two_poses,
+                bead_radius_nm=0.8, hydro_radius_nm=2.0, mobility=0.0, brain=sub_brain,
+            ),
+            S.CastSpec(
+                name="P1", puppet_id="p_P1", count=0, max_instances=1,
+                pose_uids=("straight", "bent"), beads_per_pose=two_poses,
+                bead_radius_nm=0.5, hydro_radius_nm=1.2, mobility=0.0, is_derived_product=True,
+            ),
+            S.CastSpec(
+                name="P2", puppet_id="p_P2", count=0, max_instances=1,
+                pose_uids=("straight", "bent"), beads_per_pose=two_poses,
+                bead_radius_nm=0.5, hydro_radius_nm=1.2, mobility=0.0, is_derived_product=True,
+            ),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d": dock},
+        frames=8,
+        ns_per_frame=0.5,
+        seed=3,
+    )
+    sim = E.Simulation(cfg)
+    # Place anchor rotated slightly and substrate held 0.45 nm off & 30 deg twisted!
+    q_a = E.qaxis_angle(np.array([0.0, 1.0, 0.0]), math.radians(20.0))
+    pos_a = np.array([1.0, -0.5, 0.25], dtype=np.float64)
+    q_twist = E.qaxis_angle(np.array([0.0, 0.0, 1.0]), math.radians(30.0))
+    rel_pos_hold = np.array([0.0, 0.0, 3.45], dtype=np.float64)
+    pos_sub = pos_a + E.qrot(q_a, rel_pos_hold)
+    q_sub = E.qnorm(E.qmul(q_a, q_twist))
+    _place_two_agents(sim, tuple(pos_a), tuple(q_a), tuple(pos_sub), tuple(q_sub))
+
+    for _ in range(4):
+        sim.step()
+    rx_evs = [e for e in sim.events if e.kind == "REACT"]
+    assert len(rx_evs) == 1
+    p1_idx, p2_idx = rx_evs[0].created_agents
+
+    # Exact continuity (< 1e-6 nm) relative to the live held substrate!
+    exp_p1_pos = pos_sub + E.qrot(q_sub, np.array(sub_rel_p1))
+    exp_p2_pos = pos_sub + E.qrot(q_sub, np.array(sub_rel_p2))
+    exp_p1_q = E.qnorm(E.qmul(q_sub, np.array(sub_q_p1)))
+    exp_p2_q = E.qnorm(E.qmul(q_sub, np.array(sub_q_p2)))
+    assert float(np.linalg.norm(sim.pos[p1_idx] - exp_p1_pos)) < 1e-6
+    assert float(np.linalg.norm(sim.pos[p2_idx] - exp_p2_pos)) < 1e-6
+    assert math.degrees(E.qangle_rad(sim.q[p1_idx], exp_p1_q)) < 1e-4
+    assert math.degrees(E.qangle_rad(sim.q[p2_idx], exp_p2_q)) < 1e-4
+    # Conformation / pose continuity preserved (pose 1, NOT reset to 0!)
+    assert int(sim.pose_index[p1_idx]) == 1
+    assert int(sim.pose_index[p2_idx]) == 1
+
+    # --- Part B: Flipped 2-fold capture -> P1 and P2 swap with < 1e-6 nm discontinuity ---
+    dock_2f = S.DockSpec(
+        pose_uid="es",
+        anchor_type=0,
+        partner_type=1,
+        partner_slot="DNA",
+        rel_pos_nm=(0.0, 0.0, 3.0),
+        rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.5),
+        patch_partner_nm=(0.0, 0.0, -1.5),
+        capture_offset_nm=0.60,
+        capture_rotation_deg=45.0,
+        two_fold_symmetry=True,
+    )
+    brain_2f = S.BrainSpec(
+        name="EcoRV_2f",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("prox",)),
+            "prox": S.NodeSpec(node_id="prox", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("bind", "")),
+            "bind": S.NodeSpec(node_id="bind", kind=S.NODE_BIND, settle_mode=S.SETTLE_FRAMES, settle_frames=2, outputs=("es",)),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0, outputs=("w",)),
+            "w": S.NodeSpec(node_id="w", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=2.0, outputs=("rx",)),
+            "rx": S.NodeSpec(node_id="rx", kind=S.NODE_REACT, react=react_split, outputs=("ep",)),
+            "ep": S.NodeSpec(node_id="ep", kind=S.NODE_POSE, pose_index=0),
+        },
+    )
+    cfg_2f = S.SimConfig(
+        cast=(
+            _sphere_cast("EcoRV", count=1, radius=1.0, hydro_radius=2.5, mobility=0.0, brain=brain_2f),
+            _sphere_cast("DNA", count=1, radius=0.8, hydro_radius=2.0, mobility=0.0),
+            _sphere_cast("P1", count=0, max_instances=1, radius=0.5, hydro_radius=1.2, mobility=0.0),
+            _sphere_cast("P2", count=0, max_instances=1, radius=0.5, hydro_radius=1.2, mobility=0.0),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d": dock_2f},
+        frames=10,
+        ns_per_frame=0.5,
+        seed=5,
+    )
+    sim_2f = E.Simulation(cfg_2f)
+    q_180z = E.qaxis_angle(np.array([0.0, 0.0, 1.0]), math.pi)
+    _place_two_agents(sim_2f, (0, 0, 0), (1, 0, 0, 0), (0, 0, 3.0), tuple(q_180z))
+    for _ in range(7):
+        sim_2f.step()
+    rx_2f = [e for e in sim_2f.events if e.kind == "REACT"]
+    assert len(rx_2f) == 1
+    p1_2f, p2_2f = rx_2f[0].created_agents
+    # Under 180 deg Z flip, (-1.2, 0.2, 0) maps to (+1.2, -0.2, 0) + (0, 0, 3.0)!
+    exp_2f_p1 = np.array([0.0, 0.0, 3.0]) + E.qrot(q_180z, np.array(sub_rel_p1))
+    exp_2f_p2 = np.array([0.0, 0.0, 3.0]) + E.qrot(q_180z, np.array(sub_rel_p2))
+    assert float(np.linalg.norm(sim_2f.pos[p1_2f] - exp_2f_p1)) < 1e-6
+    assert float(np.linalg.norm(sim_2f.pos[p2_2f] - exp_2f_p2)) < 1e-6
+
+
+@pytest.mark.unit
+def test_complex_pose_transition_uses_per_pair_baseline_overlap():
+    """Fix 2: ES -> TS -> EP sweeps against max(from_baseline, to_baseline) from complex_pair_baselines_nm."""
+    rad = 0.6
+    # Partner sits at (0, 0, 2.0), sum of radii = 1.2 nm.
+    # ES jaw at x=1.15 -> dist=1.15 -> raw overlap = 0.05 nm
+    # TS jaw clamps tighter to x=0.95 -> dist=0.95 -> raw overlap = 0.25 nm!
+    # EP jaw opens to x=1.16 -> dist=1.16 -> raw overlap = 0.04 nm
+    # BAD_TS jaw clips to x=0.50 -> dist=0.50 -> raw overlap = 0.70 nm (> 0.26!)
+    es_beads = np.array([[0.0, 0.0, 0.0], [1.15, 0.0, 2.0]], dtype=np.float64)
+    ts_beads = np.array([[0.0, 0.0, 0.0], [0.95, 0.0, 2.0]], dtype=np.float64)
+    ep_beads = np.array([[0.0, 0.0, 0.0], [1.16, 0.0, 2.0]], dtype=np.float64)
+    bad_ts_beads = np.array([[0.0, 0.0, 0.0], [0.50, 0.0, 2.0]], dtype=np.float64)
+
+    es_pair_mat = np.array([[0.0], [0.05]], dtype=np.float64)
+    dock = S.DockSpec(
+        pose_uid="es",
+        anchor_type=0,
+        partner_type=1,
+        partner_slot="DNA",
+        rel_pos_nm=(0.0, 0.0, 2.0),
+        rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.0),
+        patch_partner_nm=(0.0, 0.0, -1.0),
+        capture_offset_nm=0.6,
+        capture_rotation_deg=45.0,
+        baseline_overlap_nm=0.05,
+        baseline_pair_overlap=es_pair_mat,
+    )
+    brain_ok = S.BrainSpec(
+        name="E",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("prox",)),
+            "prox": S.NodeSpec(node_id="prox", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("bind", "")),
+            "bind": S.NodeSpec(node_id="bind", kind=S.NODE_BIND, settle_mode=S.SETTLE_HOLD, outputs=("es",)),
+            "es": S.NodeSpec(
+                node_id="es", kind=S.NODE_POSE, pose_index=0,
+                complex_pair_baselines_nm=((1, 0.05),), outputs=("w1",),
+            ),
+            "w1": S.NodeSpec(node_id="w1", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=2.0, outputs=("ts",)),
+            "ts": S.NodeSpec(
+                node_id="ts", kind=S.NODE_POSE, pose_index=1, blend_frames=3,
+                complex_pair_baselines_nm=((1, 0.26),), outputs=("ep",),
+            ),
+            "ep": S.NodeSpec(
+                node_id="ep", kind=S.NODE_POSE, pose_index=2, blend_frames=2,
+                complex_pair_baselines_nm=((1, 0.05),),
+            ),
+        },
+    )
+    cfg_ok = S.SimConfig(
+        cast=(
+            _sphere_cast("E", count=1, radius=rad, hydro_radius=2.0, mobility=0.0, brain=brain_ok,
+                         beads_per_pose=(es_beads, ts_beads, ep_beads)),
+            _sphere_cast("DNA", count=1, radius=rad, hydro_radius=1.5, mobility=0.0),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d": dock},
+        frames=15,
+        ns_per_frame=0.5,
+        seed=1,
+    )
+    sim_ok = E.Simulation(cfg_ok)
+    _place_two_agents(sim_ok, (0, 0, 0), (1, 0, 0, 0), (0, 0, 2.0), (1, 0, 0, 0))
+    for _ in range(12):
+        sim_ok.step()
+    assert sim_ok.node_id[0] == "ep"
+    assert not any(e.kind == "SETTLE_BLOCKED" for e in sim_ok.events)
+
+    # Rogue pose exceeding TS's own baseline (0.70 > 0.26) MUST STILL be blocked!
+    brain_bad = S.BrainSpec(
+        name="E_bad",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("prox",)),
+            "prox": S.NodeSpec(node_id="prox", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("bind", "")),
+            "bind": S.NodeSpec(node_id="bind", kind=S.NODE_BIND, settle_mode=S.SETTLE_HOLD, outputs=("es",)),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0, outputs=("w1",)),
+            "w1": S.NodeSpec(node_id="w1", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=2.0, outputs=("bad_ts",)),
+            "bad_ts": S.NodeSpec(
+                node_id="bad_ts", kind=S.NODE_POSE, pose_index=1, blend_frames=2,
+                complex_pair_baselines_nm=((1, 0.26),),
+            ),
+        },
+    )
+    cfg_bad = S.SimConfig(
+        cast=(
+            _sphere_cast("E", count=1, radius=rad, hydro_radius=2.0, mobility=0.0, brain=brain_bad,
+                         beads_per_pose=(es_beads, bad_ts_beads)),
+            _sphere_cast("DNA", count=1, radius=rad, hydro_radius=1.5, mobility=0.0),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d": dock},
+        frames=10,
+        ns_per_frame=0.5,
+        seed=1,
+    )
+    sim_bad = E.Simulation(cfg_bad)
+    _place_two_agents(sim_bad, (0, 0, 0), (1, 0, 0, 0), (0, 0, 2.0), (1, 0, 0, 0))
+    for _ in range(6):
+        sim_bad.step()
+    assert sim_bad.node_id[0] == "es"
+    assert any(e.kind == "SETTLE_BLOCKED" and e.node_id == "bad_ts" for e in sim_bad.events)
+
+
+@pytest.mark.unit
+def test_immediate_pose_children_and_unhandled_chance_fail_rearm():
+    """Fix 3: Start->Pose, Bind->ES->immediate child, and Fixed Wait->Chance(0%) unwired Fail rearm."""
+    # --- Part A: Start -> Pose -> Pose (immediate children from Start!) ---
+    brain_start = S.BrainSpec(
+        name="StartImm",
+        start_node_id="p0",
+        nodes={
+            "p0": S.NodeSpec(node_id="p0", kind=S.NODE_POSE, pose_index=0, blend_frames=0, outputs=("p1",)),
+            "p1": S.NodeSpec(node_id="p1", kind=S.NODE_POSE, pose_index=1, blend_frames=2, outputs=("p2",)),
+            "p2": S.NodeSpec(node_id="p2", kind=S.NODE_POSE, pose_index=2, blend_frames=0),
+        },
+    )
+    cfg_start = S.SimConfig(
+        cast=(_sphere_cast("A", count=1, mobility=0.0, brain=brain_start, poses=3),),
+        box=S.BoxSpec(size_nm=(20.0, 20.0, 20.0)),
+        frames=6,
+        ns_per_frame=1.0,
+        seed=1,
+    )
+    res_start = E.Simulation(cfg_start).run()
+    assert res_start.node_ids[-1][0] == "p2"
+    assert int(res_start.pose_index[-1, 0]) == 2
+
+    # --- Part B: Bind -> ES -> immediate Release (both SETTLE_FRAMES and SETTLE_HOLD) ---
+    dock = S.DockSpec(
+        pose_uid="es", anchor_type=0, partner_type=1, partner_slot="S",
+        rel_pos_nm=(0.0, 0.0, 3.0), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.5), patch_partner_nm=(0.0, 0.0, -1.5),
+        capture_offset_nm=0.6, capture_rotation_deg=45.0,
+    )
+    for mode, s_frames in ((S.SETTLE_FRAMES, 3), (S.SETTLE_HOLD, 0)):
+        brain_b = S.BrainSpec(
+            name="BindImm",
+            start_node_id="free",
+            nodes={
+                "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("prox",)),
+                "prox": S.NodeSpec(node_id="prox", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("bind", "")),
+                "bind": S.NodeSpec(node_id="bind", kind=S.NODE_BIND, settle_mode=mode, settle_frames=s_frames, outputs=("es",)),
+                "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0, outputs=("rel",)),
+                "rel": S.NodeSpec(node_id="rel", kind=S.NODE_RELEASE, outputs=("done",)),
+                "done": S.NodeSpec(node_id="done", kind=S.NODE_POSE, pose_index=1, blend_frames=0),
+            },
+        )
+        cfg_b = S.SimConfig(
+            cast=(
+                _sphere_cast("E", count=1, radius=1.0, hydro_radius=2.0, mobility=0.0, brain=brain_b, poses=2),
+                _sphere_cast("S", count=1, radius=1.0, hydro_radius=1.5, mobility=0.0),
+            ),
+            box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+            docks={"d": dock},
+            frames=8,
+            ns_per_frame=0.5,
+            seed=1,
+        )
+        sim_b = E.Simulation(cfg_b)
+        _place_two_agents(sim_b, (0, 0, 0), (1, 0, 0, 0), (0, 0, 3.0), (1, 0, 0, 0))
+        for _ in range(6):
+            sim_b.step()
+        assert sim_b.node_id[0] == "done", f"Immediate child after Bind ({mode}) stalled!"
+        assert any(e.kind == "RELEASE" for e in sim_b.events)
+        assert sim_b.anchor_of[1] == -1
+
+    # --- Part C: Fixed Wait -> Chance(0%) unwired Fail rearms while preserving competing Wait ---
+    brain_rearm = S.BrainSpec(
+        name="Rearm",
+        start_node_id="p0",
+        nodes={
+            "p0": S.NodeSpec(node_id="p0", kind=S.NODE_POSE, pose_index=0, outputs=("w_short", "w_long")),
+            "w_short": S.NodeSpec(
+                node_id="w_short", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED,
+                wait_frames=3.0, outputs=("ch0",),
+            ),
+            "ch0": S.NodeSpec(node_id="ch0", kind=S.NODE_CHANCE, chance=0.0, outputs=("never", "")),
+            "never": S.NodeSpec(node_id="never", kind=S.NODE_POSE, pose_index=2, blend_frames=0),
+            "w_long": S.NodeSpec(
+                node_id="w_long", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED,
+                wait_frames=10.0, outputs=("done",),
+            ),
+            "done": S.NodeSpec(node_id="done", kind=S.NODE_POSE, pose_index=1, blend_frames=0),
+        },
+    )
+    cfg_rearm = S.SimConfig(
+        cast=(_sphere_cast("A", count=1, mobility=0.0, brain=brain_rearm, poses=3),),
+        box=S.BoxSpec(size_nm=(20.0, 20.0, 20.0)),
+        frames=14,
+        ns_per_frame=1.0,
+        seed=1,
+    )
+    res_rearm = E.Simulation(cfg_rearm).run()
+    ch_fails = [e.frame for e in res_rearm.events if e.kind == "CHANCE_FAIL"]
+    assert ch_fails == [3, 6, 9], f"Expected rearmed Chance(0%) fails at [3, 6, 9], got {ch_fails}"
+    done_evs = [e.frame for e in res_rearm.events if e.kind == "POSE" and e.node_id == "done"]
+    assert done_evs == [10], f"Competing wait must still fire at exact frame 10, got {done_evs}"
+
+
+@pytest.mark.unit
+def test_occupied_agents_cannot_bind_and_complex_partner_articulation():
+    """Fix 4: Held/settling partners cannot initiate captures; dock & complex poses articulate partners."""
+    # --- Part A: Held agent B (with active Proximity brain) cannot bind C ---
+    dock_ab = S.DockSpec(
+        pose_uid="ab", anchor_type=0, partner_type=1, partner_slot="B",
+        rel_pos_nm=(0.0, 0.0, 3.0), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.5), patch_partner_nm=(0.0, 0.0, -1.5),
+        capture_offset_nm=0.6, capture_rotation_deg=180.0,
+    )
+    dock_bc = S.DockSpec(
+        pose_uid="bc", anchor_type=1, partner_type=2, partner_slot="C",
+        rel_pos_nm=(0.0, 0.0, 3.0), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.5), patch_partner_nm=(0.0, 0.0, -1.5),
+        capture_offset_nm=0.6, capture_rotation_deg=180.0,
+    )
+    brain_a = S.BrainSpec(
+        name="A", start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p",)),
+            "p": S.NodeSpec(node_id="p", kind=S.NODE_PROXIMITY, dock_id="ab", outputs=("b", "")),
+            "b": S.NodeSpec(node_id="b", kind=S.NODE_BIND, settle_mode=S.SETTLE_HOLD, outputs=("held",)),
+            "held": S.NodeSpec(node_id="held", kind=S.NODE_POSE, pose_index=0),
+        },
+    )
+    brain_b = S.BrainSpec(
+        name="B", start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p",)),
+            "p": S.NodeSpec(node_id="p", kind=S.NODE_PROXIMITY, dock_id="bc", outputs=("b", "")),
+            "b": S.NodeSpec(node_id="b", kind=S.NODE_BIND, settle_mode=S.SETTLE_HOLD, outputs=("held",)),
+            "held": S.NodeSpec(node_id="held", kind=S.NODE_POSE, pose_index=0),
+        },
+    )
+    cfg_occ = S.SimConfig(
+        cast=(
+            _sphere_cast("A", count=1, radius=1.0, hydro_radius=2.0, mobility=0.0, brain=brain_a),
+            _sphere_cast("B", count=1, radius=1.0, hydro_radius=2.0, mobility=0.0, brain=brain_b),
+            _sphere_cast("C", count=1, radius=1.0, hydro_radius=2.0, mobility=0.0),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"ab": dock_ab, "bc": dock_bc},
+        frames=8,
+        ns_per_frame=0.5,
+        seed=2,
+    )
+    sim_occ = E.Simulation(cfg_occ)
+    # First put A and B in dock range, C far away -> A binds B on frame 1
+    sim_occ.pos[0] = np.array([0.0, 0.0, 0.0])
+    sim_occ.q[0] = np.array([1.0, 0.0, 0.0, 0.0])
+    sim_occ.pos[1] = np.array([0.0, 0.0, 3.0])
+    sim_occ.q[1] = np.array([1.0, 0.0, 0.0, 0.0])
+    sim_occ.pos[2] = np.array([12.0, 0.0, 0.0])
+    sim_occ.q[2] = np.array([1.0, 0.0, 0.0, 0.0])
+    for k in range(3):
+        sim_occ._world_cache[k] = None
+        sim_occ.grid.insert(k, sim_occ.pos[k])
+    sim_occ.step()
+    assert sim_occ.anchor_of[1] == 0
+
+    # Now place C directly in B's capture site -> B is already held by A so B MUST NOT bind C!
+    sim_occ.pos[2] = np.array([0.0, 0.0, 6.0])
+    sim_occ._world_cache[2] = None
+    sim_occ.grid.insert(2, sim_occ.pos[2])
+    for _ in range(4):
+        sim_occ.step()
+    assert sim_occ.anchor_of[2] == -1
+    assert len(sim_occ.held_partners[1]) == 0
+
+    # Also verify B cannot bind C while B is actively SETTLING as A's partner!
+    brain_a_settle = S.BrainSpec(
+        name="A_st", start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p",)),
+            "p": S.NodeSpec(node_id="p", kind=S.NODE_PROXIMITY, dock_id="ab", outputs=("b", "")),
+            "b": S.NodeSpec(node_id="b", kind=S.NODE_BIND, settle_mode=S.SETTLE_FRAMES, settle_frames=5, outputs=("held",)),
+            "held": S.NodeSpec(node_id="held", kind=S.NODE_POSE, pose_index=0),
+        },
+    )
+    cfg_st = S.SimConfig(
+        cast=(
+            _sphere_cast("A", count=1, radius=1.0, hydro_radius=2.0, mobility=0.0, brain=brain_a_settle),
+            _sphere_cast("B", count=1, radius=1.0, hydro_radius=2.0, mobility=0.0, brain=brain_b),
+            _sphere_cast("C", count=1, radius=1.0, hydro_radius=2.0, mobility=0.0),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"ab": dock_ab, "bc": dock_bc},
+        frames=8, ns_per_frame=0.5, seed=2,
+    )
+    sim_st = E.Simulation(cfg_st)
+    sim_st.pos[0] = np.array([0.0, 0.0, 0.0])
+    sim_st.pos[1] = np.array([0.0, 0.0, 3.3])
+    sim_st.pos[2] = np.array([12.0, 0.0, 0.0])
+    for k in range(3):
+        sim_st.q[k] = np.array([1.0, 0.0, 0.0, 0.0])
+        sim_st._world_cache[k] = None
+        sim_st.grid.insert(k, sim_st.pos[k])
+    sim_st.step()  # frame 1: A starts settling B (settling_as_partner[1] == 0)
+    assert sim_st.settling_as_partner[1] == 0
+    sim_st.pos[2] = np.array([0.0, 0.0, 6.2])
+    sim_st._world_cache[2] = None
+    sim_st.grid.insert(2, sim_st.pos[2])
+    for _ in range(3):
+        sim_st.step()
+    assert sim_st.anchor_of[2] == -1
+    assert len(sim_st.held_partners[1]) == 0
+
+    # --- Part B: Partner articulates via dock.partner_pose_index and node.complex_partner_poses ---
+    dock_art = S.DockSpec(
+        pose_uid="es", anchor_type=0, partner_type=1, partner_slot="S",
+        rel_pos_nm=(0.0, 0.0, 3.0), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.5), patch_partner_nm=(0.0, 0.0, -1.5),
+        capture_offset_nm=0.6, capture_rotation_deg=45.0,
+        partner_pose_index=1,
+    )
+    brain_art = S.BrainSpec(
+        name="E_art",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("prox",)),
+            "prox": S.NodeSpec(node_id="prox", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("bind", "")),
+            "bind": S.NodeSpec(node_id="bind", kind=S.NODE_BIND, settle_mode=S.SETTLE_FRAMES, settle_frames=4, outputs=("es",)),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=1, outputs=("w1",)),
+            "w1": S.NodeSpec(node_id="w1", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=2.0, outputs=("ts",)),
+            "ts": S.NodeSpec(
+                node_id="ts", kind=S.NODE_POSE, pose_index=1, blend_frames=4,
+                complex_partner_poses=((1, 2),), outputs=("ep",),
+            ),
+            "ep": S.NodeSpec(
+                node_id="ep", kind=S.NODE_POSE, pose_index=0, blend_frames=0,
+                complex_partner_poses=((1, 0),),
+            ),
+        },
+    )
+    cfg_art = S.SimConfig(
+        cast=(
+            _sphere_cast("E", count=1, radius=0.8, hydro_radius=2.0, mobility=0.0, brain=brain_art, poses=2),
+            _sphere_cast("S", count=1, radius=0.8, hydro_radius=1.5, mobility=0.0, poses=3),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d": dock_art},
+        frames=18,
+        ns_per_frame=0.5,
+        seed=1,
+    )
+    sim_art = E.Simulation(cfg_art)
+    _place_two_agents(sim_art, (0, 0, 0), (1, 0, 0, 0), (0, 0, 3.2), (1, 0, 0, 0))
+    snaps = [sim_art._snapshot()]
+    for _ in range(15):
+        sim_art.step()
+        snaps.append(sim_art._snapshot())
+    res_art = sim_art._pack_result(snaps, list(sim_art.events), 0, True)
+
+    # Bind at frame 1, 4-frame settle -> ES at frame 5: partner reached pose 1!
+    assert int(res_art.pose_index[5, 1]) == 1
+    assert int(res_art.pose_blend_from[5, 1]) == -1
+    # During TS blend (frames 8..10), partner blends 1 -> 2 and arrives at pose 2 -> immediate EP pose 0!
+    assert any(int(res_art.pose_index[f, 1]) == 2 and int(res_art.pose_blend_from[f, 1]) == 1 for f in range(7, 12))
+    assert int(res_art.pose_index[-1, 1]) == 0
+
+
+@pytest.mark.unit
+def test_initial_placement_uses_authored_start_pose():
+    """Fix 5: preview_initial_placement and Simulation.__init__ pack using Start pose beads & extents."""
+    tiny_pose0 = np.array([[0.0, 0.0, 0.0]], dtype=np.float64)
+    huge_start_pose1 = np.array([[-4.0, 0.0, 0.0], [0.0, 0.0, 0.0], [4.0, 0.0, 0.0]], dtype=np.float64)
+    rad = 0.5  # Start pose span = 8.0 + 2*0.5 = 9.0 nm!
+    brain = S.BrainSpec(
+        name="Start1",
+        start_node_id="s1",
+        nodes={"s1": S.NodeSpec(node_id="s1", kind=S.NODE_POSE, pose_index=1, is_start=True)},
+    )
+    cast = _sphere_cast(
+        "Rod", count=1, radius=rad, hydro_radius=2.0, mobility=0.0,
+        brain=brain, beads_per_pose=(tiny_pose0, huge_start_pose1),
+    )
+
+    # 5 nm box fits pose 0 (diameter 1 nm), MUST REJECT Start pose 1 (length 9 nm > diagonal 6.93 nm)!
+    cfg_too_small = S.SimConfig(
+        cast=(cast,),
+        box=S.BoxSpec(size_nm=(5.0, 5.0, 5.0), wall_mode=S.WALL_BOUNCE),
+        frames=3,
+        seed=1,
+    )
+    prev_small = E.preview_initial_placement(cfg_too_small)
+    assert not prev_small[2], "Preview must reject box too small for Start pose 1"
+    with pytest.raises(ValueError, match="too small"):
+        E.Simulation(cfg_too_small)
+
+    # 11 nm box fits Start pose 1 with strict zero wall penetration and zero neighbor overlap!
+    cast_two = _sphere_cast(
+        "Rod", count=2, radius=rad, hydro_radius=2.0, mobility=0.0,
+        brain=brain, beads_per_pose=(tiny_pose0, huge_start_pose1),
+    )
+    cfg_fit = S.SimConfig(
+        cast=(cast_two,),
+        box=S.BoxSpec(size_nm=(11.0, 11.0, 11.0), wall_mode=S.WALL_BOUNCE),
+        frames=3,
+        seed=4,
+    )
+    pos, rot, ok, _, _, _, _ = E.preview_initial_placement(cfg_fit)
+    assert ok
+    half = np.array([5.5, 5.5, 5.5])
+    wb_list = []
+    for k in range(2):
+        wb = pos[k] + huge_start_pose1 @ E.qmat(rot[k]).T
+        assert np.all(np.abs(wb) <= half - rad + 1e-6), "Preview violated wall for Start pose 1"
+        wb_list.append(wb)
+    assert E._pair_excess_overlap(wb_list[0], rad, wb_list[1], rad) < 1e-5
+
+    sim_fit = E.Simulation(cfg_fit)
+    assert sim_fit._depth([0]) < 1e-6
+    assert sim_fit._depth([1]) < 1e-6
+
+
+@pytest.mark.unit
+def test_articulated_slerp_arc_sweep_unbound_pose_sweep_and_interrupted_blend():
+    """Fix 6: Rigid-member slerp arc beads, unbound pose sweep, and smooth interrupted blends."""
+    # --- Part A: Arc vs chord steric sweep + unbound pose sweep ---
+    # Member 0 is base at origin; Member 1 hinges at origin with bead at (0, 0, 4.0).
+    # Pose 0: quat = identity -> bead at (0, 0, 4.0)
+    # Pose 1: quat = 120 deg around X -> bead at (0, -4*sin(120), 4*cos(120)) = (0, -3.4641, -2.0)
+    # At u = 0.5:
+    #   Slerp arc (60 deg around X): bead at (0, -3.4641, +2.0) (radius 4.0 nm)
+    #   Linear chord midpoint:        bead at (0, -1.7320, +1.0) (radius 2.0 nm)
+    q0 = np.array([[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]], dtype=np.float64)
+    q120 = E.qaxis_angle(np.array([1.0, 0.0, 0.0]), math.radians(120.0))
+    q1 = np.array([[1.0, 0.0, 0.0, 0.0], q120], dtype=np.float64)
+    locs = np.zeros((2, 3), dtype=np.float64)
+    bead_m_idx = np.array([0, 1], dtype=np.int32)
+    m_local = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 4.0]], dtype=np.float64)
+    beads_p0 = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 4.0]], dtype=np.float64)
+    beads_p1 = np.array([[0.0, 0.0, 0.0], E.qrot(q120, np.array([0.0, 0.0, 4.0]))], dtype=np.float64)
+
+    brain_hinge = S.BrainSpec(
+        name="Hinge",
+        start_node_id="open",
+        nodes={
+            "open": S.NodeSpec(node_id="open", kind=S.NODE_POSE, pose_index=0, outputs=("w",)),
+            "w": S.NodeSpec(node_id="w", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=2.0, outputs=("closed",)),
+            "closed": S.NodeSpec(node_id="closed", kind=S.NODE_POSE, pose_index=1, blend_frames=6),
+        },
+    )
+    hinge_cast = S.CastSpec(
+        name="Hinge", puppet_id="p_Hinge", count=1, max_instances=1,
+        pose_uids=("open", "closed"), beads_per_pose=(beads_p0, beads_p1),
+        bead_radius_nm=0.6, hydro_radius_nm=2.5, mobility=0.0, brain=brain_hinge,
+        bead_member_index=bead_m_idx, member_local_beads=m_local,
+        member_pose_loc_nm=(locs, locs), member_pose_quat_wxyz=(q0, q1),
+    )
+    cfg_arc = S.SimConfig(
+        cast=(
+            hinge_cast,
+            _sphere_cast("Blocker", count=1, radius=0.6, hydro_radius=1.0, mobility=0.0),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        frames=10,
+        ns_per_frame=0.5,
+        seed=1,
+    )
+    sim_arc = E.Simulation(cfg_arc)
+    # Place blocker RIGHT on the slerp arc at u=0.5 (0, -3.4641, 2.0), > 1.9 nm from chord!
+    arc_mid = E.qrot(E.qaxis_angle(np.array([1.0, 0.0, 0.0]), math.radians(60.0)), np.array([0.0, 0.0, 4.0]))
+    _place_two_agents(sim_arc, (0, 0, 0), (1, 0, 0, 0), tuple(arc_mid), (1, 0, 0, 0))
+    # Verify _local_beads at u=0.5 hits exact arc_mid (not chord!)
+    mid_beads = sim_arc._local_beads(0, pose_idx=1, blend_from=0, blend_u=0.5)
+    assert float(np.linalg.norm(mid_beads[1] - arc_mid)) < 1e-6
+
+    for _ in range(5):
+        sim_arc.step()
+    # Unbound pose transition MUST be blocked by the bystander on the slerp arc!
+    assert sim_arc.node_id[0] == "open"
+    assert any(e.kind == "SETTLE_BLOCKED" and e.node_id == "closed" for e in sim_arc.events)
+
+    # Also verify unbound pose transition near wall is blocked!
+    sim_wall = E.Simulation(
+        S.SimConfig(
+            cast=(hinge_cast,),
+            box=S.BoxSpec(size_nm=(10.0, 10.0, 10.0), wall_mode=S.WALL_BOUNCE),
+            frames=6, ns_per_frame=0.5, seed=1,
+        )
+    )
+    # Place hinge at (0, -1.5, 0) -> pose 0 bead at (0, -1.5, 4.0) fits in [-4.4, 4.4],
+    # while pose 1 / arc swings to y = -1.5 - 3.464 = -4.964 -> penetrates -Y wall!
+    sim_wall.pos[0] = np.array([0.0, -1.5, 0.0])
+    sim_wall.q[0] = np.array([1.0, 0.0, 0.0, 0.0])
+    sim_wall._world_cache[0] = None
+    sim_wall.grid.insert(0, sim_wall.pos[0])
+    for _ in range(4):
+        sim_wall.step()
+    assert sim_wall.node_id[0] == "open"
+    assert any(e.kind == "SETTLE_BLOCKED" for e in sim_wall.events)
+
+    # --- Part B: Interrupted blend starts from evaluated intermediate state (no snap!) ---
+    b0 = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 2.0]], dtype=np.float64)
+    b1 = np.array([[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]], dtype=np.float64)
+    b2 = np.array([[0.0, 0.0, 0.0], [0.0, 2.0, 0.0]], dtype=np.float64)
+    brain_int = S.BrainSpec(
+        name="Int",
+        start_node_id="p0",
+        nodes={
+            "p0": S.NodeSpec(node_id="p0", kind=S.NODE_POSE, pose_index=0, outputs=("w1",)),
+            "w1": S.NodeSpec(node_id="w1", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=1.0, outputs=("p1",)),
+            "p1": S.NodeSpec(node_id="p1", kind=S.NODE_POSE, pose_index=1, blend_frames=10, outputs=("w2",)),
+            "w2": S.NodeSpec(node_id="w2", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=4.0, outputs=("p2",)),
+            "p2": S.NodeSpec(node_id="p2", kind=S.NODE_POSE, pose_index=2, blend_frames=6),
+        },
+    )
+    cfg_int = S.SimConfig(
+        cast=(_sphere_cast("M", count=1, radius=0.4, hydro_radius=2.0, mobility=0.0,
+                           brain=brain_int, beads_per_pose=(b0, b1, b2)),),
+        box=S.BoxSpec(size_nm=(20.0, 20.0, 20.0)),
+        frames=15, ns_per_frame=1.0, seed=1,
+    )
+    sim_int = E.Simulation(cfg_int)
+    # Frame 1: enters p1 (blend 10 frames: u progresses 0.1/frame).
+    # Frame 5: u=0.4 of p0->p1, then w2 interrupts into p2 (blend 6 frames)!
+    for _ in range(4):
+        sim_int.step()
+    beads_before_int = sim_int._local_beads(0).copy()
+    # Expected at frame 4 (t=4, start=1, dur=10 -> u=0.3): 0.7*b0 + 0.3*b1
+    assert np.allclose(beads_before_int[1], 0.7 * b0[1] + 0.3 * b1[1], atol=1e-6)
+    sim_int.step()  # frame 5: advances p0->p1 to u=0.4, then interrupts to p2 at u_new=0.0!
+    beads_at_int = sim_int._local_beads(0).copy()
+    # Must sit at exact u=0.4 intermediate state (NOT snapped to b1 = [2, 0, 0]!)
+    assert float(np.linalg.norm(beads_at_int[1] - (0.6 * b0[1] + 0.4 * b1[1]))) < 1e-6
+    sim_int.step()  # frame 6: 1/6 of the way from intermediate state to b2!
+    beads_after = sim_int._local_beads(0).copy()
+    exp_after = (5.0 / 6.0) * (0.6 * b0[1] + 0.4 * b1[1]) + (1.0 / 6.0) * b2[1]
+    assert float(np.linalg.norm(beads_after[1] - exp_after)) < 1e-6
+
+    # Also verify clean reversal (pose 0 -> pose 1 interrupted at u=0.4 back to pose 0):
+    # SimResult.pose_blend_u starts at 0.6 and progresses smoothly to 1.0 with zero snap!
+    brain_rev = S.BrainSpec(
+        name="Rev",
+        start_node_id="p0",
+        nodes={
+            "p0": S.NodeSpec(node_id="p0", kind=S.NODE_POSE, pose_index=0, outputs=("w1",)),
+            "w1": S.NodeSpec(node_id="w1", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=1.0, outputs=("p1",)),
+            "p1": S.NodeSpec(node_id="p1", kind=S.NODE_POSE, pose_index=1, blend_frames=10, outputs=("w2",)),
+            "w2": S.NodeSpec(node_id="w2", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=4.0, outputs=("p0_back",)),
+            "p0_back": S.NodeSpec(node_id="p0_back", kind=S.NODE_POSE, pose_index=0, blend_frames=4),
+        },
+    )
+    cfg_rev = S.SimConfig(
+        cast=(_sphere_cast("M", count=1, radius=0.4, hydro_radius=2.0, mobility=0.0,
+                           brain=brain_rev, beads_per_pose=(b0, b1)),),
+        box=S.BoxSpec(size_nm=(20.0, 20.0, 20.0)),
+        frames=12, ns_per_frame=1.0, seed=1,
+    )
+    sim_rev = E.Simulation(cfg_rev)
+    for _ in range(5):
+        sim_rev.step()
+    assert int(sim_rev.pose_index[0]) == 0
+    assert int(sim_rev.pose_blend_from[0]) == 1
+    assert float(sim_rev.pose_blend_u[0]) == pytest.approx(0.6, abs=1e-6)
+    assert float(np.linalg.norm(sim_rev._local_beads(0)[1] - (0.6 * b0[1] + 0.4 * b1[1]))) < 1e-6
+    sim_rev.step()  # 1/4 of reversal -> u = 0.6 + 0.25*0.4 = 0.7 -> 0.7*b0 + 0.3*b1!
+    assert float(sim_rev.pose_blend_u[0]) == pytest.approx(0.7, abs=1e-6)
+    assert float(np.linalg.norm(sim_rev._local_beads(0)[1] - (0.7 * b0[1] + 0.3 * b1[1]))) < 1e-6
+
+
+@pytest.mark.unit
+def test_complete_settle_broad_phase_held_partner_clash_and_playback_obstruction():
+    """Fix 7: Expanded complex broad-phase, settling-vs-held-partner clash, and live playback/endpoint check."""
+    # --- Part A: Broad-phase around displaced held partner catches far neighbor ---
+    dock_a = S.DockSpec(
+        pose_uid="ea", anchor_type=0, partner_type=1, partner_slot="A",
+        rel_pos_nm=(0.0, 0.0, 6.0), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.0), patch_partner_nm=(0.0, 0.0, -1.0),
+        capture_offset_nm=0.6, capture_rotation_deg=45.0,
+    )
+    brain_bp = S.BrainSpec(
+        name="BP",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p",)),
+            "p": S.NodeSpec(node_id="p", kind=S.NODE_PROXIMITY, dock_id="da", outputs=("b", "")),
+            "b": S.NodeSpec(node_id="b", kind=S.NODE_BIND, settle_mode=S.SETTLE_HOLD, outputs=("es",)),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0, outputs=("w",)),
+            "w": S.NodeSpec(node_id="w", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=2.0, outputs=("ts",)),
+            "ts": S.NodeSpec(
+                node_id="ts", kind=S.NODE_POSE, pose_index=0, blend_frames=2,
+                complex_partners=((1, (0.0, 0.0, 7.5), (1.0, 0.0, 0.0, 0.0)),),
+            ),
+        },
+    )
+    cfg_bp = S.SimConfig(
+        cast=(
+            _sphere_cast("E", count=1, radius=0.8, hydro_radius=1.5, mobility=0.0, brain=brain_bp),
+            _sphere_cast("A", count=1, radius=0.8, hydro_radius=1.0, mobility=0.0),
+            _sphere_cast("Obs", count=1, radius=0.8, hydro_radius=1.0, mobility=0.0),
+        ),
+        box=S.BoxSpec(size_nm=(40.0, 40.0, 40.0)),
+        docks={"da": dock_a},
+        frames=8, ns_per_frame=0.5, seed=1,
+    )
+    sim_bp = E.Simulation(cfg_bp)
+    sim_bp.pos[0] = np.array([0.0, 0.0, 0.0])
+    sim_bp.pos[1] = np.array([0.0, 0.0, 6.0])
+    sim_bp.pos[2] = np.array([0.0, 0.0, 8.2])  # 8.2 nm from anchor (well outside anchor radius 0.8 + 0.8 = 1.6!), right in partner A's TS path!
+    for k in range(3):
+        sim_bp.q[k] = np.array([1.0, 0.0, 0.0, 0.0])
+        sim_bp._world_cache[k] = None
+        sim_bp.grid.insert(k, sim_bp.pos[k])
+    for _ in range(5):
+        sim_bp.step()
+    assert sim_bp.node_id[0] == "es"
+    assert any(e.kind == "SETTLE_BLOCKED" and e.node_id == "ts" for e in sim_bp.events)
+
+    # --- Part B: Settling partner B clashes with already-held partner A ---
+    dock_1 = S.DockSpec(
+        pose_uid="e1", anchor_type=0, partner_type=1, partner_slot="A",
+        rel_pos_nm=(0.8, 0.0, 2.5), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.4, 0.0, 1.2), patch_partner_nm=(-0.4, 0.0, -1.2),
+        capture_offset_nm=0.6, capture_rotation_deg=45.0,
+    )
+    dock_2 = S.DockSpec(
+        pose_uid="e2", anchor_type=0, partner_type=2, partner_slot="B",
+        rel_pos_nm=(0.0, 0.0, 2.5), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.2), patch_partner_nm=(0.0, 0.0, -1.2),
+        capture_offset_nm=1.5, capture_rotation_deg=45.0,
+    )
+    brain_2p = S.BrainSpec(
+        name="TwoP",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p1",)),
+            "p1": S.NodeSpec(node_id="p1", kind=S.NODE_PROXIMITY, dock_id="d1", outputs=("b1", "")),
+            "b1": S.NodeSpec(node_id="b1", kind=S.NODE_BIND, settle_mode=S.SETTLE_HOLD, outputs=("ea",)),
+            "ea": S.NodeSpec(node_id="ea", kind=S.NODE_POSE, pose_index=0, outputs=("p2",)),
+            "p2": S.NodeSpec(node_id="p2", kind=S.NODE_PROXIMITY, dock_id="d2", outputs=("b2", "")),
+            "b2": S.NodeSpec(
+                node_id="b2", kind=S.NODE_BIND, settle_mode=S.SETTLE_FRAMES, settle_frames=4,
+                max_settle_nm=2.0, outputs=("eab",),
+            ),
+            "eab": S.NodeSpec(node_id="eab", kind=S.NODE_POSE, pose_index=0),
+        },
+    )
+    cfg_2p = S.SimConfig(
+        cast=(
+            _sphere_cast("E", count=1, radius=0.8, hydro_radius=2.0, mobility=0.0, brain=brain_2p),
+            _sphere_cast("A", count=1, radius=0.8, hydro_radius=1.0, mobility=0.0),
+            _sphere_cast("B", count=1, radius=0.8, hydro_radius=1.0, mobility=0.0),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d1": dock_1, "d2": dock_2},
+        frames=8, ns_per_frame=0.5, seed=1,
+    )
+    sim_2p = E.Simulation(cfg_2p)
+    sim_2p.pos[0] = np.array([0.0, 0.0, 0.0])
+    sim_2p.pos[1] = np.array([0.8, 0.0, 2.5])
+    sim_2p.pos[2] = np.array([-1.0, 0.0, 2.5])  # B starts clear of A (dist=1.8 > 1.6), settles to (0,0,2.5) (dist=0.8 < 1.6 -> CLASH!)
+    for k in range(3):
+        sim_2p.q[k] = np.array([1.0, 0.0, 0.0, 0.0])
+        sim_2p._world_cache[k] = None
+        sim_2p.grid.insert(k, sim_2p.pos[k])
+    for _ in range(5):
+        sim_2p.step()
+    assert sim_2p.anchor_of[1] == 0
+    assert sim_2p.anchor_of[2] == -1
+    assert any(e.kind == "SETTLE_BLOCKED" and e.node_id == "b2" for e in sim_2p.events)
+
+    # --- Part C: External blocker moves into settle path during playback (and at endpoint) ---
+    dock_pb = S.DockSpec(
+        pose_uid="es", anchor_type=0, partner_type=1, partner_slot="S",
+        rel_pos_nm=(0.0, 0.0, 3.0), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.5), patch_partner_nm=(0.0, 0.0, -1.5),
+        capture_offset_nm=1.0, capture_rotation_deg=45.0,
+    )
+    brain_pb = S.BrainSpec(
+        name="PB",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p",)),
+            "p": S.NodeSpec(node_id="p", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("b", "")),
+            "b": S.NodeSpec(
+                node_id="b", kind=S.NODE_BIND, settle_mode=S.SETTLE_FRAMES, settle_frames=6,
+                max_settle_nm=1.2, outputs=("es",),
+            ),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0),
+        },
+    )
+    for intrude_after_steps, mob_s in ((2, 0.0), (5, 0.0), (2, 1.0)):
+        cfg_pb = S.SimConfig(
+            cast=(
+                _sphere_cast("E", count=1, radius=0.8, hydro_radius=2.0, mobility=0.0, brain=brain_pb),
+                _sphere_cast("S", count=1, radius=0.8, hydro_radius=1.5, mobility=mob_s),
+                _sphere_cast("Intruder", count=1, radius=0.8, hydro_radius=1.0, mobility=0.0),
+            ),
+            box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+            docks={"d": dock_pb},
+            frames=12, ns_per_frame=0.5, seed=3,
+        )
+        sim_pb = E.Simulation(cfg_pb)
+        sim_pb.pos[0] = np.array([0.0, 0.0, 0.0])
+        sim_pb.pos[1] = np.array([0.0, 0.0, 3.9])  # settles (0,0,3.9) -> (0,0,3.0) over 6 frames
+        sim_pb.pos[2] = np.array([10.0, 0.0, 0.0])  # initially far away so initial sweep passes!
+        for k in range(3):
+            sim_pb.q[k] = np.array([1.0, 0.0, 0.0, 0.0])
+            sim_pb._world_cache[k] = None
+            sim_pb.grid.insert(k, sim_pb.pos[k])
+
+        for _ in range(intrude_after_steps):
+            sim_pb.step()
+        assert sim_pb.active_settle[0] is not None
+
+        # Intruder moves right into the remaining settle path / final endpoint (clear of E and current S,
+        # clashing strictly with S along the remaining path to target (0, 0, 3.0)!)
+        cur_p = sim_pb.pos[1].copy()
+        intruder_pos = np.array([0.0, 0.90, float(cur_p[2]) - 1.38], dtype=np.float64)
+        if float(np.linalg.norm(cur_p - intruder_pos)) <= 1.60:
+            # Adjust slightly along -Z from current jittered S while staying < 1.55 from target (0,0,3)
+            intruder_pos = np.array([0.0, 1.05, float(cur_p[2]) - 1.30], dtype=np.float64)
+        assert float(np.linalg.norm(sim_pb.pos[0] - intruder_pos)) > 1.60
+        assert float(np.linalg.norm(cur_p - intruder_pos)) > 1.60
+        assert float(np.linalg.norm(np.array([0.0, 0.0, 3.0]) - intruder_pos)) < 1.55
+        sim_pb.pos[2] = intruder_pos
+        sim_pb._world_cache[2] = None
+        sim_pb.grid.insert(2, sim_pb.pos[2])
+
+        for _ in range(8):
+            sim_pb.step()
+            # NEVER commit an overlapping step or endpoint!
+            ov = E._pair_excess_overlap(
+                sim_pb._world_beads(1), 0.8, sim_pb._world_beads(2), 0.8
+            )
+            assert ov <= E.CLASH_EPS_NM + 1e-9, f"Committed overlapping settle step ({ov:.3f} nm)!"
+
+        assert sim_pb.anchor_of[1] == -1, "Obstructed settle must NOT lock partner onto anchor"
+        assert sim_pb.active_settle[0] is None
+        assert any(e.kind == "SETTLE_BLOCKED" for e in sim_pb.events)
+
+
+@pytest.mark.unit
+def test_settle_patch_cap_lever_arm_frames_cap_and_auto_low_mobility():
+    """Fix 8: max_settle_nm measured at patch (lever arm ok), enforced in FRAMES, AUTO obeys RMS speed bound."""
+    # --- Part A: 3 nm lever arm with 25 deg rotation and 0 patch offset MUST NOT be rejected! ---
+    dock_lever = S.DockSpec(
+        pose_uid="es", anchor_type=0, partner_type=1, partner_slot="P",
+        rel_pos_nm=(0.0, 0.0, 4.0), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.0), patch_partner_nm=(0.0, 0.0, -3.0),  # 3 nm lever arm!
+        capture_offset_nm=0.55, capture_rotation_deg=45.0,
+    )
+    brain_lever = S.BrainSpec(
+        name="L",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p",)),
+            "p": S.NodeSpec(node_id="p", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("b", "")),
+            "b": S.NodeSpec(
+                node_id="b", kind=S.NODE_BIND, settle_mode=S.SETTLE_AUTO,
+                max_settle_nm=1.0, max_settle_deg=65.0, outputs=("es",),
+            ),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0),
+        },
+    )
+    cfg_lever = S.SimConfig(
+        cast=(
+            _sphere_cast("E", count=1, radius=0.8, hydro_radius=2.0, mobility=0.0, brain=brain_lever),
+            _sphere_cast("P", count=1, radius=0.8, hydro_radius=2.0, mobility=1.0),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d": dock_lever},
+        frames=20, ns_per_frame=0.5, seed=1,
+    )
+    sim_lever = E.Simulation(cfg_lever)
+    # Rotate P by 25 deg around X about its patch at (0, 0, 1.0) -> patch offset == 0.0 nm, root disp == 1.30 nm > 1.0 nm!
+    q_25x = E.qaxis_angle(np.array([1.0, 0.0, 0.0]), math.radians(25.0))
+    patch_world = np.array([0.0, 0.0, 1.0])
+    pos_p_lever = patch_world - E.qrot(q_25x, np.array([0.0, 0.0, -3.0]))
+    assert float(np.linalg.norm(pos_p_lever - np.array([0.0, 0.0, 4.0]))) > 1.25
+    _place_two_agents(sim_lever, (0, 0, 0), (1, 0, 0, 0), tuple(pos_p_lever), tuple(q_25x))
+    for _ in range(15):
+        sim_lever.step()
+    assert sim_lever.anchor_of[1] == 0, "3 nm lever arm with 0 patch offset must NOT be falsely rejected!"
+    assert not any(e.kind == "SETTLE_BLOCKED" for e in sim_lever.events)
+
+    # --- Part B: SETTLE_FRAMES enforces max_settle_nm and max_settle_deg caps ---
+    dock_std = S.DockSpec(
+        pose_uid="es", anchor_type=0, partner_type=1, partner_slot="S",
+        rel_pos_nm=(0.0, 0.0, 3.0), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.5), patch_partner_nm=(0.0, 0.0, -1.5),
+        capture_offset_nm=0.60, capture_rotation_deg=45.0,
+    )
+    for max_nm, max_deg, init_pos, init_deg in (
+        (0.20, 65.0, (0.0, 0.0, 3.45), 0.0),
+        (1.00, 20.0, (0.0, 0.0, 3.00), 35.0),
+    ):
+        brain_fr = S.BrainSpec(
+            name="FrCap",
+            start_node_id="free",
+            nodes={
+                "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p",)),
+                "p": S.NodeSpec(node_id="p", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("b", "")),
+                "b": S.NodeSpec(
+                    node_id="b", kind=S.NODE_BIND, settle_mode=S.SETTLE_FRAMES, settle_frames=4,
+                    max_settle_nm=max_nm, max_settle_deg=max_deg, outputs=("es",),
+                ),
+                "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0),
+            },
+        )
+        cfg_fr = S.SimConfig(
+            cast=(
+                _sphere_cast("E", count=1, radius=0.8, hydro_radius=2.0, mobility=0.0, brain=brain_fr),
+                _sphere_cast("S", count=1, radius=0.8, hydro_radius=2.0, mobility=0.0),
+            ),
+            box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+            docks={"d": dock_std},
+            frames=6, ns_per_frame=0.5, seed=1,
+        )
+        sim_fr = E.Simulation(cfg_fr)
+        q_i = E.qaxis_angle(np.array([0.0, 0.0, 1.0]), math.radians(init_deg))
+        _place_two_agents(sim_fr, (0, 0, 0), (1, 0, 0, 0), init_pos, tuple(q_i))
+        sim_fr.step()
+        assert sim_fr.anchor_of[1] == -1
+        assert any(e.kind == "SETTLE_BLOCKED" for e in sim_fr.events)
+
+    # --- Part C: SETTLE_AUTO low mobility obeys RMS speed bound (extends or rejects cleanly) ---
+    # Case C1: Low mobility requiring ~20 frames (> default 12) -> extends duration & stays <= 1.5 * free_rms!
+    r_s = 3.0
+    dt_f = 0.5
+    mob_low = 0.004  # sigma_t_frame = sqrt(6 * (0.245/3.0)*0.004 * 0.5) ~ 0.0313 nm/frame
+    free_rms_low = math.sqrt(6.0 * (E.TRANSLATION / r_s) * mob_low * dt_f)
+    brain_auto = S.BrainSpec(
+        name="AutoLow",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p",)),
+            "p": S.NodeSpec(node_id="p", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("b", "")),
+            "b": S.NodeSpec(
+                node_id="b", kind=S.NODE_BIND, settle_mode=S.SETTLE_AUTO,
+                max_settle_nm=1.0, max_settle_deg=65.0, outputs=("es",),
+            ),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0),
+        },
+    )
+    cfg_low = S.SimConfig(
+        cast=(
+            _sphere_cast("E", count=1, radius=0.8, hydro_radius=3.0, mobility=0.0, brain=brain_auto),
+            _sphere_cast("S", count=1, radius=0.8, hydro_radius=r_s, mobility=mob_low),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d": dock_std},
+        frames=40, ns_per_frame=dt_f, seed=2,
+    )
+    sim_low = E.Simulation(cfg_low)
+    _place_two_agents(sim_low, (0, 0, 0), (1, 0, 0, 0), (0, 0, 3.55), (1, 0, 0, 0))
+    pos_hist = [sim_low.pos[1].copy()]
+    for _ in range(30):
+        sim_low.step()
+        pos_hist.append(sim_low.pos[1].copy())
+    assert sim_low.anchor_of[1] == 0
+    es_ev = [e for e in sim_low.events if e.kind == "POSE" and e.node_id == "es"]
+    assert len(es_ev) == 1
+    assert es_ev[0].frame - 1 > E.SETTLE_MAX_FRAMES  # extended past default 12 frames!
+    frame_steps = [float(np.linalg.norm(pos_hist[k + 1] - pos_hist[k])) for k in range(len(pos_hist) - 1)]
+    assert max(frame_steps) <= 1.5 * free_rms_low + 1e-6
+
+    # Case C2: Ultra-low mobility (cannot satisfy RMS speed bound even at extended ceiling) -> rejects cleanly!
+    cfg_ultra = S.SimConfig(
+        cast=(
+            _sphere_cast("E", count=1, radius=0.8, hydro_radius=3.0, mobility=0.0, brain=brain_auto),
+            _sphere_cast("S", count=1, radius=0.8, hydro_radius=r_s, mobility=1e-6),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d": dock_std},
+        frames=10, ns_per_frame=dt_f, seed=2,
+    )
+    sim_ultra = E.Simulation(cfg_ultra)
+    _place_two_agents(sim_ultra, (0, 0, 0), (1, 0, 0, 0), (0, 0, 3.55), (1, 0, 0, 0))
+    sim_ultra.step()
+    assert sim_ultra.anchor_of[1] == -1
+    assert any(e.kind == "SETTLE_BLOCKED" for e in sim_ultra.events)
+
+
+@pytest.mark.unit
+def test_two_fold_symmetry_uses_explicit_flip_quat_near_centroid():
+    """Fix 9: Explicit dock.flip_quat_wxyz is used directly when has_flip_quat=True."""
+    # Patch near partner centroid (0.02, 0.01, -0.01): legacy -patch_partner axis would be ~(0.82, 0.41, -0.41)
+    # whereas true 2-fold dyad is strictly about partner's Y axis: quat (0, 0, 1, 0)!
+    dyad_y = (0.0, 0.0, 1.0, 0.0)
+    dock = S.DockSpec(
+        pose_uid="es",
+        anchor_type=0,
+        partner_type=1,
+        partner_slot="DNA",
+        rel_pos_nm=(0.0, 0.0, 3.0),
+        rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 2.99),
+        patch_partner_nm=(0.02, 0.01, -0.01),
+        capture_offset_nm=0.5,
+        capture_rotation_deg=30.0,
+        two_fold_symmetry=True,
+        flip_quat_wxyz=dyad_y,
+        has_flip_quat=True,
+    )
+    cdock = E._compile_dock("d", dock)
+    # Partner rotated 180 deg around Y must match with 0.0 deg error & matched_flipped=True!
+    off_y, rot_y, flip_y = E._evaluate_dock_geometry(
+        cdock,
+        np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 3.0]), np.array(dyad_y), None,
+    )
+    assert rot_y < 1e-6 and off_y < 1e-6 and flip_y is True
+
+    # Partner rotated 180 deg around bogus -patch_partner axis MUST fail (> 30 deg)!
+    bogus_axis = np.array([-0.02, -0.01, 0.01], dtype=np.float64)
+    bogus_q = E.qaxis_angle(bogus_axis, math.pi)
+    _, rot_bogus, _ = E._evaluate_dock_geometry(
+        cdock,
+        np.zeros(3), np.array([1.0, 0.0, 0.0, 0.0]),
+        np.array([0.0, 0.0, 3.0]), bogus_q, None,
+    )
+    assert rot_bogus > 60.0
+
+    # End-to-end Bind + probe_settle_feasibility respect explicit flip_quat_wxyz
+    brain = S.BrainSpec(
+        name="E",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p",)),
+            "p": S.NodeSpec(node_id="p", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("b", "")),
+            "b": S.NodeSpec(node_id="b", kind=S.NODE_BIND, settle_mode=S.SETTLE_HOLD, outputs=("es",)),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0),
+        },
+    )
+    cfg = S.SimConfig(
+        cast=(
+            _sphere_cast("E", count=1, radius=1.0, hydro_radius=2.0, mobility=0.0, brain=brain),
+            _sphere_cast("DNA", count=1, radius=1.0, hydro_radius=2.0, mobility=0.0),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d": dock},
+        frames=5, ns_per_frame=0.5, seed=1,
+    )
+    sim = E.Simulation(cfg)
+    _place_two_agents(sim, (0, 0, 0), (1, 0, 0, 0), (0, 0, 3.0), dyad_y)
+    sim.step()
+    assert sim.anchor_of[1] == 0
+    assert E.probe_settle_feasibility(cfg, "d", samples=30) > 0.9
+
+
+@pytest.mark.unit
+def test_react_pool_exhaustion_recovery_and_molarity_by_uid():
+    """Fix 10: Exhausted React pool rearms/preserves competing waits; preview includes molarity_mM_by_uid."""
+    # --- Part A: React pool exhaustion does NOT clear competing waits or stick the agent ---
+    dock = S.DockSpec(
+        pose_uid="es", anchor_type=0, partner_type=1, partner_slot="S",
+        rel_pos_nm=(0.0, 0.0, 2.5), rel_quat_wxyz=(1.0, 0.0, 0.0, 0.0),
+        patch_anchor_nm=(0.0, 0.0, 1.25), patch_partner_nm=(0.0, 0.0, -1.25),
+        capture_offset_nm=0.6, capture_rotation_deg=180.0,
+    )
+    swap = S.ReactSpec(
+        mode=S.REACT_SWAP,
+        input_types=(1,),
+        output_types=(2,),
+        output_rel_pos_nm=((0.0, 0.0, 2.5),),
+        output_rel_quat_wxyz=((1.0, 0.0, 0.0, 0.0),),
+    )
+    brain = S.BrainSpec(
+        name="Recover",
+        start_node_id="free",
+        nodes={
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("p",)),
+            "p": S.NodeSpec(node_id="p", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("b", "")),
+            "b": S.NodeSpec(node_id="b", kind=S.NODE_BIND, settle_mode=S.SETTLE_HOLD, outputs=("es",)),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0, outputs=("w_rx", "w_rel")),
+            "w_rx": S.NodeSpec(node_id="w_rx", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=2.0, outputs=("rx",)),
+            "rx": S.NodeSpec(node_id="rx", kind=S.NODE_REACT, react=swap, outputs=("rel",)),
+            "w_rel": S.NodeSpec(node_id="w_rel", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=5.0, outputs=("rel",)),
+            "rel": S.NodeSpec(node_id="rel", kind=S.NODE_RELEASE, outputs=("bt",)),
+            "bt": S.NodeSpec(node_id="bt", kind=S.NODE_BACK_TO, target_node_id="free"),
+        },
+    )
+    # 0 pre-allocated product slots -> React ALWAYS hits pool exhaustion!
+    cfg_ex = S.SimConfig(
+        cast=(
+            _sphere_cast("E", count=1, radius=0.8, hydro_radius=2.0, mobility=0.0, brain=brain),
+            _sphere_cast("S", count=1, radius=0.8, hydro_radius=1.0, mobility=0.0),
+            _sphere_cast("P", count=0, max_instances=0, radius=0.8, hydro_radius=1.0, mobility=0.0),
+        ),
+        box=S.BoxSpec(size_nm=(30.0, 30.0, 30.0)),
+        docks={"d": dock},
+        frames=10, ns_per_frame=1.0, seed=1,
+    )
+    sim_ex = E.Simulation(cfg_ex)
+    _place_two_agents(sim_ex, (0, 0, 0), (1, 0, 0, 0), (0, 0, 2.5), (1, 0, 0, 0))
+    sim_ex.step()  # frame 1: bind -> es (arms w_rx at t=3, w_rel at t=6)
+    assert sim_ex.node_id[0] == "es"
+    sim_ex.step()  # frame 2
+    sim_ex.step()  # frame 3: w_rx fires -> pool exhausted!
+    assert any("exhausted" in w.lower() for w in sim_ex.warnings)
+    # Timers MUST NOT be cleared / stuck at inf!
+    assert math.isfinite(float(sim_ex.wait_deadline_ns[0]))
+    # Advance to frame 6: competing w_rel fires and releases S cleanly!
+    for _ in range(3):
+        sim_ex.step()
+    assert sim_ex.node_id[0] == "free"
+    assert sim_ex.anchor_of[1] == -1
+    assert sim_ex.active[1]  # mass conserved!
+
+    # --- Part B: preview_initial_placement exposes molarity_mM_by_uid without overwriting same names ---
+    c1 = S.CastSpec(
+        name="Ligand", puppet_id="p1", count=4, max_instances=4,
+        pose_uids=("p0",), beads_per_pose=(np.zeros((1, 3)),),
+        bead_radius_nm=0.8, hydro_radius_nm=1.5, cast_uid=101,
+    )
+    c2 = S.CastSpec(
+        name="Ligand", puppet_id="p2", count=6, max_instances=6,
+        pose_uids=("p0",), beads_per_pose=(np.zeros((1, 3)),),
+        bead_radius_nm=0.8, hydro_radius_nm=1.5, cast_uid=202,
+    )
+    c3 = S.CastSpec(
+        name="Enzyme", puppet_id="p3", count=2, max_instances=2,
+        pose_uids=("p0",), beads_per_pose=(np.zeros((1, 3)),),
+        bead_radius_nm=1.0, hydro_radius_nm=2.0, cast_uid=0,
+    )
+    cfg_mol = S.SimConfig(
+        cast=(c1, c2, c3),
+        box=S.BoxSpec(size_nm=(24.0, 24.0, 24.0)),
+        frames=3, seed=5,
+    )
+    prev = E.preview_initial_placement(cfg_mol)
+    # Backwards-compatible 7-tuple unpacking still works!
+    pos, rot, ok, msg, vol, mol_by_type, fill = prev
+    assert ok and pos.shape == (12, 3)
+    assert hasattr(prev, "molarity_mM_by_uid")
+    by_uid = prev.molarity_mM_by_uid
+    denom = E.AVOGADRO_PER_NM3_MM * (24.0 ** 3)
+    assert by_uid[101] == pytest.approx(4.0 / denom, rel=1e-6)
+    assert by_uid[202] == pytest.approx(6.0 / denom, rel=1e-6)
+    assert len(by_uid) == 3
+    assert sum(by_uid.values()) == pytest.approx(12.0 / denom, rel=1e-6)
+    # Same-named types accumulate in molarity_mM_by_type rather than overwriting!
+    assert mol_by_type["Ligand"] == pytest.approx(10.0 / denom, rel=1e-6)
+    assert mol_by_type["Enzyme"] == pytest.approx(2.0 / denom, rel=1e-6)
+

@@ -70,6 +70,7 @@ MAX_STEP_NM = 0.35
 HYSTERESIS_FACTOR = 1.35
 SETTLE_MIN_FRAMES = 2
 SETTLE_MAX_FRAMES = 12
+SETTLE_EXTENDED_MAX_FRAMES = 60
 SETTLE_SPEED_FACTOR = 1.25   # <= 1.5 free RMS steps per frame
 CLASH_EPS_NM = 1e-3          # 0.001 nm (0.01 A) numerical slack beyond baseline
 MAX_HOPS_PER_SUBSTEP = 64
@@ -189,10 +190,151 @@ def _normalize_beads(beads_per_pose: Sequence[np.ndarray]) -> Tuple[np.ndarray, 
     return tuple(out)
 
 
-def _effective_hydro_radius(cast: CastSpec, norm_beads: Tuple[np.ndarray, ...]) -> float:
+def _resolve_start_pose_index(cast: CastSpec, n_poses: int) -> int:
+    """Resolve the authored Start pose index for ``cast``, clamped to ``[0, n_poses - 1]``."""
+    if n_poses <= 0:
+        return 0
+    brain = cast.brain
+    if brain is not None and brain.start_node_id:
+        start_node = brain.node(brain.start_node_id)
+        if start_node is not None and start_node.kind == NODE_POSE:
+            p_idx = int(start_node.pose_index)
+            if 0 <= p_idx < n_poses:
+                return p_idx
+    return 0
+
+
+@dataclass(frozen=True)
+class _ArticulatedCastData:
+    """Validated rigid-member bead data for exact quaternion slerp steric evaluation."""
+
+    bead_member_index: np.ndarray            # (M,) int32
+    member_local_beads: np.ndarray           # (M, 3) float64, nm
+    member_pose_loc_nm: Tuple[np.ndarray, ...]     # per pose: (K, 3) float64
+    member_pose_quat_wxyz: Tuple[np.ndarray, ...]  # per pose: (K, 4) float64 unit wxyz
+    bead_local_radii: np.ndarray             # (M,) float64
+
+
+def _normalize_articulated_data(cast: CastSpec, n_poses: int) -> Optional[_ArticulatedCastData]:
+    """Validate optional rigid-member bead data on ``CastSpec``; return None to fall back."""
+    if (
+        cast.bead_member_index is None
+        or cast.member_local_beads is None
+        or not cast.member_pose_loc_nm
+        or len(cast.member_pose_loc_nm) != len(cast.member_pose_quat_wxyz)
+        or len(cast.member_pose_loc_nm) != n_poses
+    ):
+        return None
+    m_idx = np.asarray(cast.bead_member_index, dtype=np.int32)
+    m_local = np.asarray(cast.member_local_beads, dtype=np.float64)
+    if m_idx.ndim != 1 or m_idx.shape[0] == 0:
+        return None
+    if m_local.ndim != 2 or m_local.shape != (m_idx.shape[0], 3):
+        return None
+
+    locs_list: List[np.ndarray] = []
+    quats_list: List[np.ndarray] = []
+    n_members = -1
+    for loc_raw, q_raw in zip(cast.member_pose_loc_nm, cast.member_pose_quat_wxyz):
+        loc_arr = np.ascontiguousarray(np.asarray(loc_raw, dtype=np.float64))
+        q_arr = np.ascontiguousarray(np.asarray(q_raw, dtype=np.float64))
+        if loc_arr.ndim != 2 or loc_arr.shape[1] != 3 or loc_arr.shape[0] == 0:
+            return None
+        if q_arr.ndim != 2 or q_arr.shape != (loc_arr.shape[0], 4):
+            return None
+        if n_members < 0:
+            n_members = loc_arr.shape[0]
+        elif loc_arr.shape[0] != n_members:
+            return None
+        q_normed = np.empty_like(q_arr)
+        for k in range(n_members):
+            q_normed[k] = qnorm(q_arr[k])
+        locs_list.append(loc_arr)
+        quats_list.append(q_normed)
+
+    if int(m_idx.min()) < 0 or int(m_idx.max()) >= n_members:
+        return None
+    return _ArticulatedCastData(
+        bead_member_index=np.ascontiguousarray(m_idx),
+        member_local_beads=np.ascontiguousarray(m_local),
+        member_pose_loc_nm=tuple(locs_list),
+        member_pose_quat_wxyz=tuple(quats_list),
+        bead_local_radii=np.linalg.norm(m_local, axis=1),
+    )
+
+
+def _eval_member_beads(
+    bead_member_index: np.ndarray,
+    member_local_beads: np.ndarray,
+    locs: np.ndarray,
+    quats: np.ndarray,
+) -> np.ndarray:
+    """Transform member-local beads into agent-root frame via rigid member transforms."""
+    w = quats[:, 0]
+    x = quats[:, 1]
+    y = quats[:, 2]
+    z = quats[:, 3]
+    r00 = 1.0 - 2.0 * (y * y + z * z)
+    r01 = 2.0 * (x * y - z * w)
+    r02 = 2.0 * (x * z + y * w)
+    r10 = 2.0 * (x * y + z * w)
+    r11 = 1.0 - 2.0 * (x * x + z * z)
+    r12 = 2.0 * (y * z - x * w)
+    r20 = 2.0 * (x * z - y * w)
+    r21 = 2.0 * (y * z + x * w)
+    r22 = 1.0 - 2.0 * (x * x + y * y)
+    idx = bead_member_index
+    vx = member_local_beads[:, 0]
+    vy = member_local_beads[:, 1]
+    vz = member_local_beads[:, 2]
+    out = np.empty_like(member_local_beads)
+    out[:, 0] = locs[idx, 0] + r00[idx] * vx + r01[idx] * vy + r02[idx] * vz
+    out[:, 1] = locs[idx, 1] + r10[idx] * vx + r11[idx] * vy + r12[idx] * vz
+    out[:, 2] = locs[idx, 2] + r20[idx] * vx + r21[idx] * vy + r22[idx] * vz
+    return out
+
+
+def _interp_member_transforms(
+    locs_a: np.ndarray,
+    quats_a: np.ndarray,
+    locs_b: np.ndarray,
+    quats_b: np.ndarray,
+    u: float,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Interpolate rigid member locations (lerp) and rotations (exact quaternion slerp)."""
+    if u <= 0.0:
+        return locs_a.copy(), quats_a.copy()
+    if u >= 1.0:
+        return locs_b.copy(), quats_b.copy()
+    locs = (1.0 - u) * locs_a + u * locs_b
+    k_cnt = quats_a.shape[0]
+    quats = np.empty_like(quats_a)
+    for k in range(k_cnt):
+        quats[k] = qslerp(quats_a[k], quats_b[k], u)
+    return locs, quats
+
+
+def _articulated_arc_extent(
+    art: _ArticulatedCastData,
+    locs_a: np.ndarray,
+    locs_b: np.ndarray,
+    bead_radius: float,
+) -> float:
+    """Exact upper bound on bead distance from agent origin along any slerp arc."""
+    max_loc = np.maximum(np.linalg.norm(locs_a, axis=1), np.linalg.norm(locs_b, axis=1))
+    bound = max_loc[art.bead_member_index] + art.bead_local_radii
+    return float(np.max(bound)) + float(bead_radius)
+
+
+def _effective_hydro_radius(
+    cast: CastSpec,
+    norm_beads: Tuple[np.ndarray, ...],
+    start_pose_idx: int = 0,
+) -> float:
     if cast.hydro_radius_nm > 1e-6:
         return max(0.25, float(cast.hydro_radius_nm))
-    b0 = norm_beads[0]
+    p_idx = start_pose_idx if 0 <= start_pose_idx < len(norm_beads) else 0
+    b0 = norm_beads[p_idx]
     rg = float(np.sqrt(np.mean(np.sum((b0 - b0.mean(axis=0)) ** 2, axis=1))))
     return max(0.25, rg + float(cast.bead_radius_nm))
 
@@ -251,6 +393,10 @@ def _pair_min_gap(
 
 def _dock_symmetry_flip_quat(dock: DockSpec) -> np.ndarray:
     """180-degree rotation quaternion in partner local frame about the interface dyad."""
+    if dock.two_fold_symmetry and dock.has_flip_quat:
+        fq = np.asarray(dock.flip_quat_wxyz, dtype=np.float64)
+        if fq.shape == (4,) and float(np.linalg.norm(fq)) > 1e-6:
+            return qnorm(fq)
     patch_p = np.asarray(dock.patch_partner_nm, dtype=np.float64)
     n_p = float(np.linalg.norm(patch_p))
     if n_p > 1e-6:
@@ -452,9 +598,99 @@ class _SpatialGrid:
 # ---------------------------------------------------------------------------
 # Initial non-overlapping placement & preview
 # ---------------------------------------------------------------------------
+class PlacementPreview(tuple):
+    """Backwards-compatible 7-tuple return of ``preview_initial_placement``.
+
+    Unpacks identically to ``(positions, rotations, ok, message, volume_nm3,
+    molarity_mM_by_type, fill_fraction)`` while also exposing
+    ``molarity_mM_by_uid`` (keyed by ``cast.cast_uid`` when unique/nonzero, else
+    cast index) and named properties / ``as_dict()``.
+    """
+
+    def __new__(
+        cls,
+        positions: np.ndarray,
+        rotations: np.ndarray,
+        ok: bool,
+        message: str,
+        volume_nm3: float,
+        molarity_mM_by_type: Dict[str, float],
+        fill_fraction: float,
+        molarity_mM_by_uid: Dict[int, float],
+    ) -> "PlacementPreview":
+        self = super().__new__(
+            cls,
+            (positions, rotations, ok, message, volume_nm3, molarity_mM_by_type, fill_fraction),
+        )
+        self.molarity_mM_by_uid = molarity_mM_by_uid
+        return self
+
+    @property
+    def positions(self) -> np.ndarray:
+        return self[0]
+
+    @property
+    def rotations(self) -> np.ndarray:
+        return self[1]
+
+    @property
+    def ok(self) -> bool:
+        return self[2]
+
+    @property
+    def message(self) -> str:
+        return self[3]
+
+    @property
+    def volume_nm3(self) -> float:
+        return self[4]
+
+    @property
+    def molarity_mM_by_type(self) -> Dict[str, float]:
+        return self[5]
+
+    @property
+    def fill_fraction(self) -> float:
+        return self[6]
+
+    def as_dict(self) -> Dict[str, object]:
+        return {
+            "positions": self[0],
+            "rotations": self[1],
+            "ok": self[2],
+            "message": self[3],
+            "volume_nm3": self[4],
+            "molarity_mM_by_type": self[5],
+            "molarity_mM_by_uid": self.molarity_mM_by_uid,
+            "fill_fraction": self[6],
+        }
+
+
+def _compute_cast_uid_keys(casts: Sequence[CastSpec]) -> List[int]:
+    """Compute collision-free integer keys per cast item (preferring positive unique ``cast_uid``)."""
+    uid_counts: Dict[int, int] = {}
+    for c in casts:
+        cu = int(c.cast_uid)
+        if cu > 0:
+            uid_counts[cu] = uid_counts.get(cu, 0) + 1
+    used: set = set()
+    keys: List[int] = []
+    for t_idx, c in enumerate(casts):
+        cu = int(c.cast_uid)
+        if cu > 0 and uid_counts.get(cu, 0) == 1:
+            key = cu
+        else:
+            key = t_idx
+            while key in used or uid_counts.get(key, 0) == 1:
+                key += 1
+        used.add(key)
+        keys.append(key)
+    return keys
+
+
 def _compute_initial_placement(
     config: SimConfig,
-) -> Tuple[np.ndarray, np.ndarray, bool, str, float, Dict[str, float], float]:
+) -> PlacementPreview:
     """Seeded non-overlapping initial placement for all initially active copies."""
     box_size = np.asarray(config.box.size_nm, dtype=np.float64)
     if box_size.shape != (3,) or np.any(box_size <= 0.0):
@@ -468,25 +704,38 @@ def _compute_initial_placement(
     place_seed, _, _ = ss.spawn(3)
     rng = np.random.default_rng(place_seed)
 
-    # Pre-normalize cast beads & compute metrics
-    beads_by_cast: List[Tuple[np.ndarray, ...]] = []
+    # Pre-normalize cast beads using each cast's authored Start pose BEFORE packing!
+    start_beads_by_cast: List[np.ndarray] = []
     hydro_by_cast: List[float] = []
-    extent0_by_cast: List[float] = []
+    extent_start_by_cast: List[float] = []
     molarity_by_type: Dict[str, float] = {}
+    molarity_by_uid: Dict[int, float] = {}
+    uid_keys = _compute_cast_uid_keys(config.cast)
     total_mol_vol = 0.0
 
     active_types: List[int] = []
     active_copy_nums: List[int] = []
     for t_idx, cast in enumerate(config.cast):
         nb = _normalize_beads(cast.beads_per_pose)
-        beads_by_cast.append(nb)
-        r_h = _effective_hydro_radius(cast, nb)
+        start_pose = _resolve_start_pose_index(cast, len(nb))
+        art = _normalize_articulated_data(cast, len(nb))
+        if art is not None:
+            s_beads = _eval_member_beads(
+                art.bead_member_index,
+                art.member_local_beads,
+                art.member_pose_loc_nm[start_pose],
+                art.member_pose_quat_wxyz[start_pose],
+            )
+        else:
+            s_beads = nb[start_pose]
+        start_beads_by_cast.append(s_beads)
+        r_h = _effective_hydro_radius(cast, nb, start_pose)
         hydro_by_cast.append(r_h)
-        extent0_by_cast.append(_pose_extent(nb[0], cast.bead_radius_nm))
+        extent_start_by_cast.append(_pose_extent(s_beads, cast.bead_radius_nm))
         cnt = max(0, int(cast.count))
-        molarity_by_type[cast.name] = (
-            float(cnt) / (AVOGADRO_PER_NM3_MM * volume_nm3) if volume_nm3 > 0.0 else 0.0
-        )
+        mM = float(cnt) / (AVOGADRO_PER_NM3_MM * volume_nm3) if volume_nm3 > 0.0 else 0.0
+        molarity_by_uid[uid_keys[t_idx]] = mM
+        molarity_by_type[cast.name] = molarity_by_type.get(cast.name, 0.0) + mM
         total_mol_vol += cnt * (4.0 / 3.0) * math.pi * (r_h ** 3)
         for c_num in range(cnt):
             active_types.append(t_idx)
@@ -494,17 +743,19 @@ def _compute_initial_placement(
 
     n_active = len(active_types)
     fill_fraction = total_mol_vol / volume_nm3 if volume_nm3 > 0.0 else 0.0
-    total_molarity_mM = sum(molarity_by_type.values())
+    total_molarity_mM = sum(molarity_by_uid.values())
 
     positions = np.zeros((n_active, 3), dtype=np.float64)
     rotations = np.tile(_IDENTITY_QUAT, (n_active, 1))
     if n_active == 0:
-        msg = f"0 agents, 0.0 mM, 0% full"
-        return positions, rotations, True, msg, volume_nm3, molarity_by_type, 0.0
+        msg = "0 agents, 0.0 mM, 0% full"
+        return PlacementPreview(
+            positions, rotations, True, msg, volume_nm3, molarity_by_type, 0.0, molarity_by_uid
+        )
 
     # Place largest agents first for reliable packing
-    order = sorted(range(n_active), key=lambda idx: -extent0_by_cast[active_types[idx]])
-    max_ext = max(extent0_by_cast[t] for t in active_types)
+    order = sorted(range(n_active), key=lambda idx: -extent_start_by_cast[active_types[idx]])
+    max_ext = max(extent_start_by_cast[t] for t in active_types)
     grid = _SpatialGrid(box_size, max(2.0 * max_ext, 2.0), periodic)
 
     placed_world_beads: Dict[int, np.ndarray] = {}
@@ -514,16 +765,18 @@ def _compute_initial_placement(
     for idx in order:
         t_idx = active_types[idx]
         cast = config.cast[t_idx]
-        local_beads = beads_by_cast[t_idx][0]
+        local_beads = start_beads_by_cast[t_idx]
         rad = float(cast.bead_radius_nm)
-        ext = extent0_by_cast[t_idx]
+        ext = extent_start_by_cast[t_idx]
 
         if not periodic and 2.0 * rad > float(np.min(box_size)) + 1e-9:
             msg = (
                 f"Box ({box_size[0]:.1f} x {box_size[1]:.1f} x {box_size[2]:.1f} nm) "
                 f"is too small for {cast.name} (bead diameter {2.0 * rad:.2f} nm)"
             )
-            return positions, rotations, False, msg, volume_nm3, molarity_by_type, fill_fraction
+            return PlacementPreview(
+                positions, rotations, False, msg, volume_nm3, molarity_by_type, fill_fraction, molarity_by_uid
+            )
 
         placed = False
         for _ in range(max_tries):
@@ -573,22 +826,27 @@ def _compute_initial_placement(
                 f"is too small to place {n_active} agents without overlap "
                 f"(failed on {cast.name} #{active_copy_nums[idx]})"
             )
-            return positions, rotations, False, msg, volume_nm3, molarity_by_type, fill_fraction
+            return PlacementPreview(
+                positions, rotations, False, msg, volume_nm3, molarity_by_type, fill_fraction, molarity_by_uid
+            )
 
     msg = (
         f"{n_active} agents, {total_molarity_mM:.2g} mM, "
         f"{fill_fraction * 100.0:.0f}% full"
     )
-    return positions, rotations, True, msg, volume_nm3, molarity_by_type, fill_fraction
+    return PlacementPreview(
+        positions, rotations, True, msg, volume_nm3, molarity_by_type, fill_fraction, molarity_by_uid
+    )
 
 
 def preview_initial_placement(
     config: SimConfig,
-) -> Tuple[np.ndarray, np.ndarray, bool, str, float, Dict[str, float], float]:
+) -> PlacementPreview:
     """Fast seeded Frame-1 placement check for UI preview & overflow detection.
 
-    Returns ``(positions, rotations, ok, message, volume_nm3, molarity_mM_by_type,
-    fill_fraction)`` for the initially active copies (``sum(c.count)``).
+    Returns a ``PlacementPreview`` (backwards-compatible 7-tuple unpacking to
+    ``(positions, rotations, ok, message, volume_nm3, molarity_mM_by_type,
+    fill_fraction)`` plus ``.molarity_mM_by_uid``) for initially active copies.
     """
     return _compute_initial_placement(config)
 
@@ -596,6 +854,15 @@ def preview_initial_placement(
 # ---------------------------------------------------------------------------
 # Bound partner & settle tracking state
 # ---------------------------------------------------------------------------
+@dataclass
+class _BlendStartState:
+    """Snapshot of an evaluated intermediate conformation when a blend is interrupted."""
+
+    beads: Optional[np.ndarray] = None
+    member_locs: Optional[np.ndarray] = None
+    member_quats: Optional[np.ndarray] = None
+
+
 @dataclass
 class _HeldPartner:
     partner: int
@@ -610,6 +877,11 @@ class _HeldPartner:
     blend_start_rel_quat: Optional[np.ndarray] = None
     blend_target_rel_pos: Optional[np.ndarray] = None
     blend_target_rel_quat: Optional[np.ndarray] = None
+    # Complex pose baseline update & partner articulation state
+    blend_target_baseline_nm: Optional[float] = None
+    driving_partner_pose: bool = False
+    blend_partner_pose_from: int = -1
+    blend_partner_pose_to: int = -1
 
 
 @dataclass
@@ -634,6 +906,11 @@ class _ActiveSettle:
     jitter_rot: np.ndarray
     baseline_overlap_nm: float
     baseline_pair_overlap: Optional[np.ndarray]
+    origin_node_id: str = ""
+    partner_pose_from: int = 0
+    partner_pose_to: int = 0
+    anchor_start_state: Optional[_BlendStartState] = None
+    partner_start_state: Optional[_BlendStartState] = None
 
 
 @dataclass
@@ -675,15 +952,42 @@ class Simulation:
         # Normalize cast specifications
         self.cast: Tuple[CastSpec, ...] = tuple(config.cast)
         self.beads_per_cast: List[Tuple[np.ndarray, ...]] = []
+        self.articulated_per_cast: List[Optional[_ArticulatedCastData]] = []
+        self.start_pose_per_cast: List[int] = []
         self.extents_per_cast: List[List[float]] = []
+        self.arc_max_extent_per_cast: List[float] = []
         self.hydro_radius: List[float] = []
         self.sequence_durations: List[Dict[str, float]] = []  # per cast: node_id -> effective blend_ns
 
         for cast in self.cast:
             nb = _normalize_beads(cast.beads_per_pose)
+            art = _normalize_articulated_data(cast, len(nb))
+            if art is not None:
+                nb = tuple(
+                    _eval_member_beads(
+                        art.bead_member_index,
+                        art.member_local_beads,
+                        art.member_pose_loc_nm[p],
+                        art.member_pose_quat_wxyz[p],
+                    )
+                    for p in range(len(nb))
+                )
+            start_p = _resolve_start_pose_index(cast, len(nb))
             self.beads_per_cast.append(nb)
-            self.extents_per_cast.append([_pose_extent(b, cast.bead_radius_nm) for b in nb])
-            self.hydro_radius.append(_effective_hydro_radius(cast, nb))
+            self.articulated_per_cast.append(art)
+            self.start_pose_per_cast.append(start_p)
+            exts = [_pose_extent(b, cast.bead_radius_nm) for b in nb]
+            self.extents_per_cast.append(exts)
+            if art is not None:
+                max_loc_norm = np.max(
+                    np.stack([np.linalg.norm(loc, axis=1) for loc in art.member_pose_loc_nm], axis=0),
+                    axis=0,
+                )
+                arc_bound = float(np.max(max_loc_norm[art.bead_member_index] + art.bead_local_radii)) + float(cast.bead_radius_nm)
+                self.arc_max_extent_per_cast.append(max(max(exts), arc_bound))
+            else:
+                self.arc_max_extent_per_cast.append(max(exts))
+            self.hydro_radius.append(_effective_hydro_radius(cast, nb, start_p))
             self.sequence_durations.append(self._compute_sequence_blend_ns(cast.brain))
 
         # Pre-compute per-(cast_idx, pose_node_id) proximity & immediate edges for fast substep loops
@@ -738,21 +1042,29 @@ class Simulation:
         self.active = np.array(initial_active_list, dtype=bool)
         self.ever_activated = self.active.copy()
 
-        # Kinematic & pose state
+        # Kinematic & pose state (resolve authored Start pose before initial placement!)
         self.pos = np.zeros((self.n, 3), dtype=np.float64)
         self.q = np.tile(_IDENTITY_QUAT, (self.n, 1))
-        self.pose_index = np.zeros(self.n, dtype=np.int32)
+        self.pose_index = np.array(
+            [self.start_pose_per_cast[int(t)] for t in self.agent_types],
+            dtype=np.int32,
+        )
         self.pose_blend_from = np.full(self.n, -1, dtype=np.int32)
         self.pose_blend_u = np.ones(self.n, dtype=np.float64)
         self.pose_blend_start_ns = np.zeros(self.n, dtype=np.float64)
         self.pose_blend_duration_ns = np.zeros(self.n, dtype=np.float64)
+        self._blend_start_state: List[Optional[_BlendStartState]] = [None] * self.n
+        self._blend_frac = np.ones(self.n, dtype=np.float64)
+        self._blend_u_offset = np.zeros(self.n, dtype=np.float64)
 
         # Brain & binding state
         self.node_id: List[str] = [""] * self.n
         self.wait_deadline_ns = np.full(self.n, math.inf, dtype=np.float64)
         self.wait_winner_node_id: List[str] = [""] * self.n
+        self._wait_schedule: List[Dict[str, float]] = [{} for _ in range(self.n)]
         self.pending_immediate_fired = np.zeros(self.n, dtype=bool)
         self.held_partners: List[List[_HeldPartner]] = [[] for _ in range(self.n)]
+        self._held_pair_baselines: Dict[Tuple[int, int], float] = {}
         self.anchor_of = np.full(self.n, -1, dtype=np.int32)
         self.active_settle: List[Optional[_ActiveSettle]] = [None] * self.n
         self.settling_as_partner = np.full(self.n, -1, dtype=np.int32)
@@ -763,11 +1075,23 @@ class Simulation:
         # World-bead cache
         self._world_cache: List[Optional[np.ndarray]] = [None] * self.n
         self._max_extent = (
-            max((max(exts) for exts in self.extents_per_cast if exts), default=1.0)
+            max(self.arc_max_extent_per_cast, default=1.0)
         )
         self._max_dock_reach = max(
             (
                 float(d.spec.capture_offset_nm) * HYSTERESIS_FACTOR + d.contact_gap_nm * HYSTERESIS_FACTOR
+                for d in self.docks.values()
+            ),
+            default=0.0,
+        )
+        self._max_dock_patch_reach = max(
+            (
+                max(
+                    float(np.linalg.norm(d.patch_target_local)),
+                    float(np.linalg.norm(d.patch_target_local_flipped)),
+                )
+                + float(np.linalg.norm(d.patch_partner))
+                + float(d.spec.capture_offset_nm) * HYSTERESIS_FACTOR
                 for d in self.docks.values()
             ),
             default=0.0,
@@ -916,12 +1240,16 @@ class Simulation:
         for i in range(self.n):
             if not self.active[i]:
                 continue
-            brain = self.cast[int(self.agent_types[i])].brain
+            t_idx = int(self.agent_types[i])
+            brain = self.cast[t_idx].brain
             if brain is None or not brain.start_node_id:
                 self.node_id[i] = ""
-                self.pose_index[i] = 0
+                self.pose_index[i] = self.start_pose_per_cast[t_idx]
                 self.pose_blend_from[i] = -1
                 self.pose_blend_u[i] = 1.0
+                self._blend_frac[i] = 1.0
+                self._blend_u_offset[i] = 0.0
+                self._blend_start_state[i] = None
                 continue
             start_node = brain.node(brain.start_node_id)
             if start_node is None:
@@ -931,10 +1259,13 @@ class Simulation:
                 self.pose_index[i] = p_idx
                 self.pose_blend_from[i] = -1
                 self.pose_blend_u[i] = 1.0
+                self._blend_frac[i] = 1.0
+                self._blend_u_offset[i] = 0.0
+                self._blend_start_state[i] = None
                 self.pose_blend_duration_ns[i] = 0.0
                 self.node_id[i] = start_node.node_id
                 self._world_cache[i] = None
-                self._arm_pose_triggers(i, start_node, t_now=0.0)
+                self._on_pose_resting(i, start_node, t_now=0.0, substep_t=0.0, hops=0)
             else:
                 self.node_id[i] = start_node.node_id
 
@@ -947,20 +1278,124 @@ class Simulation:
             return int(self.pose_index[i]) if 0 <= int(self.pose_index[i]) < n_poses else 0
         return int(p_idx)
 
-    def _local_beads(self, i: int, pose_idx: Optional[int] = None, blend_from: Optional[int] = None, blend_u: Optional[float] = None) -> np.ndarray:
+    def _is_mid_blend(self, i: int) -> bool:
+        return (
+            (int(self.pose_blend_from[i]) >= 0 and float(self._blend_frac[i]) < 1.0 - 1e-9)
+            or (self._blend_start_state[i] is not None and float(self._blend_frac[i]) < 1.0 - 1e-9)
+        )
+
+    def _clear_blend_state(self, i: int) -> None:
+        self.pose_blend_from[i] = -1
+        self.pose_blend_u[i] = 1.0
+        self._blend_frac[i] = 1.0
+        self._blend_u_offset[i] = 0.0
+        self._blend_start_state[i] = None
+        self.pose_blend_duration_ns[i] = 0.0
+        self._world_cache[i] = None
+
+    def _eval_current_member_transforms(self, i: int) -> Tuple[np.ndarray, np.ndarray]:
+        t_idx = int(self.agent_types[i])
+        art = self.articulated_per_cast[t_idx]
+        assert art is not None
+        p_to = int(self.pose_index[i])
+        locs_b = art.member_pose_loc_nm[p_to]
+        quats_b = art.member_pose_quat_wxyz[p_to]
+        st = self._blend_start_state[i]
+        if st is not None and st.member_locs is not None and st.member_quats is not None:
+            frac = float(self._blend_frac[i])
+            if frac < 1.0 - 1e-9:
+                return _interp_member_transforms(st.member_locs, st.member_quats, locs_b, quats_b, frac)
+            return locs_b.copy(), quats_b.copy()
+        p_from = int(self.pose_blend_from[i])
+        u = float(self.pose_blend_u[i])
+        if 0 <= p_from < len(art.member_pose_loc_nm) and p_from != p_to and u < 1.0 - 1e-9:
+            return _interp_member_transforms(
+                art.member_pose_loc_nm[p_from],
+                art.member_pose_quat_wxyz[p_from],
+                locs_b,
+                quats_b,
+                u,
+            )
+        return locs_b.copy(), quats_b.copy()
+
+    def _capture_current_blend_state(self, i: int) -> _BlendStartState:
+        t_idx = int(self.agent_types[i])
+        art = self.articulated_per_cast[t_idx]
+        if art is not None:
+            locs, quats = self._eval_current_member_transforms(i)
+            beads = _eval_member_beads(art.bead_member_index, art.member_local_beads, locs, quats)
+            return _BlendStartState(beads=beads, member_locs=locs, member_quats=quats)
+        return _BlendStartState(beads=self._local_beads(i).copy())
+
+    def _eval_local_beads_at(
+        self,
+        i: int,
+        pose_to: int,
+        pose_from: int,
+        u: float,
+        start_state: Optional[_BlendStartState] = None,
+    ) -> np.ndarray:
         t_idx = int(self.agent_types[i])
         beads_tuple = self.beads_per_cast[t_idx]
-        p_to = int(self.pose_index[i]) if pose_idx is None else pose_idx
-        p_from = int(self.pose_blend_from[i]) if blend_from is None else blend_from
-        u = float(self.pose_blend_u[i]) if blend_u is None else blend_u
+        art = self.articulated_per_cast[t_idx]
+        if art is not None:
+            locs_b = art.member_pose_loc_nm[pose_to]
+            quats_b = art.member_pose_quat_wxyz[pose_to]
+            if (
+                start_state is not None
+                and start_state.member_locs is not None
+                and start_state.member_quats is not None
+                and u < 1.0 - 1e-9
+            ):
+                locs_u, quats_u = _interp_member_transforms(
+                    start_state.member_locs, start_state.member_quats, locs_b, quats_b, u
+                )
+                return _eval_member_beads(art.bead_member_index, art.member_local_beads, locs_u, quats_u)
+            if 0 <= pose_from < len(art.member_pose_loc_nm) and pose_from != pose_to and u < 1.0 - 1e-9:
+                locs_u, quats_u = _interp_member_transforms(
+                    art.member_pose_loc_nm[pose_from],
+                    art.member_pose_quat_wxyz[pose_from],
+                    locs_b,
+                    quats_b,
+                    u,
+                )
+                return _eval_member_beads(art.bead_member_index, art.member_local_beads, locs_u, quats_u)
+            return beads_tuple[pose_to]
 
-        b_to = beads_tuple[p_to]
-        if p_from >= 0 and p_from < len(beads_tuple) and p_from != p_to and u < 1.0 - 1e-9:
-            b_from = beads_tuple[p_from]
+        b_to = beads_tuple[pose_to]
+        if start_state is not None and start_state.beads is not None and u < 1.0 - 1e-9:
+            b_from = start_state.beads
+            if b_from.shape == b_to.shape:
+                return (1.0 - u) * b_from + u * b_to
+            return b_from if u < 0.5 else b_to
+        if 0 <= pose_from < len(beads_tuple) and pose_from != pose_to and u < 1.0 - 1e-9:
+            b_from = beads_tuple[pose_from]
             if b_from.shape == b_to.shape:
                 return (1.0 - u) * b_from + u * b_to
             return b_from if u < 0.5 else b_to
         return b_to
+
+    def _local_beads(
+        self,
+        i: int,
+        pose_idx: Optional[int] = None,
+        blend_from: Optional[int] = None,
+        blend_u: Optional[float] = None,
+        start_state: Optional[_BlendStartState] = None,
+    ) -> np.ndarray:
+        if pose_idx is None and blend_from is None and blend_u is None and start_state is None:
+            st = self._blend_start_state[i]
+            if st is not None:
+                return self._eval_local_beads_at(
+                    i, int(self.pose_index[i]), int(self.pose_blend_from[i]), float(self._blend_frac[i]), st
+                )
+            return self._eval_local_beads_at(
+                i, int(self.pose_index[i]), int(self.pose_blend_from[i]), float(self.pose_blend_u[i]), None
+            )
+        p_to = int(self.pose_index[i]) if pose_idx is None else int(pose_idx)
+        p_from = int(self.pose_blend_from[i]) if blend_from is None else int(blend_from)
+        u = float(self.pose_blend_u[i]) if blend_u is None else float(blend_u)
+        return self._eval_local_beads_at(i, p_to, p_from, u, start_state)
 
     def _world_beads(self, i: int) -> np.ndarray:
         cached = self._world_cache[i]
@@ -971,13 +1406,39 @@ class Simulation:
         self._world_cache[i] = wb
         return wb
 
+    def _transition_extent(
+        self,
+        i: int,
+        pose_from: int,
+        pose_to: int,
+        start_state: Optional[_BlendStartState] = None,
+    ) -> float:
+        t_idx = int(self.agent_types[i])
+        exts = self.extents_per_cast[t_idx]
+        rad = float(self.cast[t_idx].bead_radius_nm)
+        e = exts[pose_to]
+        if 0 <= pose_from < len(exts):
+            e = max(e, exts[pose_from])
+        if start_state is not None and start_state.beads is not None:
+            e = max(e, _pose_extent(start_state.beads, rad))
+        art = self.articulated_per_cast[t_idx]
+        if art is not None:
+            locs_a = (
+                start_state.member_locs
+                if (start_state is not None and start_state.member_locs is not None)
+                else art.member_pose_loc_nm[pose_from if 0 <= pose_from < len(exts) else pose_to]
+            )
+            locs_b = art.member_pose_loc_nm[pose_to]
+            e = max(e, _articulated_arc_extent(art, locs_a, locs_b, rad))
+        return e
+
     def _extent_of(self, i: int) -> float:
         t_idx = int(self.agent_types[i])
         exts = self.extents_per_cast[t_idx]
-        e = exts[int(self.pose_index[i])]
-        bf = int(self.pose_blend_from[i])
-        if 0 <= bf < len(exts) and float(self.pose_blend_u[i]) < 1.0:
-            e = max(e, exts[bf])
+        p_to = int(self.pose_index[i])
+        e = exts[p_to]
+        if self._is_mid_blend(i):
+            e = max(e, self._transition_extent(i, int(self.pose_blend_from[i]), p_to, self._blend_start_state[i]))
         return e
 
     def _wall_penetration(self, world_beads: np.ndarray, rad: float) -> float:
@@ -1031,18 +1492,22 @@ class Simulation:
                 if ov > max_pen:
                     max_pen = ov
 
-        # 2. Intra-complex overlap beyond baseline (anchor vs held/settling partners)
+        # 2. Intra-complex overlap beyond baseline (anchor vs partners AND partner vs partner)
         anchor = members[0]
         if len(members) > 1:
             wb_a = self._world_beads(anchor)
             rad_a = float(self.cast[int(self.agent_types[anchor])].bead_radius_nm)
-            for hp in self.held_partners[anchor]:
+            held = self.held_partners[anchor]
+            held_wbs: List[Tuple[int, np.ndarray, float]] = []
+            for hp in held:
                 p = hp.partner
                 rad_p = float(self.cast[int(self.agent_types[p])].bead_radius_nm)
+                wb_p = self._world_beads(p)
+                held_wbs.append((p, wb_p, rad_p))
                 ov = _pair_excess_overlap(
                     wb_a,
                     rad_a,
-                    self._world_beads(p),
+                    wb_p,
                     rad_p,
                     hp.baseline_overlap_nm,
                     hp.baseline_pair_overlap,
@@ -1050,14 +1515,26 @@ class Simulation:
                 )
                 if ov > max_pen:
                     max_pen = ov
+            # Check held-partner vs held-partner pairs beyond any recorded creation baseline
+            n_held = len(held_wbs)
+            for idx_a in range(n_held):
+                pa, wba, ra = held_wbs[idx_a]
+                for idx_b in range(idx_a + 1, n_held):
+                    pb, wbb, rb = held_wbs[idx_b]
+                    pair_key = (pa, pb) if pa < pb else (pb, pa)
+                    pair_base = self._held_pair_baselines.get(pair_key, 0.0)
+                    ov_hh = _pair_excess_overlap(wba, ra, wbb, rb, pair_base, None, None)
+                    if ov_hh > max_pen:
+                        max_pen = ov_hh
             st = self.active_settle[anchor]
             if st is not None:
                 p = st.partner
                 rad_p = float(self.cast[int(self.agent_types[p])].bead_radius_nm)
+                wb_s = self._world_beads(p)
                 ov = _pair_excess_overlap(
                     wb_a,
                     rad_a,
-                    self._world_beads(p),
+                    wb_s,
                     rad_p,
                     st.baseline_overlap_nm,
                     st.baseline_pair_overlap,
@@ -1065,6 +1542,13 @@ class Simulation:
                 )
                 if ov > max_pen:
                     max_pen = ov
+                # Check settling partner against every already-held partner!
+                for hp_id, wb_h, rad_h in held_wbs:
+                    if hp_id == p:
+                        continue
+                    ov_sh = _pair_excess_overlap(wb_s, rad_p, wb_h, rad_h, 0.0, None, None)
+                    if ov_sh > max_pen:
+                        max_pen = ov_sh
         return max_pen
 
     # ------------------------------------------------------------------
@@ -1127,8 +1611,47 @@ class Simulation:
                 self.grid.insert(m, self.pos[m])
 
     # ------------------------------------------------------------------
-    # Swept clash check for settle & complex pose transitions
+    # Swept clash check for settle, complex, & unbound pose transitions
     # ------------------------------------------------------------------
+    def _sweep_unbound_pose_transition(
+        self,
+        agent: int,
+        pose_from: int,
+        pose_to: int,
+        start_state: Optional[_BlendStartState] = None,
+        samples: int = 8,
+    ) -> Tuple[bool, str]:
+        """Sweep unbound conformational pose transition against walls & nearby neighbors."""
+        pos_i = self.pos[agent]
+        rot_i = qmat(self.q[agent])
+        rad_i = float(self.cast[int(self.agent_types[agent])].bead_radius_nm)
+        max_ext = self._transition_extent(agent, pose_from, pose_to, start_state)
+
+        neighbors: List[Tuple[np.ndarray, float]] = []
+        for j in self.grid.query(pos_i, max_ext + self._max_extent):
+            if j == agent or not self.active[j]:
+                continue
+            dp = _min_image_diff(self.pos[j] - pos_i, self._box_for_wrap)
+            if float(np.linalg.norm(dp)) > max_ext + self._extent_of(j) + 1e-9:
+                continue
+            neighbors.append(
+                (self._world_beads(j), float(self.cast[int(self.agent_types[j])].bead_radius_nm))
+            )
+
+        for s in range(1, samples + 1):
+            u = float(s) / float(samples)
+            lb_i = self._eval_local_beads_at(agent, pose_to, pose_from, u, start_state)
+            wb_i = pos_i + lb_i @ rot_i.T
+            if not self.periodic:
+                wp = self._wall_penetration(wb_i, rad_i)
+                if wp > CLASH_EPS_NM:
+                    return False, f"pose transition wall clash ({wp:.2f} nm)"
+            for wb_j, rad_j in neighbors:
+                ov = _pair_excess_overlap(wb_i, rad_i, wb_j, rad_j, 0.0, None, self._box_for_wrap)
+                if ov > CLASH_EPS_NM:
+                    return False, f"pose transition neighbor clash ({ov:.2f} nm)"
+        return True, ""
+
     def _sweep_settle_path(
         self,
         anchor: int,
@@ -1144,30 +1667,48 @@ class Simulation:
         strategy: str,
         samples: int = 10,
         check_externals: bool = True,
+        partner_pose_from: Optional[int] = None,
+        partner_pose_to: Optional[int] = None,
+        anchor_start_state: Optional[_BlendStartState] = None,
+        partner_start_state: Optional[_BlendStartState] = None,
     ) -> Tuple[bool, float, str]:
-        """Sweep anchor-vs-partner AND complex-vs-external overlap along u in [0, 1]."""
+        """Sweep anchor-vs-partner, partner-vs-held-partners, AND complex-vs-external overlap."""
         pos_a = self.pos[anchor]
         q_a = self.q[anchor]
         rot_a = qmat(q_a)
         rad_a = float(self.cast[int(self.agent_types[anchor])].bead_radius_nm)
         rad_p = float(self.cast[int(self.agent_types[partner])].bead_radius_nm)
-        lb_p = self._local_beads(partner)
+        p_from = int(self.pose_index[partner]) if partner_pose_from is None else int(partner_pose_from)
+        p_to = p_from if partner_pose_to is None else int(partner_pose_to)
 
         exclude = {anchor, partner}
         for hp in self.held_partners[anchor]:
             exclude.add(hp.partner)
 
-        # Pre-gather candidate external neighbors around anchor + partner envelope
-        ext_search = (
-            max(self.extents_per_cast[int(self.agent_types[anchor])][pose_from],
-                self.extents_per_cast[int(self.agent_types[anchor])][pose_to])
-            + float(max(np.linalg.norm(rel_pos_0), np.linalg.norm(rel_pos_1)))
-            + self._extent_of(partner)
-            + self._max_extent
-        )
+        ext_a = self._transition_extent(anchor, pose_from, pose_to, anchor_start_state)
+        ext_p = self._transition_extent(partner, p_from, p_to, partner_start_state)
+
+        # Broad-phase query covering ALL members of the moving complex (anchor + held + settling path)
         neighbors: List[Tuple[int, np.ndarray, float]] = []
         if check_externals:
-            for j in self.grid.query(pos_a, ext_search):
+            candidate_ids: set = set()
+            anchor_r = (
+                ext_a
+                + float(max(np.linalg.norm(rel_pos_0), np.linalg.norm(rel_pos_1)))
+                + ext_p
+                + self._max_extent
+            )
+            candidate_ids.update(self.grid.query(pos_a, anchor_r))
+            pos_p_0 = pos_a + rot_a @ rel_pos_0
+            pos_p_1 = pos_a + rot_a @ rel_pos_1
+            pos_p_mid = 0.5 * (pos_p_0 + pos_p_1)
+            path_half = 0.5 * float(np.linalg.norm(pos_p_1 - pos_p_0))
+            candidate_ids.update(self.grid.query(pos_p_mid, ext_p + path_half + self._max_extent))
+            for hp in self.held_partners[anchor]:
+                candidate_ids.update(
+                    self.grid.query(self.pos[hp.partner], self._extent_of(hp.partner) + self._max_extent)
+                )
+            for j in sorted(candidate_ids):
                 if j in exclude or not self.active[j]:
                     continue
                 neighbors.append(
@@ -1186,8 +1727,9 @@ class Simulation:
                 u_partner = u
                 u_pose = u
 
-            lb_a = self._local_beads(anchor, pose_idx=pose_to, blend_from=pose_from, blend_u=u_pose)
+            lb_a = self._eval_local_beads_at(anchor, pose_to, pose_from, u_pose, anchor_start_state)
             wb_a = pos_a + lb_a @ rot_a.T
+            lb_p = self._eval_local_beads_at(partner, p_to, p_from, u_pose, partner_start_state)
 
             rp = (1.0 - u_partner) * rel_pos_0 + u_partner * rel_pos_1
             rq = qslerp(rel_q_0, rel_q_1, u_partner)
@@ -1204,7 +1746,7 @@ class Simulation:
             if ov_ap > CLASH_EPS_NM:
                 return False, ov_ap, f"anchor-partner clash ({ov_ap:.2f} nm beyond baseline)"
 
-            # 2. Anchor vs already-held partners (for multi-partner complexes)
+            # 2. Anchor AND settling partner vs ALL already-held partners
             for hp in self.held_partners[anchor]:
                 if hp.partner == partner:
                     continue
@@ -1215,6 +1757,9 @@ class Simulation:
                 )
                 if ov_ah > CLASH_EPS_NM:
                     return False, ov_ah, f"held-partner clash ({ov_ah:.2f} nm beyond baseline)"
+                ov_ph = _pair_excess_overlap(wb_p, rad_p, wb_h, rad_h, 0.0, None, None)
+                if ov_ph > CLASH_EPS_NM:
+                    return False, ov_ph, f"partner-held-partner clash ({ov_ph:.2f} nm)"
 
             # 3. Wall bounds (for WALL_BOUNCE) & external neighbors
             if check_externals:
@@ -1241,9 +1786,13 @@ class Simulation:
         pose_from: int,
         pose_to: int,
         target_rel_map: Dict[int, Tuple[np.ndarray, np.ndarray]],
+        target_partner_pose_map: Optional[Dict[int, int]] = None,
+        target_baseline_map: Optional[Dict[int, float]] = None,
+        anchor_start_state: Optional[_BlendStartState] = None,
+        partner_start_states: Optional[Dict[int, _BlendStartState]] = None,
         samples: int = 8,
     ) -> Tuple[bool, bool, str]:
-        """Sweep complex pose transition (anchor vs held partners + external neighbors).
+        """Sweep complex pose transition (anchor vs held partners, partner pairs, walls, neighbors).
 
         Returns ``(ok, partner_clashed, reason)``.
         """
@@ -1253,14 +1802,60 @@ class Simulation:
         rad_a = float(self.cast[int(self.agent_types[anchor])].bead_radius_nm)
         held = self.held_partners[anchor]
         exclude = {anchor} | {hp.partner for hp in held}
+        p_pose_map = target_partner_pose_map or {}
+        base_map = target_baseline_map or {}
+        p_starts = partner_start_states or {}
 
-        ext_search = (
-            max(self.extents_per_cast[int(self.agent_types[anchor])][pose_from],
-                self.extents_per_cast[int(self.agent_types[anchor])][pose_to])
-            + self._max_extent
-        )
+        # Precompute per-held-partner transition parameters & expanded broad-phase search!
+        ext_a = self._transition_extent(anchor, pose_from, pose_to, anchor_start_state)
+        candidate_ids: set = set(self.grid.query(pos_a, ext_a + self._max_extent))
+
+        held_plan = []
+        for hp in held:
+            p = hp.partner
+            t_p = int(self.agent_types[p])
+            rad_p = float(self.cast[t_p].bead_radius_nm)
+            p_from = int(self.pose_index[p])
+            p_to = self._clamp_pose_index(p, p_pose_map[t_p]) if t_p in p_pose_map else p_from
+            p_start = p_starts.get(p)
+            ext_p = self._transition_extent(p, p_from, p_to, p_start)
+
+            rp0 = hp.rel_pos
+            rq0 = hp.rel_quat
+            has_target_rel = t_p in target_rel_map
+            if has_target_rel:
+                rp1, rq1 = target_rel_map[t_p]
+            else:
+                rp1, rq1 = rp0, rq0
+
+            wp0 = pos_a + rot_a @ rp0
+            wp1 = pos_a + rot_a @ rp1
+            wp_mid = 0.5 * (wp0 + wp1)
+            path_half = 0.5 * float(np.linalg.norm(wp1 - wp0))
+            candidate_ids.update(self.grid.query(wp0, ext_p + self._max_extent))
+            candidate_ids.update(self.grid.query(wp1, ext_p + self._max_extent))
+            candidate_ids.update(self.grid.query(wp_mid, ext_p + path_half + self._max_extent))
+
+            # Effective sweep baseline: max(from_baseline, to_baseline) when complex_pair_baselines_nm given
+            from_base = float(hp.baseline_overlap_nm)
+            if t_p in base_map:
+                to_base = float(base_map[t_p])
+                sweep_base = max(from_base, to_base)
+                sweep_pair_base = (
+                    np.maximum(hp.baseline_pair_overlap, to_base)
+                    if hp.baseline_pair_overlap is not None
+                    else None
+                )
+            else:
+                sweep_base = from_base
+                sweep_pair_base = hp.baseline_pair_overlap
+
+            held_plan.append(
+                (hp, p, rad_p, p_from, p_to, p_start, has_target_rel, rp0, rq0, rp1, rq1, sweep_base, sweep_pair_base)
+            )
+
         neighbors: List[Tuple[np.ndarray, float]] = []
-        for j in self.grid.query(pos_a, ext_search):
+        for j in sorted(candidate_ids):
             if j in exclude or not self.active[j]:
                 continue
             neighbors.append(
@@ -1269,27 +1864,24 @@ class Simulation:
 
         for s in range(1, samples + 1):
             u = float(s) / float(samples)
-            lb_a = self._local_beads(anchor, pose_idx=pose_to, blend_from=pose_from, blend_u=u)
+            lb_a = self._eval_local_beads_at(anchor, pose_to, pose_from, u, anchor_start_state)
             wb_a = pos_a + lb_a @ rot_a.T
 
-            for hp in held:
-                p = hp.partner
-                rad_p = float(self.cast[int(self.agent_types[p])].bead_radius_nm)
-                lb_p = self._local_beads(p)
-                t_p = int(self.agent_types[p])
-                if t_p in target_rel_map:
-                    t_pos, t_q = target_rel_map[t_p]
-                    rp = (1.0 - u) * hp.rel_pos + u * t_pos
-                    rq = qslerp(hp.rel_quat, t_q, u)
+            sample_wbs: List[Tuple[int, np.ndarray, float]] = []
+            for hp, p, rad_p, p_from, p_to, p_start, has_target_rel, rp0, rq0, rp1, rq1, sweep_base, sweep_pair_base in held_plan:
+                lb_p = self._eval_local_beads_at(p, p_to, p_from, u, p_start)
+                if not has_target_rel:
+                    rp, rq = rp0, rq0
                 else:
-                    rp = hp.rel_pos
-                    rq = hp.rel_quat
+                    rp = (1.0 - u) * rp0 + u * rp1
+                    rq = qslerp(rq0, rq1, u)
                 pos_p = pos_a + rot_a @ rp
                 q_p = qnorm(qmul(q_a, rq))
                 wb_p = pos_p + lb_p @ qmat(q_p).T
+                sample_wbs.append((p, wb_p, rad_p))
 
                 ov_ap = _pair_excess_overlap(
-                    wb_a, rad_a, wb_p, rad_p, hp.baseline_overlap_nm, hp.baseline_pair_overlap, None
+                    wb_a, rad_a, wb_p, rad_p, sweep_base, sweep_pair_base, None
                 )
                 if ov_ap > CLASH_EPS_NM:
                     return False, True, f"complex pose transition clash ({ov_ap:.2f} nm beyond baseline)"
@@ -1299,6 +1891,18 @@ class Simulation:
                 for wb_j, rad_j in neighbors:
                     if _pair_excess_overlap(wb_p, rad_p, wb_j, rad_j, 0.0, None, self._box_for_wrap) > CLASH_EPS_NM:
                         return False, False, "complex pose transition neighbor clash"
+
+            # Check held partner vs held partner pairs
+            n_sw = len(sample_wbs)
+            for idx_x in range(n_sw):
+                px, wbx, rx = sample_wbs[idx_x]
+                for idx_y in range(idx_x + 1, n_sw):
+                    py, wby, ry = sample_wbs[idx_y]
+                    pair_key = (px, py) if px < py else (py, px)
+                    pair_base = self._held_pair_baselines.get(pair_key, 0.0)
+                    ov_xy = _pair_excess_overlap(wbx, rx, wby, ry, pair_base, None, None)
+                    if ov_xy > CLASH_EPS_NM:
+                        return False, True, f"complex held-partner pair clash ({ov_xy:.2f} nm)"
 
             if not self.periodic and self._wall_penetration(wb_a, rad_a) > CLASH_EPS_NM:
                 return False, False, "complex pose transition wall clash"
@@ -1311,6 +1915,89 @@ class Simulation:
     # ------------------------------------------------------------------
     # Live blend & settle progression
     # ------------------------------------------------------------------
+    def _is_partner_pose_driven(self, i: int) -> bool:
+        anc = int(self.anchor_of[i])
+        if anc < 0:
+            return False
+        for hp in self.held_partners[anc]:
+            if hp.partner == i and hp.driving_partner_pose:
+                return True
+        return False
+
+    def _abort_obstructed_settle(
+        self,
+        anchor: int,
+        st: _ActiveSettle,
+        t_end: float,
+        substep_t: float,
+        clash_nm: float,
+    ) -> None:
+        """Cleanly cancel an active settle when a moving neighbor/wall obstructs playback."""
+        p = st.partner
+        self.active_settle[anchor] = None
+        self.settling_as_partner[p] = -1
+
+        if st.prox_node_id and st.prox_node_id in self.funnel:
+            self.funnel[st.prox_node_id]["blocked"] += 1
+            self.funnel[st.prox_node_id]["bound"] = max(0, self.funnel[st.prox_node_id]["bound"] - 1)
+        if st.chance_node_id and st.chance_node_id in self.funnel:
+            self.funnel[st.chance_node_id]["blocked"] += 1
+            self.funnel[st.chance_node_id]["bound"] = max(0, self.funnel[st.chance_node_id]["bound"] - 1)
+
+        self.events.append(
+            EventRecord(
+                frame=self.frame,
+                substep_t=substep_t,
+                kind="SETTLE_BLOCKED",
+                agent=anchor,
+                node_id=st.bind_node_id,
+                partner=p,
+                reason=f"settle obstructed during playback ({clash_nm:.2f} nm clash)",
+            )
+        )
+
+        # Disarm encounter until partner leaves hysteresis shell so it does not loop
+        if st.prox_node_id:
+            self.encounters[(anchor, p, st.prox_node_id)] = _EncounterState(
+                in_contact=True,
+                armed=False,
+                qualified_this_contact=True,
+                suppress_near_miss=True,
+            )
+
+        # Keep anchor and partner at their last valid non-overlapping conformations;
+        # if anchor already blended partway, stage a smooth reversion if clear.
+        for agent_idx, orig_pose in ((anchor, st.pose_from), (p, st.partner_pose_from)):
+            if self._is_mid_blend(agent_idx):
+                cur_state = self._capture_current_blend_state(agent_idx)
+                ok_rev, _ = self._sweep_unbound_pose_transition(
+                    agent_idx, int(self.pose_index[agent_idx]), orig_pose, start_state=cur_state, samples=4
+                )
+                if ok_rev:
+                    self._blend_start_state[agent_idx] = cur_state
+                    self.pose_blend_from[agent_idx] = int(self.pose_index[agent_idx])
+                    self.pose_index[agent_idx] = orig_pose
+                    self._blend_frac[agent_idx] = 0.0
+                    self._blend_u_offset[agent_idx] = 0.0
+                    self.pose_blend_u[agent_idx] = 0.0
+                    self.pose_blend_start_ns[agent_idx] = t_end
+                    self.pose_blend_duration_ns[agent_idx] = max(self.ns_per_frame, t_end - st.start_ns)
+                    self._world_cache[agent_idx] = None
+                else:
+                    # Freeze cleanly at current valid intermediate state until next transition
+                    self.pose_blend_duration_ns[agent_idx] = 0.0
+            else:
+                self.pose_blend_duration_ns[agent_idx] = 0.0
+
+        # Restore anchor to its pre-bind pose node & re-arm triggers
+        brain = self.cast[int(self.agent_types[anchor])].brain
+        origin_node = brain.node(st.origin_node_id) if (brain is not None and st.origin_node_id) else None
+        if origin_node is not None and origin_node.kind == NODE_POSE:
+            self.node_id[anchor] = origin_node.node_id
+            self._arm_pose_triggers(anchor, origin_node, t_now=t_end)
+        elif st.origin_node_id:
+            self.node_id[anchor] = st.origin_node_id
+
     def _advance_blends_and_settles(self, t_end: float, dt: float, substep_t: float) -> None:
         if not self._has_any_brain:
             return
@@ -1318,10 +2005,13 @@ class Simulation:
             if not self.active[i]:
                 continue
             st = self.active_settle[i]
-            if st is None and (self.pose_blend_from[i] < 0 or self.pose_blend_u[i] >= 1.0):
+            if st is None and (
+                (self.pose_blend_from[i] < 0 and self._blend_start_state[i] is None)
+                or float(self._blend_frac[i]) >= 1.0 - 1e-12
+            ):
                 continue
 
-            # 1. Active settle (drives BOTH partner settle & anchor blend on shared u)
+            # 1. Active settle (drives partner settle, anchor blend, & partner articulation on shared u)
             if st is not None:
                 if st.duration_ns <= 1e-12:
                     u = 1.0
@@ -1336,20 +2026,62 @@ class Simulation:
                     u_partner = u
                     u_pose = u
 
+                p = st.partner
+                members = self._body_members(i)
+                depth_before = self._depth(members)
+                allow_depth = max(CLASH_EPS_NM, depth_before + 1e-9)
+
+                # Snapshot exact valid pre-substep state before probing candidate moves!
+                prev_i = (
+                    int(self.pose_index[i]),
+                    int(self.pose_blend_from[i]),
+                    float(self.pose_blend_u[i]),
+                    float(self._blend_frac[i]),
+                    float(self._blend_u_offset[i]),
+                    self._blend_start_state[i],
+                    self._world_cache[i],
+                )
+                prev_p = (
+                    self.pos[p].copy(),
+                    self.q[p].copy(),
+                    int(self.pose_index[p]),
+                    int(self.pose_blend_from[p]),
+                    float(self.pose_blend_u[p]),
+                    float(self._blend_frac[p]),
+                    float(self._blend_u_offset[p]),
+                    self._blend_start_state[p],
+                    self._world_cache[p],
+                )
+
+                # Apply trial pose blend fractions for anchor & settling partner
                 self.pose_index[i] = st.pose_to
-                self.pose_blend_from[i] = st.pose_from if u_pose < 1.0 else -1
+                self.pose_blend_from[i] = st.pose_from if u_pose < 1.0 - 1e-12 else -1
                 self.pose_blend_u[i] = u_pose
+                self._blend_frac[i] = u_pose
+                self._blend_u_offset[i] = 0.0
+                self._blend_start_state[i] = st.anchor_start_state if u_pose < 1.0 - 1e-12 else None
                 self._world_cache[i] = None
+
+                if st.partner_pose_to != st.partner_pose_from or st.partner_start_state is not None:
+                    self.pose_index[p] = st.partner_pose_to
+                    self.pose_blend_from[p] = st.partner_pose_from if u_pose < 1.0 - 1e-12 else -1
+                    self.pose_blend_u[p] = u_pose
+                    self._blend_frac[p] = u_pose
+                    self._blend_u_offset[p] = 0.0
+                    self._blend_start_state[p] = st.partner_start_state if u_pose < 1.0 - 1e-12 else None
 
                 # Nominal relative transform
                 rp_nom = (1.0 - u_partner) * st.rel_pos_0 + u_partner * st.rel_pos_1
                 rq_nom = qslerp(st.rel_quat_0, st.rel_quat_1, u_partner)
 
                 # Shrinking Brownian jitter (vanishes cleanly at u == 1.0)
-                p = st.partner
                 k_p = int(self.agent_types[p])
                 mob_p = float(self.cast[k_p].mobility)
                 tumb_p = float(self.cast[k_p].tumbling)
+                rot_a = qmat(self.q[i])
+                committed = False
+                depth_nom = 0.0
+
                 if u < 1.0 - 1e-9 and mob_p > 0.0:
                     r_p = self.hydro_radius[k_p]
                     d_t_p = (TRANSLATION / r_p) * mob_p
@@ -1363,29 +2095,56 @@ class Simulation:
                     amp = 1.0 - u
                     rp_try = rp_nom + amp * st.jitter_pos
                     rq_try = qnorm(qmul(qvec(amp * st.jitter_rot), rq_nom))
-                else:
-                    rp_try = rp_nom
-                    rq_try = rq_nom
+                    self.pos[p] = self.pos[i] + rot_a @ rp_try
+                    self.q[p] = qnorm(qmul(self.q[i], rq_try))
+                    self._world_cache[p] = None
+                    if self._depth(members) <= allow_depth:
+                        committed = True
 
-                rot_a = qmat(self.q[i])
-                self.pos[p] = self.pos[i] + rot_a @ rp_try
-                self.q[p] = qnorm(qmul(self.q[i], rq_try))
-                self._world_cache[p] = None
-
-                # Fall back to jitter-free nominal if jitter would clash
-                if u < 1.0 - 1e-9 and self._depth(self._body_members(i)) > CLASH_EPS_NM:
+                # ALWAYS validate the nominal step (and final settled endpoint!) before committing!
+                if not committed:
                     self.pos[p] = self.pos[i] + rot_a @ rp_nom
                     self.q[p] = qnorm(qmul(self.q[i], rq_nom))
                     self._world_cache[p] = None
+                    depth_nom = self._depth(members)
+                    if depth_nom <= allow_depth:
+                        committed = True
+
+                if not committed:
+                    # NEVER accept an unchecked overlapping nominal step or endpoint!
+                    (
+                        self.pose_index[i],
+                        self.pose_blend_from[i],
+                        self.pose_blend_u[i],
+                        self._blend_frac[i],
+                        self._blend_u_offset[i],
+                        self._blend_start_state[i],
+                        self._world_cache[i],
+                    ) = prev_i
+                    (
+                        self.pos[p],
+                        self.q[p],
+                        self.pose_index[p],
+                        self.pose_blend_from[p],
+                        self.pose_blend_u[p],
+                        self._blend_frac[p],
+                        self._blend_u_offset[p],
+                        self._blend_start_state[p],
+                        self._world_cache[p],
+                    ) = prev_p
+                    self.grid.insert(p, self.pos[p])
+                    self._abort_obstructed_settle(i, st, t_end, substep_t, depth_nom)
+                    continue
+
                 self.grid.insert(p, self.pos[p])
 
                 if u >= 1.0 - 1e-12:
-                    # Finish settle: lock partner onto held_partners & arm ES timers!
+                    # Finish settle: lock partner onto held_partners & dispatch destination Pose!
                     self.active_settle[i] = None
                     self.settling_as_partner[p] = -1
-                    self.pose_blend_from[i] = -1
-                    self.pose_blend_u[i] = 1.0
-                    self._world_cache[i] = None
+                    self._clear_blend_state(i)
+                    self.pose_index[p] = st.partner_pose_to
+                    self._clear_blend_state(p)
 
                     hp = _HeldPartner(
                         partner=p,
@@ -1418,47 +2177,82 @@ class Simulation:
                                 pose_index=int(self.pose_index[i]),
                             )
                         )
-                        self._arm_pose_triggers(i, dest_node, t_now=t_end)
+                        self._on_pose_resting(i, dest_node, t_now=t_end, substep_t=substep_t, hops=0)
                     elif dest_node is not None:
                         self._advance_from_node(i, dest_node.node_id, t_end, substep_t, hops=0)
                 continue
 
-            # 2. Normal conformational blend (non-settle)
-            if self.pose_blend_from[i] >= 0 and self.pose_blend_u[i] < 1.0:
+            # 2. Normal conformational blend (non-settle; skip held partners driven by their anchor)
+            if self._is_partner_pose_driven(i):
+                continue
+            if (self.pose_blend_from[i] >= 0 or self._blend_start_state[i] is not None) and float(self._blend_frac[i]) < 1.0 - 1e-12:
                 dur = float(self.pose_blend_duration_ns[i])
                 if dur <= 1e-12:
-                    u = 1.0
+                    frac = 1.0
                 else:
-                    u = min(1.0, max(0.0, (t_end - float(self.pose_blend_start_ns[i])) / dur))
-                self.pose_blend_u[i] = u
+                    frac = min(1.0, max(0.0, (t_end - float(self.pose_blend_start_ns[i])) / dur))
+                self._blend_frac[i] = frac
+                u_off = float(self._blend_u_offset[i])
+                self.pose_blend_u[i] = u_off + (1.0 - u_off) * frac
                 self._world_cache[i] = None
 
-                # Interpolate held partner complex_partners transforms if any
+                # Interpolate held partner relative transforms, pose articulation, & baselines
                 if self.held_partners[i]:
                     rot_a = qmat(self.q[i])
                     for hp in self.held_partners[i]:
+                        p = hp.partner
                         if hp.blend_target_rel_pos is not None and hp.blend_start_rel_pos is not None:
-                            hp.rel_pos = (1.0 - u) * hp.blend_start_rel_pos + u * hp.blend_target_rel_pos
-                            hp.rel_quat = qslerp(hp.blend_start_rel_quat, hp.blend_target_rel_quat, u)
-                            p = hp.partner
+                            hp.rel_pos = (1.0 - frac) * hp.blend_start_rel_pos + frac * hp.blend_target_rel_pos
+                            hp.rel_quat = qslerp(hp.blend_start_rel_quat, hp.blend_target_rel_quat, frac)
                             self.pos[p] = self.pos[i] + rot_a @ hp.rel_pos
                             self.q[p] = qnorm(qmul(self.q[i], hp.rel_quat))
                             self._world_cache[p] = None
                             self.grid.insert(p, self.pos[p])
-                            if u >= 1.0 - 1e-12:
+                            if frac >= 1.0 - 1e-12:
                                 hp.blend_start_rel_pos = None
                                 hp.blend_start_rel_quat = None
                                 hp.blend_target_rel_pos = None
                                 hp.blend_target_rel_quat = None
+                        if hp.driving_partner_pose:
+                            self._blend_frac[p] = frac
+                            p_u_off = float(self._blend_u_offset[p])
+                            self.pose_blend_u[p] = p_u_off + (1.0 - p_u_off) * frac
+                            self._world_cache[p] = None
+                            if frac >= 1.0 - 1e-12:
+                                self._clear_blend_state(p)
+                                hp.driving_partner_pose = False
+                                hp.blend_partner_pose_from = -1
+                                hp.blend_partner_pose_to = -1
+                        if frac >= 1.0 - 1e-12 and hp.blend_target_baseline_nm is not None:
+                            hp.baseline_overlap_nm = float(hp.blend_target_baseline_nm)
+                            hp.baseline_pair_overlap = None
+                            hp.blend_target_baseline_nm = None
 
-                if u >= 1.0 - 1e-12:
-                    self.pose_blend_from[i] = -1
-                    self.pose_blend_u[i] = 1.0
-                    self._world_cache[i] = None
+                if frac >= 1.0 - 1e-12:
+                    self._clear_blend_state(i)
                     # Fire immediate non-trigger outgoing edge (e.g. TS1 -> TS2 -> TS3 -> CheckChance)
-                    self._maybe_fire_immediate_after_blend(i, t_end, substep_t)
+                    self._maybe_fire_immediate_after_blend(i, t_end, substep_t, hops=0)
 
-    def _maybe_fire_immediate_after_blend(self, i: int, t_now: float, substep_t: float) -> None:
+    def _on_pose_resting(
+        self,
+        i: int,
+        pose_node,
+        t_now: float,
+        substep_t: float,
+        hops: int = 0,
+    ) -> None:
+        """Shared pose-entry dispatcher: arms Wait triggers and fires immediate children if resting."""
+        self._arm_pose_triggers(i, pose_node, t_now)
+        if self.pose_blend_from[i] < 0 and self._blend_start_state[i] is None:
+            self._maybe_fire_immediate_after_blend(i, t_now, substep_t, hops=hops)
+
+    def _maybe_fire_immediate_after_blend(
+        self,
+        i: int,
+        t_now: float,
+        substep_t: float,
+        hops: int = 0,
+    ) -> None:
         if self.pending_immediate_fired[i]:
             return
         brain = self.cast[int(self.agent_types[i])].brain
@@ -1475,66 +2269,56 @@ class Simulation:
         ]
         if immediate_targets:
             self.pending_immediate_fired[i] = True
-            self._advance_from_node(i, immediate_targets[0], t_now, substep_t, hops=0)
+            self._advance_from_node(i, immediate_targets[0], t_now, substep_t, hops=hops)
 
     # ------------------------------------------------------------------
     # Competing-rate WAIT arbitration
     # ------------------------------------------------------------------
-    def _arm_pose_triggers(self, i: int, pose_node, t_now: float) -> None:
-        """Arm continuous competing-rate WAIT clocks upon entering a POSE node."""
+    def _sample_wait_deadline(self, child, t_now: float) -> float:
+        if child.wait_physical_ns is not None:
+            dur_ns = float(child.wait_physical_ns)
+        else:
+            dur_ns = float(child.wait_frames) * self.ns_per_frame
+        if child.wait_mode == WAIT_FIXED or dur_ns <= 1e-12:
+            return t_now + max(0.0, dur_ns)
+        return t_now + float(self.brain_rng.exponential(dur_ns / math.log(2.0)))
+
+    def _clear_waits(self, i: int) -> None:
+        self._wait_schedule[i].clear()
         self.wait_deadline_ns[i] = math.inf
         self.wait_winner_node_id[i] = ""
+
+    def _refresh_next_wait(self, i: int) -> None:
+        sched = self._wait_schedule[i]
+        if not sched:
+            self.wait_deadline_ns[i] = math.inf
+            self.wait_winner_node_id[i] = ""
+            return
+        min_t = min(sched.values())
+        tied = [nid for nid, t in sched.items() if abs(t - min_t) <= 1e-12]
+        winner = tied[0] if len(tied) == 1 else tied[int(self.brain_rng.integers(len(tied)))]
+        self.wait_deadline_ns[i] = min_t
+        self.wait_winner_node_id[i] = winner
+
+    def _arm_pose_triggers(self, i: int, pose_node, t_now: float) -> None:
+        """Arm continuous competing-rate WAIT clocks upon entering a POSE node."""
+        self._clear_waits(i)
         self.pending_immediate_fired[i] = False
 
         brain = self.cast[int(self.agent_types[i])].brain
         if brain is None:
             return
 
-        exp_nodes: List[Tuple[str, float]] = []   # (node_id, rate_per_ns)
-        fixed_candidates: List[Tuple[float, str]] = []  # (deadline_ns, node_id)
-
+        sched = self._wait_schedule[i]
         for cid in pose_node.outputs:
             if not cid:
                 continue
             child = brain.node(cid)
             if child is None or child.kind != NODE_WAIT:
                 continue
-            if child.wait_physical_ns is not None:
-                dur_ns = float(child.wait_physical_ns)
-            else:
-                dur_ns = float(child.wait_frames) * self.ns_per_frame
+            sched[child.node_id] = self._sample_wait_deadline(child, t_now)
 
-            if child.wait_mode == WAIT_FIXED:
-                fixed_candidates.append((t_now + max(0.0, dur_ns), child.node_id))
-            else:
-                # WAIT_HALF_LIFE
-                if dur_ns <= 1e-12:
-                    fixed_candidates.append((t_now, child.node_id))
-                else:
-                    rate = math.log(2.0) / dur_ns
-                    exp_nodes.append((child.node_id, rate))
-
-        candidates: List[Tuple[float, str]] = list(fixed_candidates)
-        if exp_nodes:
-            total_rate = sum(r for _, r in exp_nodes)
-            dt_exp = float(self.brain_rng.exponential(1.0 / total_rate))
-            # Pick winner with probability rate_k / total_rate
-            u = float(self.brain_rng.random()) * total_rate
-            acc = 0.0
-            winner_id = exp_nodes[-1][0]
-            for nid, r in exp_nodes:
-                acc += r
-                if u <= acc:
-                    winner_id = nid
-                    break
-            candidates.append((t_now + dt_exp, winner_id))
-
-        if candidates:
-            min_t = min(t for t, _ in candidates)
-            tied = [nid for t, nid in candidates if abs(t - min_t) <= 1e-12]
-            winner = tied[0] if len(tied) == 1 else tied[int(self.brain_rng.integers(len(tied)))]
-            self.wait_deadline_ns[i] = min_t
-            self.wait_winner_node_id[i] = winner
+        self._refresh_next_wait(i)
 
     def _clear_agent_encounters(self, i: int, *, keep_release_guards: bool = False) -> None:
         to_del = [
@@ -1551,10 +2335,16 @@ class Simulation:
     def _evaluate_proximities(self, t_end: float, dt: float, substep_t: float) -> None:
         if not self._has_any_proximity or self.n == 0:
             return
-        # Quick collect of active agents currently in a pose with outgoing PROXIMITY nodes
+        # Quick collect of active FREE/ANCHOR agents currently in a pose with outgoing PROXIMITY nodes.
+        # Agents already held (anchor_of >= 0) or settling as a partner cannot initiate nested captures.
         active_seekers: List[Tuple[int, Tuple]] = []
         for i in range(self.n):
-            if not self.active[i] or self.active_settle[i] is not None:
+            if (
+                not self.active[i]
+                or self.active_settle[i] is not None
+                or int(self.anchor_of[i]) >= 0
+                or int(self.settling_as_partner[i]) >= 0
+            ):
                 continue
             nid = self.node_id[i]
             if not nid:
@@ -1571,7 +2361,12 @@ class Simulation:
             seekers_ordered = active_seekers
 
         for i, prox_nodes in seekers_ordered:
-            if not self.active[i] or self.active_settle[i] is not None:
+            if (
+                not self.active[i]
+                or self.active_settle[i] is not None
+                or int(self.anchor_of[i]) >= 0
+                or int(self.settling_as_partner[i]) >= 0
+            ):
                 continue
             brain = self.cast[int(self.agent_types[i])].brain
             if brain is None:
@@ -1583,7 +2378,10 @@ class Simulation:
             already_held = {hp.partner for hp in self.held_partners[i]}
 
             # Query candidate neighbors once using max reach across proximity nodes
-            max_search_r = ext_i + self._max_extent + self._max_dock_reach + 1.0
+            max_search_r = max(
+                ext_i + self._max_extent + self._max_dock_reach,
+                self._max_dock_patch_reach,
+            ) + 1.0
             nearby = set(self.grid.query(self.pos[i], max_search_r))
 
             # Also keep any currently-tracked partners in our scan so exit hysteresis always fires!
@@ -1630,6 +2428,7 @@ class Simulation:
                         or int(self.anchor_of[j]) >= 0
                         or int(self.settling_as_partner[j]) >= 0
                         or len(self.held_partners[j]) > 0
+                        or self.active_settle[j] is not None
                     ):
                         self.encounters.pop(key, None)
                         continue
@@ -1908,14 +2707,15 @@ class Simulation:
                         f"Infinite zero-time loop detected at node '{self.node_id[i]}' "
                         f"(exceeded {MAX_HOPS_PER_SUBSTEP} hops in one substep); pausing.",
                     )
-                    self.wait_deadline_ns[i] = math.inf
+                    self._clear_waits(i)
                     break
                 t_fire = max(t_start, float(self.wait_deadline_ns[i]))
                 frame_start_ns = (self.frame - 1) * self.ns_per_frame
                 substep_t = min(1.0 - 1e-9, max(0.0, (t_fire - frame_start_ns) / self.ns_per_frame))
                 win_id = self.wait_winner_node_id[i]
-                self.wait_deadline_ns[i] = math.inf
-                self.wait_winner_node_id[i] = ""
+                pre_node_id = self.node_id[i]
+                self._wait_schedule[i].pop(win_id, None)
+                self._refresh_next_wait(i)
 
                 brain = self.cast[int(self.agent_types[i])].brain
                 wnode = brain.node(win_id) if (brain is not None and win_id) else None
@@ -1932,8 +2732,20 @@ class Simulation:
                 )
                 next_id = wnode.outputs[0] if wnode.outputs else ""
                 if not next_id:
-                    break
-                self._advance_from_node(i, next_id, t_fire, substep_t, hops=hops + 1)
+                    hops += 1
+                    continue
+                changed = self._advance_from_node(i, next_id, t_fire, substep_t, hops=hops + 1)
+                if (
+                    not changed
+                    and self.active[i]
+                    and self.active_settle[i] is None
+                    and self.node_id[i] == pre_node_id
+                    and win_id not in self._wait_schedule[i]
+                ):
+                    # Unhandled failure (e.g., unwired Chance Fail, SETTLE_BLOCKED, or React pool
+                    # exhaustion): rearm ONLY this Wait trigger while preserving competing waits!
+                    self._wait_schedule[i][win_id] = self._sample_wait_deadline(wnode, t_fire)
+                    self._refresh_next_wait(i)
                 hops += 1
 
     # ------------------------------------------------------------------
@@ -2030,16 +2842,8 @@ class Simulation:
 
             if node.kind == NODE_WAIT:
                 # Reached a Wait directly (unusual, arm it on current pose)
-                if node.wait_physical_ns is not None:
-                    dur_ns = float(node.wait_physical_ns)
-                else:
-                    dur_ns = float(node.wait_frames) * self.ns_per_frame
-                if node.wait_mode == WAIT_FIXED or dur_ns <= 1e-12:
-                    dt_w = max(0.0, dur_ns)
-                else:
-                    dt_w = float(self.brain_rng.exponential(dur_ns / math.log(2.0)))
-                self.wait_deadline_ns[i] = t_now + dt_w
-                self.wait_winner_node_id[i] = node.node_id
+                self._wait_schedule[i] = {node.node_id: self._sample_wait_deadline(node, t_now)}
+                self._refresh_next_wait(i)
                 return True
 
             if node.kind == NODE_PROXIMITY:
@@ -2049,6 +2853,55 @@ class Simulation:
 
         return True
 
+    def _stage_agent_blend(
+        self,
+        agent: int,
+        new_pose: int,
+        t_now: float,
+        blend_ns: float,
+        start_state: Optional[_BlendStartState],
+    ) -> None:
+        """Start (or smoothly redirect an interrupted) conformational blend on ``agent``."""
+        old_pose = int(self.pose_index[agent])
+        prev_from = int(self.pose_blend_from[agent])
+        prev_u = float(self.pose_blend_u[agent])
+        was_mid = start_state is not None
+
+        if was_mid:
+            if (
+                self._blend_start_state[agent] is None
+                and 0 <= prev_from
+                and prev_from != old_pose
+                and new_pose == prev_from
+            ):
+                # Clean reversal A->B interrupted back to A: exact match in SimResult & physics!
+                u_off = max(0.0, min(1.0, 1.0 - prev_u))
+                self.pose_blend_from[agent] = old_pose
+                self.pose_index[agent] = new_pose
+                self._blend_start_state[agent] = start_state
+                self._blend_frac[agent] = 0.0
+                self._blend_u_offset[agent] = u_off
+                self.pose_blend_u[agent] = u_off
+            else:
+                closer_from = prev_from if (0 <= prev_from and prev_u < 0.5) else old_pose
+                self.pose_blend_from[agent] = closer_from
+                self.pose_index[agent] = new_pose
+                self._blend_start_state[agent] = start_state
+                self._blend_frac[agent] = 0.0
+                self._blend_u_offset[agent] = 0.0
+                self.pose_blend_u[agent] = 0.0
+        else:
+            self.pose_blend_from[agent] = old_pose
+            self.pose_index[agent] = new_pose
+            self._blend_start_state[agent] = None
+            self._blend_frac[agent] = 0.0
+            self._blend_u_offset[agent] = 0.0
+            self.pose_blend_u[agent] = 0.0
+
+        self.pose_blend_start_ns[agent] = t_now
+        self.pose_blend_duration_ns[agent] = blend_ns
+        self._world_cache[agent] = None
+
     def _enter_pose(self, i: int, pose_node, t_now: float, substep_t: float, hops: int) -> bool:
         new_pose = self._clamp_pose_index(i, pose_node.pose_index)
         old_pose = int(self.pose_index[i])
@@ -2057,22 +2910,59 @@ class Simulation:
             pose_node.node_id, max(0.0, float(pose_node.blend_frames)) * self.ns_per_frame
         )
 
-        # Build target relative transforms for held partners if specified on this complex pose
-        target_rel_map: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
-        if self.held_partners[i] and pose_node.complex_partners:
-            hp_flip_by_type = {int(self.agent_types[hp.partner]): hp for hp in self.held_partners[i]}
-            for p_type, rpos, rquat in pose_node.complex_partners:
-                rp = np.asarray(rpos, dtype=np.float64)
-                rq = qnorm(np.asarray(rquat, dtype=np.float64))
-                hp = hp_flip_by_type.get(int(p_type))
-                if hp is not None and hp.flipped and hp.dock_id in self.docks:
-                    rq = qnorm(qmul(rq, self.docks[hp.dock_id].flip_quat))
-                target_rel_map[int(p_type)] = (rp, rq)
+        is_mid_blend = self._is_mid_blend(i)
+        anchor_start_state = self._capture_current_blend_state(i) if is_mid_blend else None
 
-        # If holding partner(s) and changing pose or partner geometry, sweep for clash beyond baseline!
-        if self.held_partners[i] and (new_pose != old_pose or target_rel_map):
-            ok, partner_clashed, reason = self._sweep_complex_pose_transition(
-                i, old_pose, new_pose, target_rel_map
+        # Build target relative transforms, partner conformations, & per-pair baselines
+        target_rel_map: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}
+        target_partner_pose_map: Dict[int, int] = {}
+        target_baseline_map: Dict[int, float] = {}
+        partner_start_states: Dict[int, _BlendStartState] = {}
+
+        if self.held_partners[i]:
+            if pose_node.complex_partners:
+                hp_flip_by_type = {int(self.agent_types[hp.partner]): hp for hp in self.held_partners[i]}
+                for p_type, rpos, rquat in pose_node.complex_partners:
+                    rp = np.asarray(rpos, dtype=np.float64)
+                    rq = qnorm(np.asarray(rquat, dtype=np.float64))
+                    hp = hp_flip_by_type.get(int(p_type))
+                    if hp is not None and hp.flipped and hp.dock_id in self.docks:
+                        rq = qnorm(qmul(rq, self.docks[hp.dock_id].flip_quat))
+                    target_rel_map[int(p_type)] = (rp, rq)
+            if pose_node.complex_partner_poses:
+                for p_type, p_pose_idx in pose_node.complex_partner_poses:
+                    if int(p_pose_idx) >= 0:
+                        target_partner_pose_map[int(p_type)] = int(p_pose_idx)
+            if pose_node.complex_pair_baselines_nm:
+                for p_type, ov_nm in pose_node.complex_pair_baselines_nm:
+                    target_baseline_map[int(p_type)] = float(ov_nm)
+            for hp in self.held_partners[i]:
+                if self._is_mid_blend(hp.partner):
+                    partner_start_states[hp.partner] = self._capture_current_blend_state(hp.partner)
+
+        partner_pose_changing = any(
+            int(self.agent_types[hp.partner]) in target_partner_pose_map
+            and (
+                self._clamp_pose_index(hp.partner, target_partner_pose_map[int(self.agent_types[hp.partner])])
+                != int(self.pose_index[hp.partner])
+                or hp.partner in partner_start_states
+            )
+            for hp in self.held_partners[i]
+        )
+
+        # Sweep steric path for BOTH bound complexes AND unbound conformational changes!
+        if self.held_partners[i] and (
+            new_pose != old_pose or is_mid_blend or target_rel_map or partner_pose_changing
+        ):
+            ok, _, reason = self._sweep_complex_pose_transition(
+                i,
+                old_pose,
+                new_pose,
+                target_rel_map,
+                target_partner_pose_map=target_partner_pose_map,
+                target_baseline_map=target_baseline_map,
+                anchor_start_state=anchor_start_state,
+                partner_start_states=partner_start_states,
             )
             if not ok:
                 self.events.append(
@@ -2087,46 +2977,90 @@ class Simulation:
                         reason=reason,
                     )
                 )
-                # Stay in current pose and re-arm its triggers so agent does not freeze
-                brain = self.cast[t_idx].brain
-                cur_pose = brain.node(self.node_id[i]) if (brain is not None and self.node_id[i]) else None
-                if cur_pose is not None and cur_pose.kind == NODE_POSE:
-                    self._arm_pose_triggers(i, cur_pose, t_now)
+                return False
+        elif not self.held_partners[i] and (new_pose != old_pose or is_mid_blend):
+            ok, reason = self._sweep_unbound_pose_transition(
+                i, old_pose, new_pose, start_state=anchor_start_state
+            )
+            if not ok:
+                self.events.append(
+                    EventRecord(
+                        frame=self.frame,
+                        substep_t=substep_t,
+                        kind="SETTLE_BLOCKED",
+                        agent=i,
+                        node_id=pose_node.node_id,
+                        pose_index=new_pose,
+                        reason=reason,
+                    )
+                )
                 return False
 
         # Commit transition into pose_node (preserve post-release hysteresis guards!)
         if self.node_id[i] != pose_node.node_id:
             self._clear_agent_encounters(i, keep_release_guards=True)
         self.node_id[i] = pose_node.node_id
-        self.pose_index[i] = new_pose
 
-        if blend_ns > 1e-12 and (new_pose != old_pose or target_rel_map or pose_node.sequence_group):
-            self.pose_blend_from[i] = old_pose
-            self.pose_blend_u[i] = 0.0
-            self.pose_blend_start_ns[i] = t_now
-            self.pose_blend_duration_ns[i] = blend_ns
-            # Stage partner relative-transform blends if specified
+        should_blend = blend_ns > 1e-12 and (
+            new_pose != old_pose
+            or is_mid_blend
+            or bool(target_rel_map)
+            or partner_pose_changing
+            or bool(pose_node.sequence_group)
+        )
+        if should_blend:
+            self._stage_agent_blend(i, new_pose, t_now, blend_ns, anchor_start_state)
+            # Stage partner relative transforms, pose articulation, & complex baselines
             for hp in self.held_partners[i]:
-                tp = int(self.agent_types[hp.partner])
+                p = hp.partner
+                tp = int(self.agent_types[p])
                 if tp in target_rel_map:
                     hp.blend_start_rel_pos = hp.rel_pos.copy()
                     hp.blend_start_rel_quat = hp.rel_quat.copy()
                     hp.blend_target_rel_pos, hp.blend_target_rel_quat = target_rel_map[tp]
+                if tp in target_partner_pose_map:
+                    p_to = self._clamp_pose_index(p, target_partner_pose_map[tp])
+                    p_old = int(self.pose_index[p])
+                    p_start = partner_start_states.get(p)
+                    if p_to != p_old or p_start is not None:
+                        self._stage_agent_blend(p, p_to, t_now, blend_ns, p_start)
+                        hp.driving_partner_pose = True
+                        hp.blend_partner_pose_from = p_old
+                        hp.blend_partner_pose_to = p_to
+                if tp in target_baseline_map:
+                    to_base = float(target_baseline_map[tp])
+                    hp.baseline_overlap_nm = max(float(hp.baseline_overlap_nm), to_base)
+                    if hp.baseline_pair_overlap is not None:
+                        hp.baseline_pair_overlap = np.maximum(hp.baseline_pair_overlap, to_base)
+                    hp.blend_target_baseline_nm = to_base
         else:
-            self.pose_blend_from[i] = -1
-            self.pose_blend_u[i] = 1.0
-            self.pose_blend_duration_ns[i] = 0.0
-            if target_rel_map:
-                rot_a = qmat(self.q[i])
-                for hp in self.held_partners[i]:
-                    tp = int(self.agent_types[hp.partner])
-                    if tp in target_rel_map:
-                        hp.rel_pos, hp.rel_quat = target_rel_map[tp]
-                        p = hp.partner
-                        self.pos[p] = self.pos[i] + rot_a @ hp.rel_pos
-                        self.q[p] = qnorm(qmul(self.q[i], hp.rel_quat))
-                        self._world_cache[p] = None
-                        self.grid.insert(p, self.pos[p])
+            self.pose_index[i] = new_pose
+            self._clear_blend_state(i)
+            rot_a = qmat(self.q[i])
+            for hp in self.held_partners[i]:
+                p = hp.partner
+                tp = int(self.agent_types[p])
+                hp.blend_start_rel_pos = None
+                hp.blend_start_rel_quat = None
+                hp.blend_target_rel_pos = None
+                hp.blend_target_rel_quat = None
+                hp.driving_partner_pose = False
+                hp.blend_partner_pose_from = -1
+                hp.blend_partner_pose_to = -1
+                if tp in target_rel_map:
+                    hp.rel_pos, hp.rel_quat = target_rel_map[tp]
+                    self.pos[p] = self.pos[i] + rot_a @ hp.rel_pos
+                    self.q[p] = qnorm(qmul(self.q[i], hp.rel_quat))
+                    self._world_cache[p] = None
+                    self.grid.insert(p, self.pos[p])
+                if tp in target_partner_pose_map:
+                    p_to = self._clamp_pose_index(p, target_partner_pose_map[tp])
+                    self.pose_index[p] = p_to
+                    self._clear_blend_state(p)
+                if tp in target_baseline_map:
+                    hp.baseline_overlap_nm = float(target_baseline_map[tp])
+                    hp.baseline_pair_overlap = None
+                    hp.blend_target_baseline_nm = None
 
         self._world_cache[i] = None
         self.events.append(
@@ -2139,23 +3073,37 @@ class Simulation:
                 pose_index=new_pose,
             )
         )
-        self._arm_pose_triggers(i, pose_node, t_now)
-
-        # If zero-duration blend and an immediate non-trigger outgoing edge exists, advance now
-        if self.pose_blend_from[i] < 0:
-            brain = self.cast[t_idx].brain
-            if brain is not None:
-                immediates = [
-                    cid
-                    for cid in pose_node.outputs
-                    if cid
-                    and brain.node(cid) is not None
-                    and brain.node(cid).kind not in (NODE_WAIT, NODE_PROXIMITY)
-                ]
-                if immediates:
-                    self.pending_immediate_fired[i] = True
-                    self._advance_from_node(i, immediates[0], t_now, substep_t, hops=hops)
+        self._on_pose_resting(i, pose_node, t_now=t_now, substep_t=substep_t, hops=hops)
         return True
+
+    def _resolve_bind_partner_pose(self, partner: int, cdock: _CompiledDock, dest_node) -> int:
+        """Resolve target conformation index for ``partner`` upon binding into ``dest_node``."""
+        p_type = int(self.agent_types[partner])
+        if dest_node is not None and dest_node.kind == NODE_POSE and dest_node.complex_partner_poses:
+            for pt, p_idx in dest_node.complex_partner_poses:
+                if int(pt) == p_type and int(p_idx) >= 0:
+                    return self._clamp_pose_index(partner, int(p_idx))
+        if int(cdock.spec.partner_pose_index) >= 0:
+            return self._clamp_pose_index(partner, int(cdock.spec.partner_pose_index))
+        return int(self.pose_index[partner])
+
+    def _resolve_bind_baseline(
+        self, partner: int, cdock: _CompiledDock, dest_node
+    ) -> Tuple[float, Optional[np.ndarray]]:
+        """Resolve anchor-partner overlap baseline combining dock baseline & dest complex pose."""
+        base_nm = float(cdock.spec.baseline_overlap_nm)
+        base_pair = cdock.baseline_pair
+        p_type = int(self.agent_types[partner])
+        if dest_node is not None and dest_node.kind == NODE_POSE and dest_node.complex_pair_baselines_nm:
+            for pt, ov_nm in dest_node.complex_pair_baselines_nm:
+                if int(pt) == p_type:
+                    to_base = float(ov_nm)
+                    if to_base > base_nm:
+                        base_nm = to_base
+                    if base_pair is not None:
+                        base_pair = np.maximum(base_pair, to_base)
+                    break
+        return base_nm, base_pair
 
     def _compute_settle_plan(
         self,
@@ -2166,6 +3114,9 @@ class Simulation:
         flipped: bool,
         dest_pose_idx: int,
         check_externals: bool = True,
+        partner_pose_to: Optional[int] = None,
+        baseline_overlap_nm: Optional[float] = None,
+        baseline_pair_overlap: Optional[np.ndarray] = None,
     ) -> Tuple[bool, str, float, str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """Validate settle caps, duration, and swept clash (concurrent vs seat-then-close).
 
@@ -2176,31 +3127,40 @@ class Simulation:
         rel_pos_0 = rot_a.T @ dp
         rel_q_0 = qnorm(qmul(qconj(self.q[anchor]), self.q[partner]))
 
+        p_pose_from = int(self.pose_index[partner])
+        p_pose_to = p_pose_from if partner_pose_to is None else int(partner_pose_to)
+        eff_base = float(cdock.spec.baseline_overlap_nm) if baseline_overlap_nm is None else float(baseline_overlap_nm)
+        eff_pair = cdock.baseline_pair if baseline_overlap_nm is None else baseline_pair_overlap
+
         if bind_node.settle_mode == SETTLE_HOLD:
             rel_pos_1 = rel_pos_0.copy()
             rel_q_1 = rel_q_0.copy()
             duration_ns = 0.0
-            d_pos = 0.0
-            d_rot_rad = 0.0
-            d_rot_deg = 0.0
         else:
             rel_pos_1 = cdock.rel_pos.copy()
             rel_q_1 = cdock.rel_quat_flipped.copy() if flipped else cdock.rel_quat.copy()
             if float(np.dot(rel_q_0, rel_q_1)) < 0.0:
                 rel_q_1 = -rel_q_1
-            d_pos = float(np.linalg.norm(rel_pos_1 - rel_pos_0))
+
+            # Measure geometric displacement cap at the INTERFACE PATCH (consistent with
+            # capture_offset_nm), avoiding lever-arm false rejections!
+            patch_0 = rel_pos_0 + qrot(rel_q_0, cdock.patch_partner)
+            patch_1 = rel_pos_1 + qrot(rel_q_1, cdock.patch_partner)
+            d_patch = float(np.linalg.norm(patch_1 - patch_0))
+            d_root = float(np.linalg.norm(rel_pos_1 - rel_pos_0))
             d_rot_rad = qangle_rad(rel_q_0, rel_q_1)
             d_rot_deg = math.degrees(d_rot_rad)
 
-            if bind_node.settle_mode == SETTLE_AUTO:
-                if d_pos > float(bind_node.max_settle_nm) + 1e-9 or d_rot_deg > float(bind_node.max_settle_deg) + 1e-9:
-                    reason = (
-                        f"settle exceeds cap ({d_pos:.2f} nm / {d_rot_deg:.1f} deg; "
-                        f"max {bind_node.max_settle_nm:.2f} nm / {bind_node.max_settle_deg:.1f} deg)"
-                    )
-                    return False, "", 0.0, reason, rel_pos_0, rel_q_0, rel_pos_1, rel_q_1
+            # Enforce max_settle_nm & max_settle_deg in BOTH SETTLE_AUTO and SETTLE_FRAMES!
+            if d_patch > float(bind_node.max_settle_nm) + 1e-9 or d_rot_deg > float(bind_node.max_settle_deg) + 1e-9:
+                reason = (
+                    f"settle exceeds cap ({d_patch:.2f} nm / {d_rot_deg:.1f} deg; "
+                    f"max {bind_node.max_settle_nm:.2f} nm / {bind_node.max_settle_deg:.1f} deg)"
+                )
+                return False, "", 0.0, reason, rel_pos_0, rel_q_0, rel_pos_1, rel_q_1
 
-                # Velocity-capped physical settle duration in [SETTLE_MIN_FRAMES, SETTLE_MAX_FRAMES]
+            if bind_node.settle_mode == SETTLE_AUTO:
+                # Physical RMS speed bound (never silently exceeds <= 1.5 free RMS steps/frame)
                 ka = int(self.agent_types[anchor])
                 kp = int(self.agent_types[partner])
                 d_t_rel = (
@@ -2217,11 +3177,30 @@ class Simulation:
                 )
                 sigma_t_frame = math.sqrt(max(0.0, 6.0 * d_t_rel * self.ns_per_frame))
                 sigma_r_frame = math.sqrt(max(0.0, 6.0 * d_r_rel * self.ns_per_frame))
-                v_cap = max(0.05, SETTLE_SPEED_FACTOR * sigma_t_frame / self.ns_per_frame)
-                w_cap = max(0.05, SETTLE_SPEED_FACTOR * sigma_r_frame / self.ns_per_frame)
-                t_req = max(d_pos / v_cap, d_rot_rad / w_cap)
-                frames_req = int(math.ceil(t_req / self.ns_per_frame)) if t_req > 0.0 else SETTLE_MIN_FRAMES
-                frames_req = max(SETTLE_MIN_FRAMES, min(SETTLE_MAX_FRAMES, frames_req))
+
+                if d_t_rel > 0.0:
+                    step_t_cap = SETTLE_SPEED_FACTOR * sigma_t_frame
+                    frames_t = int(math.ceil(d_root / step_t_cap)) if d_root > 1e-12 else 0
+                else:
+                    frames_t = int(math.ceil(d_root / (0.05 * self.ns_per_frame))) if d_root > 1e-12 else 0
+
+                if d_r_rel > 0.0:
+                    step_r_cap = SETTLE_SPEED_FACTOR * sigma_r_frame
+                    frames_r = int(math.ceil(d_rot_rad / step_r_cap)) if d_rot_rad > 1e-12 else 0
+                else:
+                    frames_r = int(math.ceil(d_rot_rad / (0.05 * self.ns_per_frame))) if d_rot_rad > 1e-12 else 0
+
+                frames_needed = max(SETTLE_MIN_FRAMES, frames_t, frames_r)
+                if d_t_rel <= 0.0 and d_r_rel <= 0.0:
+                    frames_req = max(SETTLE_MIN_FRAMES, min(SETTLE_MAX_FRAMES, frames_needed))
+                elif frames_needed > SETTLE_EXTENDED_MAX_FRAMES:
+                    reason = (
+                        f"settle exceeds RMS speed bound (needs {frames_needed} frames "
+                        f"> {SETTLE_EXTENDED_MAX_FRAMES} max)"
+                    )
+                    return False, "", 0.0, reason, rel_pos_0, rel_q_0, rel_pos_1, rel_q_1
+                else:
+                    frames_req = frames_needed
                 duration_ns = float(frames_req) * self.ns_per_frame
             else:
                 # SETTLE_FRAMES
@@ -2229,6 +3208,8 @@ class Simulation:
                 duration_ns = float(frames_req) * self.ns_per_frame
 
         pose_from = int(self.pose_index[anchor])
+        anchor_start = self._capture_current_blend_state(anchor) if self._is_mid_blend(anchor) else None
+        partner_start = self._capture_current_blend_state(partner) if self._is_mid_blend(partner) else None
         sweep_samples = max(8, int(round(duration_ns / self.ns_per_frame)) * 2) if duration_ns > 0.0 else 4
 
         ok_conc, _, reason_conc = self._sweep_settle_path(
@@ -2240,17 +3221,21 @@ class Simulation:
             rel_q_0,
             rel_pos_1,
             rel_q_1,
-            float(cdock.spec.baseline_overlap_nm),
-            cdock.baseline_pair,
+            eff_base,
+            eff_pair,
             strategy="CONCURRENT",
             samples=sweep_samples,
             check_externals=check_externals,
+            partner_pose_from=p_pose_from,
+            partner_pose_to=p_pose_to,
+            anchor_start_state=anchor_start,
+            partner_start_state=partner_start,
         )
         if ok_conc:
             return True, "CONCURRENT", duration_ns, "", rel_pos_0, rel_q_0, rel_pos_1, rel_q_1
 
         # Try seat-then-close fallback when concurrent closing clashes
-        if pose_from != dest_pose_idx and bind_node.settle_mode != SETTLE_HOLD:
+        if (pose_from != dest_pose_idx or p_pose_from != p_pose_to) and bind_node.settle_mode != SETTLE_HOLD:
             ok_stc, _, reason_stc = self._sweep_settle_path(
                 anchor,
                 partner,
@@ -2260,11 +3245,15 @@ class Simulation:
                 rel_q_0,
                 rel_pos_1,
                 rel_q_1,
-                float(cdock.spec.baseline_overlap_nm),
-                cdock.baseline_pair,
+                eff_base,
+                eff_pair,
                 strategy="SEAT_THEN_CLOSE",
                 samples=max(10, sweep_samples),
                 check_externals=check_externals,
+                partner_pose_from=p_pose_from,
+                partner_pose_to=p_pose_to,
+                anchor_start_state=anchor_start,
+                partner_start_state=partner_start,
             )
             if ok_stc:
                 return True, "SEAT_THEN_CLOSE", duration_ns, "", rel_pos_0, rel_q_0, rel_pos_1, rel_q_1
@@ -2288,6 +3277,16 @@ class Simulation:
         prox_id = str(ctx.get("prox_node_id", ""))
         chance_id = str(ctx.get("chance_node_id", ""))
 
+        # Guard anchor against nested ownership (already held or settling as someone else's partner)
+        if (
+            i < 0
+            or i >= self.n
+            or not self.active[i]
+            or self.active_settle[i] is not None
+            or int(self.anchor_of[i]) >= 0
+            or int(self.settling_as_partner[i]) >= 0
+        ):
+            return False
         if partner < 0 or partner >= self.n or not self.active[partner]:
             return False
         # Automatic occupancy check: partner cannot already be bound or settling
@@ -2310,10 +3309,24 @@ class Simulation:
             if (dest_node is not None and dest_node.kind == NODE_POSE)
             else int(self.pose_index[i])
         )
+        partner_pose_from = int(self.pose_index[partner])
+        partner_pose_to = self._resolve_bind_partner_pose(partner, cdock, dest_node)
+        eff_base, eff_pair = self._resolve_bind_baseline(partner, cdock, dest_node)
+        anchor_start = self._capture_current_blend_state(i) if self._is_mid_blend(i) else None
+        partner_start = self._capture_current_blend_state(partner) if self._is_mid_blend(partner) else None
 
         ok, strategy, duration_ns, reason, rel_pos_0, rel_q_0, rel_pos_1, rel_q_1 = (
             self._compute_settle_plan(
-                i, partner, bind_node, cdock, flipped, dest_pose_idx, check_externals=True
+                i,
+                partner,
+                bind_node,
+                cdock,
+                flipped,
+                dest_pose_idx,
+                check_externals=True,
+                partner_pose_to=partner_pose_to,
+                baseline_overlap_nm=eff_base,
+                baseline_pair_overlap=eff_pair,
             )
         )
         if not ok:
@@ -2339,9 +3352,10 @@ class Simulation:
             return False
 
         # Atomically claim partner and stop anchor's previous Pose wait timers
-        self.wait_deadline_ns[i] = math.inf
-        self.wait_winner_node_id[i] = ""
+        origin_node_id = self.node_id[i]
+        self._clear_waits(i)
         self._clear_agent_encounters(i)
+        self._clear_agent_encounters(partner)
 
         # In periodic mode, bring partner into anchor's contiguous image
         if self.periodic:
@@ -2378,23 +3392,20 @@ class Simulation:
                 rel_pos=rel_pos_1.copy(),
                 rel_quat=rel_q_1.copy(),
                 flipped=flipped,
-                baseline_overlap_nm=float(cdock.spec.baseline_overlap_nm),
-                baseline_pair_overlap=cdock.baseline_pair,
+                baseline_overlap_nm=eff_base,
+                baseline_pair_overlap=eff_pair,
             )
             self.held_partners[i].append(hp)
             self.anchor_of[partner] = i
             rot_a = qmat(self.q[i])
             self.pos[partner] = self.pos[i] + rot_a @ hp.rel_pos
             self.q[partner] = qnorm(qmul(self.q[i], hp.rel_quat))
-            self._world_cache[partner] = None
+            self.pose_index[partner] = partner_pose_to
+            self._clear_blend_state(partner)
             self.grid.insert(partner, self.pos[partner])
 
-            old_pose = int(self.pose_index[i])
             self.pose_index[i] = dest_pose_idx
-            self.pose_blend_from[i] = -1
-            self.pose_blend_u[i] = 1.0
-            if dest_pose_idx != old_pose:
-                self._world_cache[i] = None
+            self._clear_blend_state(i)
 
             if dest_node is not None and dest_node.kind == NODE_POSE:
                 self.node_id[i] = dest_node.node_id
@@ -2409,17 +3420,32 @@ class Simulation:
                         pose_index=dest_pose_idx,
                     )
                 )
-                self._arm_pose_triggers(i, dest_node, t_now)
+                self._on_pose_resting(i, dest_node, t_now=t_now, substep_t=substep_t, hops=1)
             elif dest_id:
                 self._advance_from_node(i, dest_id, t_now, substep_t, hops=1)
             return True
 
-        # Start multi-frame guided settle (destination ES Wait timers arm ONLY upon completion!)
+        # Start multi-frame guided settle (destination ES timers & immediate edges fire on completion!)
         self.settling_as_partner[partner] = i
         self.node_id[i] = bind_node.node_id
-        self.pose_blend_from[i] = int(self.pose_index[i])
+        pose_from_i = int(self.pose_index[i])
+        self.pose_blend_from[i] = pose_from_i
         self.pose_index[i] = dest_pose_idx
         self.pose_blend_u[i] = 0.0
+        self._blend_frac[i] = 0.0
+        self._blend_u_offset[i] = 0.0
+        self._blend_start_state[i] = anchor_start
+        self._world_cache[i] = None
+
+        if partner_pose_to != partner_pose_from or partner_start is not None:
+            self.pose_blend_from[partner] = partner_pose_from
+            self.pose_index[partner] = partner_pose_to
+            self.pose_blend_u[partner] = 0.0
+            self._blend_frac[partner] = 0.0
+            self._blend_u_offset[partner] = 0.0
+            self._blend_start_state[partner] = partner_start
+            self._world_cache[partner] = None
+
         self.active_settle[i] = _ActiveSettle(
             partner=partner,
             dock_id=dock_id,
@@ -2435,14 +3461,43 @@ class Simulation:
             rel_pos_1=rel_pos_1,
             rel_quat_1=rel_q_1,
             flipped=flipped,
-            pose_from=int(self.pose_blend_from[i]),
+            pose_from=pose_from_i,
             pose_to=dest_pose_idx,
             jitter_pos=np.zeros(3, dtype=np.float64),
             jitter_rot=np.zeros(3, dtype=np.float64),
-            baseline_overlap_nm=float(cdock.spec.baseline_overlap_nm),
-            baseline_pair_overlap=cdock.baseline_pair,
+            baseline_overlap_nm=eff_base,
+            baseline_pair_overlap=eff_pair,
+            origin_node_id=origin_node_id,
+            partner_pose_from=partner_pose_from,
+            partner_pose_to=partner_pose_to,
+            anchor_start_state=anchor_start,
+            partner_start_state=partner_start,
         )
         return True
+
+    def _clear_held_pair_baselines_for(self, partner_id: int) -> None:
+        to_del = [k for k in self._held_pair_baselines if k[0] == partner_id or k[1] == partner_id]
+        for k in to_del:
+            del self._held_pair_baselines[k]
+
+    @staticmethod
+    def _match_product_pose_index(
+        src_pose_idx: int,
+        src_pose_uids: Tuple[str, ...],
+        dst_cast: CastSpec,
+        n_dst_poses: int,
+    ) -> int:
+        if n_dst_poses <= 0:
+            return 0
+        if 0 <= src_pose_idx < len(src_pose_uids):
+            uid = src_pose_uids[src_pose_idx]
+            if uid and uid in dst_cast.pose_uids:
+                idx = dst_cast.pose_uids.index(uid)
+                if 0 <= idx < n_dst_poses:
+                    return idx
+        if 0 <= src_pose_idx < n_dst_poses:
+            return src_pose_idx
+        return 0
 
     def _allocate_product_slot(self, out_type: int, reserved: set) -> int:
         """Pick an inactive pre-allocated instance of ``out_type`` (prefer never-used slots)."""
@@ -2502,20 +3557,42 @@ class Simulation:
             reserved.add(slot)
             created_ids.append(slot)
 
-        # Snapshot consumed transform as fallback inheritance for REACT_SPLIT
-        ref_rel_pos = (
-            matched_hps[0].rel_pos.copy()
-            if matched_hps
-            else np.zeros(3, dtype=np.float64)
-        )
-        ref_rel_quat = (
-            matched_hps[0].rel_quat.copy()
-            if matched_hps
-            else _IDENTITY_QUAT.copy()
-        )
-        ref_dock_id = matched_hps[0].dock_id if matched_hps else ""
-        ref_flipped = matched_hps[0].flipped if matched_hps else False
-        ref_baseline = matched_hps[0].baseline_overlap_nm if matched_hps else 0.0
+        # Snapshot live held substrate transform & conformation BEFORE consuming!
+        rot_a = qmat(self.q[i])
+        if matched_hps:
+            ref_sub = matched_hps[0].partner
+            live_rel_pos = rot_a.T @ (self.pos[ref_sub] - self.pos[i])
+            live_rel_quat = qnorm(qmul(qconj(self.q[i]), self.q[ref_sub]))
+            ref_rel_pos = matched_hps[0].rel_pos.copy()
+            ref_rel_quat = matched_hps[0].rel_quat.copy()
+            ref_dock_id = matched_hps[0].dock_id
+            ref_flipped = matched_hps[0].flipped
+            ref_baseline = matched_hps[0].baseline_overlap_nm
+            ref_pose_idx = int(self.pose_index[ref_sub])
+            ref_blend_from = int(self.pose_blend_from[ref_sub])
+            ref_blend_u = float(self.pose_blend_u[ref_sub])
+            ref_blend_frac = float(self._blend_frac[ref_sub])
+            ref_blend_u_off = float(self._blend_u_offset[ref_sub])
+            ref_blend_start_ns = float(self.pose_blend_start_ns[ref_sub])
+            ref_blend_dur_ns = float(self.pose_blend_duration_ns[ref_sub])
+            ref_sub_pose_uids = self.cast[int(self.agent_types[ref_sub])].pose_uids
+        else:
+            ref_sub = -1
+            live_rel_pos = np.zeros(3, dtype=np.float64)
+            live_rel_quat = _IDENTITY_QUAT.copy()
+            ref_rel_pos = np.zeros(3, dtype=np.float64)
+            ref_rel_quat = _IDENTITY_QUAT.copy()
+            ref_dock_id = ""
+            ref_flipped = False
+            ref_baseline = 0.0
+            ref_pose_idx = 0
+            ref_blend_from = -1
+            ref_blend_u = 1.0
+            ref_blend_frac = 1.0
+            ref_blend_u_off = 0.0
+            ref_blend_start_ns = 0.0
+            ref_blend_dur_ns = 0.0
+            ref_sub_pose_uids = ()
 
         # 3. Consume input partners
         consumed_ids: List[int] = []
@@ -2523,33 +3600,65 @@ class Simulation:
             p = hp.partner
             consumed_ids.append(p)
             self.held_partners[i].remove(hp)
+            self._clear_held_pair_baselines_for(p)
             self.anchor_of[p] = -1
             self.active[p] = False
-            self.wait_deadline_ns[p] = math.inf
-            self.wait_winner_node_id[p] = ""
+            self._clear_waits(p)
+            self._clear_blend_state(p)
             self._clear_agent_encounters(p)
             self.grid.remove(p)
 
         # 4. Activate output products attached to anchor i until NODE_RELEASE
-        rot_a = qmat(self.q[i])
         wb_a = self._world_beads(i)
         rad_a = float(self.cast[int(self.agent_types[i])].bead_radius_nm)
         for out_k, prod in enumerate(created_ids):
-            if out_k < len(rspec.output_rel_pos_nm) and out_k < len(rspec.output_rel_quat_wxyz):
+            if rspec.mode == REACT_SPLIT and out_k < len(rspec.output_sub_rel_pos_nm):
+                # Compose substrate-local product offset with the LIVE held substrate root!
+                sub_p = np.asarray(rspec.output_sub_rel_pos_nm[out_k], dtype=np.float64)
+                if out_k < len(rspec.output_sub_rel_quat_wxyz):
+                    sub_q = qnorm(np.asarray(rspec.output_sub_rel_quat_wxyz[out_k], dtype=np.float64))
+                else:
+                    sub_q = _IDENTITY_QUAT.copy()
+                rpos = live_rel_pos + qrot(live_rel_quat, sub_p)
+                rquat = qnorm(qmul(live_rel_quat, sub_q))
+            elif out_k < len(rspec.output_rel_pos_nm) and out_k < len(rspec.output_rel_quat_wxyz):
                 rpos = np.asarray(rspec.output_rel_pos_nm[out_k], dtype=np.float64)
                 rquat = qnorm(np.asarray(rspec.output_rel_quat_wxyz[out_k], dtype=np.float64))
             elif out_k < len(rspec.output_rel_pos_nm):
                 rpos = np.asarray(rspec.output_rel_pos_nm[out_k], dtype=np.float64)
                 rquat = ref_rel_quat.copy()
             else:
-                rpos = ref_rel_pos.copy()
-                rquat = ref_rel_quat.copy()
+                rpos = live_rel_pos.copy()
+                rquat = live_rel_quat.copy()
+
+            prod_t = int(self.agent_types[prod])
+            prod_cast = self.cast[prod_t]
+            n_prod_poses = len(self.beads_per_cast[prod_t])
 
             self.active[prod] = True
             self.ever_activated[prod] = True
-            self.pose_index[prod] = 0
-            self.pose_blend_from[prod] = -1
-            self.pose_blend_u[prod] = 1.0
+            self._clear_blend_state(prod)
+
+            if rspec.mode == REACT_SPLIT and ref_sub >= 0:
+                # Preserve the substrate's live conformation/pose (and active blend if mid-blend)
+                matched_pose = self._match_product_pose_index(
+                    ref_pose_idx, ref_sub_pose_uids, prod_cast, n_prod_poses
+                )
+                self.pose_index[prod] = matched_pose
+                if ref_blend_from >= 0 and ref_blend_frac < 1.0 - 1e-9:
+                    matched_from = self._match_product_pose_index(
+                        ref_blend_from, ref_sub_pose_uids, prod_cast, n_prod_poses
+                    )
+                    if matched_from != matched_pose:
+                        self.pose_blend_from[prod] = matched_from
+                        self.pose_blend_u[prod] = ref_blend_u
+                        self._blend_frac[prod] = ref_blend_frac
+                        self._blend_u_offset[prod] = ref_blend_u_off
+                        self.pose_blend_start_ns[prod] = ref_blend_start_ns
+                        self.pose_blend_duration_ns[prod] = ref_blend_dur_ns
+            else:
+                self.pose_index[prod] = self.start_pose_per_cast[prod_t]
+
             self.pos[prod] = self.pos[i] + rot_a @ rpos
             self.q[prod] = qnorm(qmul(self.q[i], rquat))
             self._world_cache[prod] = None
@@ -2557,17 +3666,17 @@ class Simulation:
             self.anchor_of[prod] = i
 
             # Initialize product's brain if it has one
-            p_brain = self.cast[int(self.agent_types[prod])].brain
+            p_brain = prod_cast.brain
             if p_brain is not None and p_brain.start_node_id:
                 snode = p_brain.node(p_brain.start_node_id)
                 if snode is not None and snode.kind == NODE_POSE:
                     self.node_id[prod] = snode.node_id
-                    self._arm_pose_triggers(prod, snode, t_now)
+                    self._on_pose_resting(prod, snode, t_now=t_now, substep_t=substep_t, hops=0)
             else:
                 self.node_id[prod] = ""
 
             # Measure product-at-creation baseline so complex poses don't self-clash before release
-            rad_prod = float(self.cast[int(self.agent_types[prod])].bead_radius_nm)
+            rad_prod = float(prod_cast.bead_radius_nm)
             creation_ov = _pair_excess_overlap(wb_a, rad_a, self._world_beads(prod), rad_prod, 0.0, None, None)
             prod_baseline = max(ref_baseline, creation_ov)
 
@@ -2582,6 +3691,20 @@ class Simulation:
                     baseline_pair_overlap=None,
                 )
             )
+
+        # Record pairwise creation baselines between co-created split products (e.g. P1/P2 across cut)
+        for idx_a in range(len(created_ids)):
+            pa = created_ids[idx_a]
+            wba = self._world_beads(pa)
+            ra = float(self.cast[int(self.agent_types[pa])].bead_radius_nm)
+            for idx_b in range(idx_a + 1, len(created_ids)):
+                pb = created_ids[idx_b]
+                wbb = self._world_beads(pb)
+                rb = float(self.cast[int(self.agent_types[pb])].bead_radius_nm)
+                ov_ab = _pair_excess_overlap(wba, ra, wbb, rb, 0.0, None, None)
+                if ov_ab > 0.0:
+                    pair_key = (pa, pb) if pa < pb else (pb, pa)
+                    self._held_pair_baselines[pair_key] = ov_ab
 
         self.events.append(
             EventRecord(
@@ -2606,7 +3729,9 @@ class Simulation:
 
         for hp in to_release:
             p = hp.partner
+            hp.driving_partner_pose = False
             self.held_partners[i].remove(hp)
+            self._clear_held_pair_baselines_for(p)
             self.anchor_of[p] = -1
             # Keep exact current world transform (wrap into box if periodic)
             if self.periodic:
@@ -3027,6 +4152,11 @@ def probe_settle_feasibility(
         mobility=anchor_cast.mobility,
         tumbling=anchor_cast.tumbling,
         brain=None,
+        cast_uid=anchor_cast.cast_uid,
+        bead_member_index=anchor_cast.bead_member_index,
+        member_local_beads=anchor_cast.member_local_beads,
+        member_pose_loc_nm=anchor_cast.member_pose_loc_nm,
+        member_pose_quat_wxyz=anchor_cast.member_pose_quat_wxyz,
     )
     iso_p = CastSpec(
         name=partner_cast.name,
@@ -3040,6 +4170,11 @@ def probe_settle_feasibility(
         mobility=partner_cast.mobility,
         tumbling=partner_cast.tumbling,
         brain=None,
+        cast_uid=partner_cast.cast_uid,
+        bead_member_index=partner_cast.bead_member_index,
+        member_local_beads=partner_cast.member_local_beads,
+        member_pose_loc_nm=partner_cast.member_pose_loc_nm,
+        member_pose_quat_wxyz=partner_cast.member_pose_quat_wxyz,
     )
     iso_dock = DockSpec(
         pose_uid=dock.pose_uid,
@@ -3056,6 +4191,9 @@ def probe_settle_feasibility(
         ref_contact_ns=dock.ref_contact_ns,
         baseline_overlap_nm=dock.baseline_overlap_nm,
         baseline_pair_overlap=dock.baseline_pair_overlap,
+        flip_quat_wxyz=dock.flip_quat_wxyz,
+        has_flip_quat=dock.has_flip_quat,
+        partner_pose_index=dock.partner_pose_index,
     )
     iso_cfg = SimConfig(
         cast=(iso_a, iso_p),
@@ -3136,7 +4274,18 @@ def probe_settle_feasibility(
         sim._world_cache[1] = None
 
         ok, _, _, _, _, _, _, _ = sim._compute_settle_plan(
-            0, 1, bind_node, iso_cdock, flipped, pose_to, check_externals=False
+            0,
+            1,
+            bind_node,
+            iso_cdock,
+            flipped,
+            pose_to,
+            check_externals=False,
+            partner_pose_to=(
+                sim._clamp_pose_index(1, iso_dock.partner_pose_index)
+                if iso_dock.partner_pose_index >= 0
+                else int(sim.pose_index[1])
+            ),
         )
         if ok:
             succeeded += 1
