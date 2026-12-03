@@ -479,9 +479,10 @@ def _count_roots(collection):
     """Number of simulated instance roots in ``collection`` (recursive)."""
     count = 0
     for obj in collection.all_objects:
-        if "pb_sim_instance_idx" in obj or (
-                "pb_sim_cast_uid" in obj
-                and (obj.parent is None or "pb_sim_cast_uid" not in obj.parent)):
+        if ("pb_sim_cast_uid" in obj or "pb_sim_instance_idx" in obj) and (
+            obj.parent is None
+            or ("pb_sim_cast_uid" not in obj.parent and "pb_sim_instance_idx" not in obj.parent)
+        ):
             count += 1
     return count
 
