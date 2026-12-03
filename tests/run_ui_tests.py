@@ -97,7 +97,7 @@ def main():
     parser.add_argument("--keep-report", action="store_true")
     parser.add_argument("--normal-profile", action="store_true",
                         help="Test the enabled installed add-on in a fresh normal-profile process")
-    parser.add_argument("--scenario", choices=('all', 'morphsets', 'morph-states', 'shared-morphs', 'model-morphsets', 'saved-model-morphsets', 'morph-outliner', 'puppet-morphsets', 'thermal-motion', 'assembly-conformations', 'assembly-edit', 'assembly-from-id', 'assembly-split', 'filament', 'filament-nodes', 'hetero-show', 'local-import', 'membrane', 'membrane-hole', 'morph-linkers'), default='all',
+    parser.add_argument("--scenario", choices=('all', 'agent-sim', 'morphsets', 'morph-states', 'shared-morphs', 'model-morphsets', 'saved-model-morphsets', 'morph-outliner', 'puppet-morphsets', 'thermal-motion', 'assembly-conformations', 'assembly-edit', 'assembly-from-id', 'assembly-split', 'filament', 'filament-nodes', 'hetero-show', 'local-import', 'membrane', 'membrane-hole', 'morph-linkers'), default='all',
                         help="Run a focused workflow in a fresh Blender process")
     parser.add_argument("--blend", type=Path, help="Open a saved test scene before running UI checks")
     parser.add_argument("--artifact-dir", type=Path,
@@ -122,6 +122,7 @@ def main():
     drivers['membrane'] = ROOT / 'tests/ui/run_membrane_scenarios.py'
     drivers['membrane-hole'] = ROOT / 'tests/ui/run_membrane_hole_scenarios.py'
     drivers['morph-linkers'] = ROOT / 'tests/ui/run_morph_linker_scenarios.py'
+    drivers['agent-sim'] = ROOT / 'tests/ui/run_agent_sim_scenarios.py'
     driver = drivers.get(args.scenario, DRIVER)
 
     with tempfile.TemporaryDirectory(prefix="pb-ui-") as tmp:
