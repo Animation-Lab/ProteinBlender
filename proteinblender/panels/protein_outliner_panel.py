@@ -1021,25 +1021,50 @@ class PROTEINBLENDER_PT_outliner(Panel):
         box.label(text="PB Outliner", icon='OUTLINER')
         box.separator()
 
-        # Check if outliner items exist
-        if len(scene.outliner_items) == 0:
+        has_rows = len(scene.outliner_items) > 0
+        if has_rows:
+            # UIList inside the box - disable row selection by not tracking index
+            # We use a dummy property that doesn't get updated to prevent row selection
+            box.template_list(
+                "PROTEINBLENDER_UL_outliner", "",
+                scene, "outliner_items",
+                scene, "pb_outliner_menu_index",
+                rows=10,
+                maxrows=20,
+                type='DEFAULT',
+                columns=1
+            )
+
+        # Agent Simulation rows: a separate section drawn from the bake's own
+        # collections. It never reads or writes scene.outliner_items, so the
+        # molecular rows, their selection and deletion stay untouched. Drawn
+        # even with no molecular rows so a saved bake is still reachable.
+        sim_drawn = _draw_simulation_section(box, context, separate=has_rows)
+
+        if not has_rows and not sim_drawn:
             box.label(text="Nothing loaded yet", icon='INFO')
             return
-        
-        # UIList inside the box - disable row selection by not tracking index
-        # We use a dummy property that doesn't get updated to prevent row selection
-        box.template_list(
-            "PROTEINBLENDER_UL_outliner", "",
-            scene, "outliner_items",
-            scene, "pb_outliner_menu_index",
-            rows=10,
-            maxrows=20,
-            type='DEFAULT',
-            columns=1
-        )
-        
+
         # Add bottom spacing
         layout.separator()
+
+
+def _draw_simulation_section(layout, context, separate=True):
+    """Draw the agent-simulation outliner section; never raise from draw()."""
+    s = getattr(context.scene, "pb_agent_sim", None)
+    if s is None or (not s.created and s.output_collection is None):
+        return False
+    try:
+        from ..agent_sim import panels as sim_panels
+    except Exception:
+        return False
+    if separate:
+        layout.separator()
+    try:
+        return bool(sim_panels.draw_simulation_outliner(layout, context))
+    except Exception as exc:
+        layout.label(text=f"Simulation rows unavailable: {exc}", icon='ERROR')
+        return True
 
 
 # Operator and panel classes to register

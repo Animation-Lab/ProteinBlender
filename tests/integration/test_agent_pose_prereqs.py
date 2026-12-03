@@ -405,6 +405,8 @@ def _viewed(scene, ids, view):
     pose.puppet_ids = ",".join(ids)
     pose.thumbnail_view = view
     pose.has_thumbnail_view = True
+    # As a current capture records: the view is in the first puppet's frame.
+    pose["pb_thumbnail_view_anchor"] = ids[0]
     return pose
 
 
@@ -535,7 +537,10 @@ def test_nucleic_and_ligand_groups_of_a_trna_complex():
     numbers = {r['key'][1] for r in residues}
     assert modres <= numbers, "modified bases belong to the strand"
     for r in residues:
-        assert identity.atom_name[r['c4']] == "C4'" and identity.atom_name[r['c1']] == "C1'"
+        if 'c4' in r:
+            assert identity.atom_name[r['c4']] == "C4'"
+        if 'c1' in r:
+            assert identity.atom_name[r['c1']] == "C1'"
         if 'p' in r:
             assert identity.atom_name[r['p']] == "P"
     ligands = sa.ligand_groups(identity)
@@ -581,12 +586,14 @@ def test_fit_partner_by_protein_nucleic_ligand_and_anchor():
     # Nothing to match: carried along by the anchor's fit, or refused.
     carried = sa.fit_partner(identity, source, identity, target, "Z", "Z",
                              anchor_fit=protein)
-    assert carried.method == 'ANCHOR' and carried.rmsd is None
+    assert carried.method == sa.ANCHOR_FALLBACK and carried.rmsd is None
+    assert carried.matched_atoms == 0 and not carried.aligned
+    assert protein.aligned and rna.aligned and sugar.aligned
     assert np.allclose(carried.rotation, protein.rotation)
     assert np.allclose(carried.translation, protein.translation)
     as_tuple = sa.fit_partner(identity, source, identity, target, "Z", "Z",
                               anchor_fit=(protein.rotation, protein.translation))
-    assert as_tuple.method == 'ANCHOR'
+    assert as_tuple.method == 'ANCHOR_FALLBACK'
     with pytest.raises(ValueError):
         sa.fit_partner(identity, source, identity, target, "Z", "Z")
 
@@ -689,23 +696,298 @@ def test_brain_editor_undo_skips_the_full_resync(scene, sm, monkeypatch, single_
     monkeypatch.setattr(smod, "build_outliner_hierarchy", counting_build)
     monkeypatch.setattr(smod, "_undo_molecule_signature", [None])
 
+    def undo():
+        # undo_pre then undo_post, as Blender runs them around a step.
+        smod.capture_molecule_signature_before_undo()
+        smod.sync_molecule_list_after_undo()
+
     # Outside the Brain Editor every undo resyncs.
     monkeypatch.setattr(smod, "_brain_editor_active", lambda context=None: False)
-    smod.sync_molecule_list_after_undo()
-    smod.sync_molecule_list_after_undo()
+    undo()
+    undo()
     assert len(calls) == 2
 
     # In the Brain Editor with no molecular change: fast.
     monkeypatch.setattr(smod, "_brain_editor_active", lambda context=None: True)
-    smod.sync_molecule_list_after_undo()
+    undo()
     assert len(calls) == 2, "Brain Editor undo rebuilt the outliner"
     assert single_chain in sm.molecules
 
-    # A change in the molecules' objects forces the full sync again.
+    # Without a pre-undo signature nothing is known: full sync.
+    smod.sync_molecule_list_after_undo()
+    assert len(calls) == 3
+
+    # A molecular change made by the undo step itself forces the full sync.
+    smod.capture_molecule_signature_before_undo()
     extra = bpy.data.objects.new("pb_prereq_extra", None)
     scene.collection.objects.link(extra)
     try:
         smod.sync_molecule_list_after_undo()
-        assert len(calls) == 3
+        assert len(calls) == 4
     finally:
         bpy.data.objects.remove(extra, do_unlink=True)
+
+    # Equal signatures but a registry that lost a listed molecule: full sync.
+    smod.capture_molecule_signature_before_undo()
+    wrapper = sm.molecules.pop(single_chain)
+    try:
+        smod.sync_molecule_list_after_undo()
+        assert len(calls) == 5
+    finally:
+        sm.molecules.setdefault(single_chain, wrapper)
+
+
+def test_undo_pre_handlers_register_idempotently():
+    from proteinblender.utils import scene_manager as smod
+    fn = smod.capture_molecule_signature_before_undo
+    had = fn in bpy.app.handlers.undo_pre
+    try:
+        smod.register_undo_pre_handlers()
+        smod.register_undo_pre_handlers()
+        assert bpy.app.handlers.undo_pre[:].count(fn) == 1
+        assert bpy.app.handlers.redo_pre[:].count(fn) == 1
+        smod.unregister_undo_pre_handlers()
+        assert fn not in bpy.app.handlers.undo_pre and fn not in bpy.app.handlers.redo_pre
+    finally:
+        if had:
+            smod.register_undo_pre_handlers()
+
+
+def test_undo_signature_sees_domain_ranges_and_visibility(scene, sm, single_chain):
+    """Equal-count edits (a domain's residue range, an object's visibility, a
+    chain's residue ranges) change the signature."""
+    from proteinblender.utils import scene_manager as smod
+    item = next(i for i in scene.molecule_list_items if i.identifier == single_chain)
+    base = smod._molecule_undo_signature(scene)
+    assert smod._molecule_undo_signature(scene) == base
+
+    if len(item.domains):
+        domain = item.domains[0]
+        domain.end = domain.end + 1
+        assert smod._molecule_undo_signature(scene) != base
+        domain.end = domain.end - 1
+        old_id = domain.domain_id
+        domain.domain_id = old_id + "_x"
+        assert smod._molecule_undo_signature(scene) != base
+        domain.domain_id = old_id
+        assert smod._molecule_undo_signature(scene) == base
+
+    obj = bpy.data.objects[item.object_name]
+    obj.hide_set(not obj.hide_get())
+    assert smod._molecule_undo_signature(scene) != base
+    obj.hide_set(not obj.hide_get())
+    assert smod._molecule_undo_signature(scene) == base
+
+    ranges = item.chain_residue_ranges_json
+    item.chain_residue_ranges_json = '{"Z": [1, 2]}'
+    assert smod._molecule_undo_signature(scene) != base
+    item.chain_residue_ranges_json = ranges
+    assert smod._molecule_undo_signature(scene) == base
+
+
+# ---------------------------------------------------------------------------
+# 7. Red-team fixes: rigid anchor basis, Apply guard, dock preservation,
+#    strand-only phosphorus links, incomplete nucleic backbones, legacy views
+# ---------------------------------------------------------------------------
+
+def test_scaled_anchor_dock_round_trips(scene, enzyme_and_partner):
+    """Capture and apply use the same unscaled anchor basis: an unchanged,
+    non-uniformly scaled anchor puts its partner back exactly."""
+    _hb, _ub, enzyme, partner = enzyme_and_partner
+    anchor = _controller(enzyme)
+    anchor.matrix_world = anchor.matrix_world @ Matrix.Diagonal((2.0, 0.5, 1.5, 1.0))
+    bpy.context.view_layer.update()
+    truth = _controller(partner).matrix_world.copy()
+    pose = _create_pose("Scaled", [enzyme, partner])
+    index = list(scene.pose_library).index(pose)
+
+    _controller(partner).matrix_world = Matrix.Translation((-5.0, 5.0, 5.0))
+    bpy.context.view_layer.update()
+    assert _panel().apply_anchor_relative(bpy.context, scene.pose_library[index]) == 1
+    got = _controller(partner).matrix_world
+    assert _close(got.to_translation(), truth.to_translation())
+    assert _same_rotation(got.to_quaternion(), truth.to_quaternion())
+
+
+def test_apply_pose_waits_for_dock_edit(scene, enzyme_and_partner):
+    _hb, _ub, enzyme, partner = enzyme_and_partner
+    pose = _create_pose("Docked", [enzyme, partner])
+    index = list(scene.pose_library).index(pose)
+    _controller(partner).location.x += 1.0
+    bpy.context.view_layer.update()
+    moved = _controller(partner).matrix_world.copy()
+    cleanup = _ensure_dock_edit_property()
+    try:
+        scene.pb_dock_edit.active = True
+        assert bpy.ops.proteinblender.apply_pose(
+            'EXEC_DEFAULT', pose_index=index, use_anchor_relative=True) == {'CANCELLED'}
+        assert _close(_controller(partner).matrix_world.to_translation(), moved.to_translation())
+        scene.pb_dock_edit.active = False
+        assert bpy.ops.proteinblender.apply_pose(
+            'EXEC_DEFAULT', pose_index=index, use_anchor_relative=True) == {'FINISHED'}
+    finally:
+        if hasattr(scene, "pb_dock_edit") and hasattr(scene.pb_dock_edit, "active"):
+            scene.pb_dock_edit.active = False
+        cleanup()
+
+
+def _entry(pose, pid):
+    return next(t for t in pose.transforms if t.is_controller and t.puppet_id == pid)
+
+
+def _entries(pose, pid):
+    return [(t.slot_id, t.object_name, tuple(t.location), tuple(t.rotation_euler),
+             tuple(t.scale), t.is_controller, t.has_anchor_relative,
+             tuple(t.anchor_relative_location), tuple(t.anchor_relative_rotation),
+             t.capture_offset_nm, t.capture_rotation_deg, t.two_fold_symmetry,
+             t.dock_patches_json, t.baseline_overlap_json)
+            for t in pose.transforms if t.puppet_id == pid]
+
+
+def test_saving_one_dock_keeps_other_partners_and_tolerances(scene, enzyme_and_partner):
+    _hb, _ub, enzyme, partner = enzyme_and_partner
+    third_mol = H.import_local("1ubq.pdb", "1ubq_third")
+    third = _make_puppet(third_mol, 1, "Third")
+    _controller(third).matrix_world = (
+        Matrix.Translation((0.4, 1.2, -0.9)) @ Euler((0.7, 0.1, -0.3)).to_matrix().to_4x4())
+    bpy.context.view_layer.update()
+    pose = _create_pose("Complex", [enzyme, partner, third])
+    index = list(scene.pose_library).index(pose)
+
+    for pid, offset, angle in ((partner, 1.25, 30.0), (third, 0.9, 60.0)):
+        t = _entry(pose, pid)
+        t.capture_offset_nm, t.capture_rotation_deg, t.two_fold_symmetry = offset, angle, True
+        t.dock_patches_json, t.baseline_overlap_json = '{"p": 1}', '{"o": 2}'
+    third_before = _entries(pose, third)
+
+    # Re-dock the partner, then save only [anchor, partner].
+    _controller(partner).location.y += 0.6
+    _controller(third).location.z += 2.0   # moved, but not part of this save
+    bpy.context.view_layer.update()
+    truth = _panel().anchor_relative_transform(_controller(enzyme).matrix_world,
+                                               _controller(partner).matrix_world)
+    _panel().capture_pose_into(bpy.context, pose, [enzyme, partner],
+                               preserve_other_puppets=True)
+    pose = scene.pose_library[index]
+    assert pose.puppet_ids.split(",") == [enzyme, partner, third]
+    assert _entries(pose, third) == third_before, "untouched partner changed"
+    p = _entry(pose, partner)
+    assert p.has_anchor_relative and p.anchor_puppet_id == enzyme
+    assert _close(p.anchor_relative_location, truth[0])
+    assert p.capture_offset_nm == pytest.approx(1.25)
+    assert p.capture_rotation_deg == pytest.approx(30.0)
+    assert p.two_fold_symmetry is True
+    # The dock moved, so its cached patches no longer describe it.
+    assert p.dock_patches_json == "" and p.baseline_overlap_json == ""
+    assert all(t.slot_id for t in pose.transforms)
+
+    # Update Pose recaptures everything but keeps tolerances, and the caches
+    # of an unchanged dock.
+    p.dock_patches_json = '{"p": 3}'
+    assert bpy.ops.proteinblender.capture_pose('EXEC_DEFAULT', pose_index=index) == {'FINISHED'}
+    pose = scene.pose_library[index]
+    p, t3 = _entry(pose, partner), _entry(pose, third)
+    assert p.capture_offset_nm == pytest.approx(1.25) and p.dock_patches_json == '{"p": 3}'
+    assert t3.capture_rotation_deg == pytest.approx(60.0) and t3.two_fold_symmetry
+    assert t3.dock_patches_json == "", "the third partner moved: its cache is stale"
+
+    # The default call still replaces the pose's puppets (Create Pose).
+    _panel().capture_pose_into(bpy.context, pose, [enzyme, partner])
+    assert scene.pose_library[index].puppet_ids.split(",") == [enzyme, partner]
+    assert _entry(scene.pose_library[index], partner).capture_offset_nm == pytest.approx(1.25)
+
+
+def _strand_array(residues):
+    """An AtomArray of ``(chain, res_id, res_name, atom, xyz)`` atoms."""
+    import biotite.structure as struc
+    array = struc.AtomArray(len(residues))
+    for i, (chain, res_id, res_name, atom, xyz) in enumerate(residues):
+        array.chain_id[i] = chain
+        array.res_id[i] = res_id
+        array.res_name[i] = res_name
+        array.atom_name[i] = atom
+        array.element[i] = atom[0]
+        array.hetero[i] = res_name not in {"A", "C", "G", "U"}
+        array.coord[i] = xyz
+    return array
+
+
+def test_phosphorus_only_link_stays_on_its_strand():
+    import biotite.structure as struc
+    from proteinblender.core.hetero_groups import _free_nucleotides
+    # A modified, phosphorus-only residue on strand A, with another strand's
+    # phosphorus 6 A away and nothing of its own strand near.
+    lonely = _strand_array([
+        ("A", 1, "PSU", "P", (0.0, 0.0, 0.0)),
+        ("B", 1, "U", "P", (6.0, 0.0, 0.0)),
+    ])
+    assert struc.filter_nucleotides(lonely)[0], "PSU must count as a nucleotide"
+    assert _free_nucleotides(lonely)[0], "linked across strands"
+
+    # Its own strand's neighbour 6 A away links it.
+    linked = _strand_array([
+        ("A", 1, "PSU", "P", (0.0, 0.0, 0.0)),
+        ("A", 2, "U", "P", (6.0, 0.0, 0.0)),
+        ("B", 1, "U", "P", (3.0, 3.0, 0.0)),
+    ])
+    assert not _free_nucleotides(linked)[0]
+
+
+def test_nucleic_backbone_without_c1_still_fits():
+    from proteinblender.core import structural_alignment as sa
+    array = _biotite("1ob2.pdb.gz")
+    array = array[~((array.chain_id == "B") & (array.atom_name == "C1'"))]
+    identity = sa.AtomIdentity.from_array(array)
+    strands = sa.nucleic_chains(identity)
+    assert "B" in strands and all('c1' not in r for r in strands["B"])
+    canonical = [r for r in strands["B"] if r['name'] in sa.NUCLEOTIDE_CODES]
+    assert canonical, "plain bases without C1' must stay in the strand"
+    source = array.coord.astype(np.float64)
+    target = _moved(source)
+    fit = sa.fit_partner(identity, source, identity, target, "B", "B")
+    assert fit.method == 'NUCLEIC_BACKBONE' and fit.aligned and fit.rmsd < 1e-3
+    # An incomplete plain base is no ligand.
+    assert not any(key[0] == "B" and key[3] in sa.NUCLEOTIDE_CODES
+                   for key in sa.ligand_groups(identity))
+
+
+def test_legacy_thumbnail_view_keeps_its_orientation(scene, enzyme_and_partner):
+    from proteinblender.core import pose_thumbnail as pt
+    _hb, _ub, enzyme, partner = enzyme_and_partner
+    lexical_first, other = sorted([enzyme, partner])
+    q_old = Quaternion(Vector((0.2, 0.9, -0.4)).normalized(), 1.1)
+
+    def legacy(ids):
+        pose = scene.pose_library.add()
+        pose.puppet_ids = ",".join(ids)
+        pose.thumbnail_view = tuple(q_old)
+        pose.has_thumbnail_view = True
+        return pose
+
+    # Listed anchor differs from the legacy (lexical) anchor: same world view.
+    pose = legacy([other, lexical_first])
+    world_before = _controller(lexical_first).matrix_world.to_quaternion() @ q_old
+    assert pt.thumbnail_view_anchor(pose) == lexical_first
+    assert pt.migrate_thumbnail_view(scene, pose) is True
+    assert pose["pb_thumbnail_view_anchor"] == other
+    world_after = (_controller(other).matrix_world.to_quaternion()
+                   @ Quaternion(tuple(pose.thumbnail_view)))
+    assert _same_rotation(world_after, world_before)
+    # Once only.
+    migrated = tuple(pose.thumbnail_view)
+    assert pt.migrate_thumbnail_view(scene, pose) is False
+    assert tuple(pose.thumbnail_view) == migrated
+    assert pt._find_reference_view(scene, pose, [other, lexical_first]) == migrated
+
+    # Same anchor either way: untouched, just recorded.
+    same = legacy([lexical_first, other])
+    assert pt.migrate_thumbnail_view(scene, same) is False
+    assert _same_rotation(tuple(same.thumbnail_view), tuple(q_old))
+    assert same["pb_thumbnail_view_anchor"] == lexical_first
+
+    # The legacy anchor's controller is gone: the view is dropped, not misused.
+    assert "aa_missing" < other
+    gone = legacy([other, "aa_missing"])
+    assert pt.migrate_thumbnail_view(scene, gone) is True
+    assert gone.has_thumbnail_view is False
+    assert gone["pb_thumbnail_view_anchor"] == other

@@ -1724,23 +1724,95 @@ def purge_orphaned_molecules_on_load(_dummy):
     purge_orphaned_molecules()
 
 
-#: Molecule signature (:func:`_molecule_undo_signature`) after the last full
-#: undo sync; None until one has run.
+#: Molecule signature (:func:`_molecule_undo_signature`) taken by the
+#: undo_pre/redo_pre handler just before the undo step; consumed (reset to
+#: None) by the undo_post sync. None means "unknown": always do a full sync.
 _undo_molecule_signature = [None]
 
 
+def _object_state(obj_name):
+    """``(exists, hidden in viewport, hidden in the view layer)`` of an object."""
+    obj = bpy.data.objects.get(obj_name) if obj_name else None
+    if obj is None:
+        return (False, None, None)
+    try:
+        hidden = bool(obj.hide_get())
+    except (RuntimeError, ReferenceError):
+        hidden = None
+    return (True, bool(obj.hide_viewport), hidden)
+
+
+def _domain_mask_names(obj_name):
+    """Sorted names of the domain mask nodes (live and retired) in a
+    protein's MolecularNodes tree: what ``restore_domain_masks`` heals."""
+    obj = bpy.data.objects.get(obj_name) if obj_name else None
+    modifier = obj.modifiers.get("MolecularNodes") if obj is not None else None
+    tree = getattr(modifier, "node_group", None) if modifier is not None else None
+    if tree is None:
+        return ()
+    return tuple(sorted(n.name for n in tree.nodes
+                        if n.name.startswith(("Domain_", "Removed_"))))
+
+
 def _molecule_undo_signature(scene):
-    """What an undo step would have to change for the molecules to need a
-    full resync: the object counts, and each molecule row's object and
-    domains, with whether its object exists."""
+    """The molecular state the full undo sync restores, so an undo step that
+    leaves it equal can skip that sync: object counts, and per molecule row
+    its identity, object (existence and visibility), chain mapping and
+    residue ranges, every domain's id, chain, residue range, object
+    (existence and visibility) and copy identity, and the domain mask nodes
+    of its node tree."""
     objects = bpy.data.objects
     rows = []
     for item in getattr(scene, "molecule_list_items", ()):
         name = getattr(item, "object_name", "") or ""
         domains = getattr(item, "domains", None)
-        rows.append((getattr(item, "identifier", ""), name, name in objects,
-                     len(domains) if domains is not None else -1))
-    return (len(objects), scene.name, len(scene.objects), tuple(sorted(rows)))
+        domain_rows = []
+        for d in (domains if domains is not None else ()):
+            d_obj = getattr(d, "object_name", "") or ""
+            domain_rows.append((
+                getattr(d, "domain_id", ""), getattr(d, "chain_id", ""),
+                getattr(d, "start", 0), getattr(d, "end", 0),
+                getattr(d, "name", ""), d_obj, _object_state(d_obj),
+                bool(getattr(d, "is_copy", False)),
+                getattr(d, "copy_group_id", ""),
+                getattr(d, "original_domain_id", ""),
+            ))
+        rows.append((
+            getattr(item, "identifier", ""), name, _object_state(name),
+            getattr(item, "chain_mapping_json", ""),
+            getattr(item, "chain_residue_ranges_json", ""),
+            len(domains) if domains is not None else -1,
+            tuple(sorted(domain_rows, key=repr)),
+            _domain_mask_names(name),
+        ))
+    return (len(objects), scene.name, len(scene.objects),
+            tuple(sorted(rows, key=repr)))
+
+
+@persistent
+def capture_molecule_signature_before_undo(*_args):
+    """undo_pre/redo_pre: remember the molecular state the step starts from."""
+    try:
+        scene = bpy.context.scene
+        _undo_molecule_signature[0] = (
+            _molecule_undo_signature(scene) if scene is not None else None)
+    except Exception:
+        logger.exception("could not take the pre-undo molecule signature")
+        _undo_molecule_signature[0] = None
+
+
+def register_undo_pre_handlers():
+    """Add :func:`capture_molecule_signature_before_undo` to undo_pre and
+    redo_pre (idempotent)."""
+    for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre):
+        if capture_molecule_signature_before_undo not in handlers:
+            handlers.append(capture_molecule_signature_before_undo)
+
+
+def unregister_undo_pre_handlers():
+    for handlers in (bpy.app.handlers.undo_pre, bpy.app.handlers.redo_pre):
+        if capture_molecule_signature_before_undo in handlers:
+            handlers.remove(capture_molecule_signature_before_undo)
 
 
 def _brain_editor_active(context=None):
@@ -1755,14 +1827,22 @@ def _brain_editor_active(context=None):
 
 
 def _brain_undo_fast_path(scene):
-    """Ctrl+Z in the Brain Editor only undoes the brain graph: when the
-    molecules are exactly as the last full sync left them, skip the outliner
-    rebuild and only heal the wrappers' object references (cheap)."""
+    """Ctrl+Z in the Brain Editor only undoes the brain graph: when the undo
+    step left the molecular state exactly as it was before the step (the
+    undo_pre signature), and the runtime registry holds exactly the scene's
+    molecules, skip the outliner rebuild and only heal the wrappers' object
+    references (cheap)."""
+    previous = _undo_molecule_signature[0]
+    _undo_molecule_signature[0] = None  # one pre signature per undo step
     try:
-        if not _brain_editor_active():
+        if previous is None or not _brain_editor_active():
             return False
-        previous = _undo_molecule_signature[0]
-        if previous is None or previous != _molecule_undo_signature(scene):
+        if previous != _molecule_undo_signature(scene):
+            return False
+        manager = ProteinBlenderScene.get_instance()
+        listed = {getattr(item, "identifier", "")
+                  for item in getattr(scene, "molecule_list_items", ())}
+        if set(manager.molecules.keys()) != listed:
             return False
         _heal_all_wrapper_references(ProteinBlenderScene.get_instance())
         return True
@@ -1830,7 +1910,6 @@ def sync_molecule_list_after_undo(*args):
             molecule.restore_domain_masks()
             follow_chains(molecule)
         _schedule_molecule_purge()
-        _undo_molecule_signature[0] = _molecule_undo_signature(scene)
         print("========== UNDO/REDO HANDLER COMPLETE ==========\n")
 
     except Exception as e:

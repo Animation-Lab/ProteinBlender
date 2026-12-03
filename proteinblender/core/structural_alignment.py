@@ -312,6 +312,14 @@ NUCLEOTIDE_CODES = {'A': 'A', 'C': 'C', 'G': 'G', 'U': 'U', 'T': 'T', 'I': 'N', 
                     'DA': 'A', 'DC': 'C', 'DG': 'G', 'DT': 'T', 'DU': 'U', 'DI': 'N', 'DN': 'N'}
 WATER = {'HOH', 'WAT', 'DOD', 'H2O', 'SOL', 'TIP', 'TIP3'}
 NUCLEIC_BACKBONE = ("P", "C4'")
+#: Backbone atoms a strand residue may be matched by: ``(atom name, residue
+#: key)``. A known nucleotide classifies by any of them, so an incomplete but
+#: matchable backbone (no C1', say) still fits as DNA/RNA.
+NUCLEIC_BACKBONE_ATOMS = (("P", 'p'), ("C4'", 'c4'), ("C3'", 'c3'),
+                          ("O3'", 'o3'), ("C1'", 'c1'))
+#: :attr:`PartnerFit.method` of a partner that matched nothing and was only
+#: carried along by the anchor's fit: not a partner alignment.
+ANCHOR_FALLBACK = 'ANCHOR_FALLBACK'
 
 
 def _residues(identity):
@@ -327,21 +335,23 @@ def _residues(identity):
 
 
 def _is_strand_nucleotide(residue):
-    """A plain nucleotide, or a modified one carrying a backbone phosphorus.
+    """A known nucleotide with any backbone atom (P, C4', C3', O3', C1'), or
+    a modified one carrying a backbone phosphorus and its sugar (C4', C1').
     A bound GDP/ATP names its phosphates PA, PB...: it is a ligand."""
     if residue['name'] in AA:
         return False
     atoms = residue['atoms']
-    if "C4'" not in atoms or "C1'" not in atoms:
-        return False
-    return residue['name'] in NUCLEOTIDE_CODES or 'P' in atoms
+    if residue['name'] in NUCLEOTIDE_CODES:
+        return any(name in atoms for name, _key in NUCLEIC_BACKBONE_ATOMS)
+    return 'P' in atoms and "C4'" in atoms and "C1'" in atoms
 
 
 def nucleic_chains(identity):
     """Ordered nucleotide residues per chain, with their backbone atoms.
 
-    ``{chain: [{'key', 'name', 'atoms', 'code', 'p', 'c4', 'c1'}]}``; ``p`` is
-    missing on a 5' residue without a phosphate. Empty when there is no
+    ``{chain: [{'key', 'name', 'atoms', 'code', 'p', 'c4', 'c3', 'o3', 'c1'}]}``;
+    each backbone key is present only when the residue has that atom (``p``
+    is missing on a 5' residue without a phosphate). Empty when there is no
     DNA/RNA.
     """
     chains = {}
@@ -350,10 +360,9 @@ def nucleic_chains(identity):
             continue
         atoms = residue['atoms']
         residue['code'] = NUCLEOTIDE_CODES.get(residue['name'], 'N')
-        residue['c4'] = atoms["C4'"]
-        residue['c1'] = atoms["C1'"]
-        if 'P' in atoms:
-            residue['p'] = atoms['P']
+        for name, key in NUCLEIC_BACKBONE_ATOMS:
+            if name in atoms:
+                residue[key] = atoms[name]
         chains.setdefault(residue['key'][0], []).append(residue)
     return chains
 
@@ -405,12 +414,24 @@ class PartnerFit:
 
     ``target_coords @ rotation + translation`` (Angstrom, mesh-local) lands on
     the source (reference complex) coordinates, as :func:`rigid_fit`.
+    A partner that matched nothing and only rides along with the anchor's
+    fit has ``method == ANCHOR_FALLBACK`` and ``matched == 0``: check
+    :attr:`aligned` before reporting a partner alignment.
     """
     rotation: np.ndarray
     translation: np.ndarray
-    method: str            # 'PROTEIN_CA' | 'NUCLEIC_BACKBONE' | 'LIGAND_ATOMS' | 'ANCHOR'
+    method: str            # 'PROTEIN_CA' | 'NUCLEIC_BACKBONE' | 'LIGAND_ATOMS' | 'ANCHOR_FALLBACK'
     rmsd: float | None = None
     matched: int = 0
+
+    @property
+    def matched_atoms(self) -> int:
+        return self.matched
+
+    @property
+    def aligned(self) -> bool:
+        """Whether the partner itself was fitted (some atoms matched)."""
+        return self.method != ANCHOR_FALLBACK and self.matched > 0
 
 
 def fit_matrix(rotation, translation):
@@ -448,7 +469,7 @@ def _nucleic_points(a, b, source_chain, target_chain):
     ia, ib = [], []
     for i, j in _nucleic_pairs(an[source_chain], bn[target_chain]):
         ra, rb = an[source_chain][i], bn[target_chain][j]
-        for atom in ('p', 'c4'):
+        for _name, atom in NUCLEIC_BACKBONE_ATOMS:
             if atom in ra and atom in rb:
                 ia.append(ra[atom])
                 ib.append(rb[atom])
@@ -487,6 +508,8 @@ def fit_partner(a, p, b, q, source_chain, target_chain, anchor_fit=None):
         if found is None:
             continue
         ia, ib = found
+        if not len(ia):
+            continue  # no correspondence is no alignment
         try:
             return _fit(p[ia], q[ib], method)
         except ValueError:
@@ -497,7 +520,7 @@ def fit_partner(a, p, b, q, source_chain, target_chain, anchor_fit=None):
         else:
             rotation, translation = anchor_fit
         return PartnerFit(np.asarray(rotation, dtype=np.float64),
-                          np.asarray(translation, dtype=np.float64), 'ANCHOR', None, 0)
+                          np.asarray(translation, dtype=np.float64), ANCHOR_FALLBACK, None, 0)
     raise ValueError(f'Chain {target_chain or "(blank)"} matches nothing in chain '
                      f'{source_chain or "(blank)"} of the reference complex, and no '
                      f'anchor fit was given to carry it along.')
@@ -507,11 +530,13 @@ def fit_partner_from_complex(source_mol, target_mol, source_chain, target_chain,
     """Fit ``target_chain`` of ``target_mol`` (a scene template) onto
     ``source_chain`` of ``source_mol`` (a reference complex).
 
-    Proteins fit by matched alpha carbons, DNA/RNA by backbone P and C4',
-    ligands by same-named heavy atoms. A partner with nothing to match is
-    carried along by ``anchor_fit`` (the anchor's ``(rotation, translation)``
-    or :class:`PartnerFit`). Returns a :class:`PartnerFit`; raises ValueError
-    when nothing fits and no anchor fit is given.
+    Proteins fit by matched alpha carbons, DNA/RNA by the backbone atoms
+    both strands have (P, C4', C3', O3', C1'), ligands by same-named heavy
+    atoms. A partner with nothing to match is carried along by
+    ``anchor_fit`` (the anchor's ``(rotation, translation)`` or
+    :class:`PartnerFit`) and reported as ``ANCHOR_FALLBACK`` with no matched
+    atoms, never as a partner alignment. Returns a :class:`PartnerFit`;
+    raises ValueError when nothing fits and no anchor fit is given.
     """
     a, b = read_identity(source_mol), read_identity(target_mol)
     return fit_partner(a, positions(source_mol.object), b, positions(target_mol.object),

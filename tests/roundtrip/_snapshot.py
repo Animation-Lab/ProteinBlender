@@ -101,6 +101,42 @@ SCENE_PROPS = (
     "pb_agent_sim", "pb_dock_edit",
 )
 
+# Declared PropertyGroup fields of the agent-simulation stores. The RNA walk
+# captures every field regardless; this declaration names the persistent
+# fields that must survive save/reload (Dock Edit's transaction journal lives
+# here precisely so that Cancel / recovery works after undo or reopen, rather
+# than in Python module globals) so that additions are reviewed against the
+# round-trip contract. The generic RNA-walk contract test asserts the walk
+# reaches every one of them.
+AGENT_SIM_PG_FIELDS = {
+    "PB_AgentSimSettings": (
+        "last_uid", "created", "box", "box_size_nm", "box_uniform", "wall_mode",
+        "cast", "cast_index", "frame_start", "frames", "ns_per_frame", "seed",
+        "skip_idle_wait", "hide_originals", "chemistry_clock_enabled",
+        "chemistry_ms_per_frame", "output_collection", "preview_collection",
+        "hidden_originals_json", "signature", "summary", "event_log_json",
+        "funnel_json", "node_timeline_json", "follow_agent_name",
+        "active_event_index", "warnings_json", "placement_summary",
+        "placement_ok", "test_puppet_active", "test_puppet_node_id",
+        "test_puppet_cast_uid", "test_puppet_log_json",
+        # PB Outliner Simulation row disclosure state (DP1).
+        "outliner_expanded",
+    ),
+    "PB_DockEditState": (
+        "active", "pose_uid", "anchor_puppet_id", "partner_puppet_id",
+        "move_mode", "lock_partner", "twist_deg", "gap_nm", "snapshot_json",
+        "hidden_json", "muted_actions_json", "had_auto_key",
+        "previewing_worst_case", "live_offset_nm", "live_rot_deg",
+        "live_clashes", "live_passes", "live_status",
+        # Persistent Dock Edit transaction journal.
+        "worst_case_backup_json", "created_pose_uid", "prev_node_pose_uid",
+        "prev_node_partner_slot", "prev_tree_name", "prev_node_name",
+        "prev_selection_json", "prev_view_layer_name", "prev_gizmo_move",
+        "prev_gizmo_rotate", "pose_backup_json", "f2f_anchor_local_json",
+        "f2f_partner_local_json", "f2f_base_partner_json",
+    ),
+}
+
 OBJECT_PROPS = (
     "domain_expanded", "domain_color", "domain_style", "domain_name",
     "temp_domain_name",
