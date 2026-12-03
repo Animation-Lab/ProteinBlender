@@ -184,7 +184,11 @@ def register() -> None:
     load_handlers.register_load_handlers()
 
     # Register undo/redo handlers to sync and restore molecules
-    from .utils.scene_manager import sync_molecule_list_after_undo
+    from .utils.scene_manager import (
+        register_undo_pre_handlers,
+        sync_molecule_list_after_undo,
+    )
+    register_undo_pre_handlers()
     if sync_molecule_list_after_undo not in bpy.app.handlers.undo_post:
         bpy.app.handlers.undo_post.append(sync_molecule_list_after_undo)
     if sync_molecule_list_after_undo not in bpy.app.handlers.redo_post:
@@ -272,7 +276,11 @@ def unregister() -> None:
 
     # Unregister undo/redo handlers
     try:
-        from .utils.scene_manager import sync_molecule_list_after_undo
+        from .utils.scene_manager import (
+            sync_molecule_list_after_undo,
+            unregister_undo_pre_handlers,
+        )
+        unregister_undo_pre_handlers()
         if sync_molecule_list_after_undo in bpy.app.handlers.undo_post:
             bpy.app.handlers.undo_post.remove(sync_molecule_list_after_undo)
         if sync_molecule_list_after_undo in bpy.app.handlers.redo_post:

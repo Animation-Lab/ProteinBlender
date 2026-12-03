@@ -1134,7 +1134,8 @@ def build_agent_simulation():
     assert s.cast[0].brain is not None, "PBBrainTree was not created on cast item"
     assert bpy.ops.pb_sim.simulate("EXEC_DEFAULT") == {"FINISHED"}
     assert s.output_collection is not None, "baked output collection missing"
-    assert len(s.output_collection.objects) > 0, "baked copies missing"
+    assert len(s.output_collection.children) > 0, "per-cast child collections missing"
+    assert len(s.output_collection.all_objects) > 0, "baked copies missing"
 
 
 BUILDERS = {

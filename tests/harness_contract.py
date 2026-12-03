@@ -47,6 +47,12 @@ def assert_clean_scene() -> None:
         value = getattr(scene, name, None)
         if value is not None and len(value):
             problems.append(f"scene.{name}: {len(value)} row(s)")
+    agent_sim = getattr(scene, "pb_agent_sim", None)
+    if agent_sim is not None and len(getattr(agent_sim, "cast", ())):
+        problems.append(f"scene.pb_agent_sim.cast: {len(agent_sim.cast)} row(s)")
+    dock_edit = getattr(scene, "pb_dock_edit", None)
+    if dock_edit is not None and getattr(dock_edit, "active", False):
+        problems.append("scene.pb_dock_edit.active: True")
     props = getattr(scene, "protein_props", None)
     if props is not None:
         # Import settings live on the scene and the import helpers set them. A
@@ -85,7 +91,7 @@ def proteinblender_handler_duplicates():
 
     problems = []
     for list_name in (
-        "load_pre", "load_post", "undo_post", "redo_post",
+        "load_pre", "load_post", "undo_pre", "undo_post", "redo_pre", "redo_post",
         "depsgraph_update_post", "frame_change_post",
     ):
         handlers = getattr(bpy.app.handlers, list_name)
