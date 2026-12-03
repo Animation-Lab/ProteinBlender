@@ -126,7 +126,13 @@ def restore_temperature_motion_on_load(dummy):
 
 @persistent
 def migrate_pose_thumbnails_on_load(dummy):
-    """Migrate legacy preview_path thumbnails and ensure full-res previews."""
+    """Migrate legacy preview_path thumbnails, backfill pose UIDs, and ensure full-res previews."""
+    try:
+        from ..panels.pose_library_panel import backfill_pose_uids
+        for scene in bpy.data.scenes:
+            backfill_pose_uids(scene)
+    except Exception as e:
+        print(f"ProteinBlender: pose UID backfill failed: {e}")
     try:
         from ..core.pose_thumbnail import migrate_legacy_thumbnails
         migrate_legacy_thumbnails()

@@ -97,6 +97,8 @@ SCENE_PROPS = (
     "pb_keyframe_list", "pb_keyframe_list_index",
     "pb_keyframe_filter_by_selection",
     "pb_conformation_browser",
+    # Agent-based simulation + transactional Dock Edit state.
+    "pb_agent_sim", "pb_dock_edit",
 )
 
 OBJECT_PROPS = (
@@ -576,10 +578,15 @@ def _serialize_object_data(obj):
         entry["bevel_depth"] = _round(getattr(data, "bevel_depth", 0.0))
 
     points = getattr(data, "points", None)
-    if points is not None and splines is None:    # lattices (membrane deform)
+    if points is not None and splines is None:
         entry["point_count"] = len(points)
-        entry["points_digest"] = _digest(
-            [[_round(c) for c in point.co_deform] for point in points])
+        if obj.type == "POINTCLOUD":
+            entry["points_digest"] = _digest(
+                [[_round(c) for c in point.co] + [_round(getattr(point, "radius", 0.0))]
+                 for point in points])
+        else:                                     # lattices (membrane deform)
+            entry["points_digest"] = _digest(
+                [[_round(c) for c in point.co_deform] for point in points])
     return entry
 
 

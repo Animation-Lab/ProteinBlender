@@ -23,6 +23,7 @@ from .properties.pose_props import register as register_pose_props, unregister a
 from .linkers import register as register_linkers, unregister as unregister_linkers
 from .dna_builder import register as register_dna_builder, unregister as unregister_dna_builder
 from .membrane_builder import register as register_membrane_builder, unregister as unregister_membrane_builder
+from .agent_sim import register as register_agent_sim, unregister as unregister_agent_sim
 from .layout.workspace_setup import ProteinWorkspaceManager
 from .utils.molecularnodes import session
 from .utils.molecularnodes.props import MolecularNodesObjectProperties
@@ -109,6 +110,8 @@ def _apply_workspace_context_callback() -> None:
             iter(bpy.context.window_manager.windows), None)
         if workspace is None or window is None:
             raise RuntimeError("Protein Blender workspace/window unavailable")
+        if window.workspace and window.workspace.name == "Agent Brains":
+            return None
         if window.workspace != workspace:
             # Activation has not propagated yet; retry on another UI tick.
             window.workspace = workspace
@@ -229,6 +232,9 @@ def register() -> None:
     # Register Membrane builder module
     register_membrane_builder()
 
+    # Register Agent Simulation module
+    register_agent_sim()
+
 def unregister() -> None:
     """Unregister the ProteinBlender addon.
     
@@ -320,6 +326,12 @@ def unregister() -> None:
         operator_import_local.unregister_menu()
     except Exception as e:
         logger.debug(f"Failed to unregister File > Import entry: {e}")
+
+    # Unregister Agent Simulation module
+    try:
+        unregister_agent_sim()
+    except Exception as e:
+        logger.debug(f"Failed to unregister agent_sim: {e}")
 
     # Unregister Membrane builder module
     try:

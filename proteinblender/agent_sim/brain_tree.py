@@ -1883,6 +1883,7 @@ def unregister():
         except Exception:
             pass
     for cls in reversed(CLASSES):
-        bpy.utils.unregister_class(cls)
+        if getattr(cls, "is_registered", False):
+            bpy.utils.unregister_class(cls)
     _ENUM_CACHE.clear()
     _PENDING_FIX.clear()

@@ -1104,6 +1104,39 @@ def build_ligand_groups():
             if r.item_type == "HETERO" and r.parent_id == other] == ["Water (123)"]
 
 
+def build_agent_simulation():
+    """Create an Agent Simulation from 4AKE with a 2-pose PBBrainTree and bake it."""
+    mid = H.import_local("4ake.pdb", "4ake")
+    _build_outliner()
+    rows = _chain_rows(mid)
+    assert rows, "4ake should have at least one chain"
+    pid, ctrl, _cids = _make_puppet(mid, "ADK", chain_indices=[0])
+
+    scene = bpy.context.scene
+    assert bpy.ops.proteinblender.create_pose(
+        "EXEC_DEFAULT", pose_name="Open", puppet_ids=pid
+    ) == {"FINISHED"}
+    ctrl.rotation_euler.z += 0.35
+    bpy.context.view_layer.update()
+    assert bpy.ops.proteinblender.create_pose(
+        "EXEC_DEFAULT", pose_name="Closed", puppet_ids=pid
+    ) == {"FINISHED"}
+
+    _select_rows([pid])
+    assert bpy.ops.pb_sim.create_simulation("EXEC_DEFAULT") == {"FINISHED"}
+    s = scene.pb_agent_sim
+    assert s.created and len(s.cast) >= 1, "agent simulation cast was not created"
+    s.cast[0].count = 2
+    s.frames = 12
+    s.ns_per_frame = 0.5
+    s.seed = 7
+    assert bpy.ops.pb_sim.edit_brain("EXEC_DEFAULT", cast_uid=s.cast[0].uid) == {"FINISHED"}
+    assert s.cast[0].brain is not None, "PBBrainTree was not created on cast item"
+    assert bpy.ops.pb_sim.simulate("EXEC_DEFAULT") == {"FINISHED"}
+    assert s.output_collection is not None, "baked output collection missing"
+    assert len(s.output_collection.objects) > 0, "baked copies missing"
+
+
 BUILDERS = {
     "puppet_morphsets": build_puppet_morphsets,
     "model_morphsets": build_model_morphsets,
@@ -1133,6 +1166,7 @@ BUILDERS = {
     "lighting": build_lighting,
     "kitchen_sink": build_kitchen_sink,
     "ligand_groups": build_ligand_groups,
+    "agent_sim": build_agent_simulation,
 }
 
 # Subsystems each builder is the round-trip guard for. Asserted by
@@ -1168,4 +1202,5 @@ BUILDER_SUBSYSTEMS = {
     "kitchen_sink": ("core", "linkers", "dna_builder", "membrane_builder",
                      "operators", "properties", "panels"),
     "ligand_groups": ("core", "panels", "handlers"),
+    "agent_sim": ("agent_sim",),
 }

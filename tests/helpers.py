@@ -219,7 +219,8 @@ def reset_scene():
     # the defaults keeps one test's choices from deciding what a later test
     # sees, whatever order they run in: a sphere left by one membrane test
     # once made the next test's 40 x 40 sheet a 15 A sphere.
-    for group_name in ("protein_props", "membrane_builder_props"):
+    for group_name in ("protein_props", "membrane_builder_props",
+                       "pb_agent_sim", "pb_dock_edit"):
         group = getattr(scene, group_name, None)
         if group is None:
             continue
@@ -227,7 +228,12 @@ def reset_scene():
             if prop.identifier == "rna_type" or prop.is_readonly:
                 continue
             try:
-                group.property_unset(prop.identifier)
+                if prop.type == "COLLECTION":
+                    coll = getattr(group, prop.identifier)
+                    while len(coll) > 0:
+                        coll.remove(0)
+                else:
+                    group.property_unset(prop.identifier)
             except Exception:
                 pass
 
@@ -248,6 +254,7 @@ def reset_scene():
         except Exception:
             pass
     for blockset in (bpy.data.meshes, bpy.data.curves, bpy.data.lattices,
+                     bpy.data.pointclouds, bpy.data.actions,
                      bpy.data.materials, bpy.data.node_groups,
                      bpy.data.collections, bpy.data.armatures):
         for blk in list(blockset):
