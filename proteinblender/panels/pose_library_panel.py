@@ -198,25 +198,46 @@ def pose_partner_transforms(pose):
             if t.is_controller and t.has_anchor_relative}
 
 
-def store_anchor_relative(scene, pose):
+def rigid_basis(matrix):
+    """The translation+rotation part of a world matrix (scale dropped): the
+    frame anchor-relative dock transforms are captured in AND applied in, so
+    a scaled anchor never rescales its partners' offsets."""
+    from mathutils import Matrix
+    return Matrix.LocRotScale(matrix.to_translation(), matrix.to_quaternion(), None)
+
+
+def anchor_relative_transform(anchor_matrix, partner_matrix):
+    """``(location, quaternion)`` of ``partner_matrix`` in the anchor's rigid
+    basis (:func:`rigid_basis`). :func:`apply_anchor_relative` inverts it."""
+    relative = rigid_basis(anchor_matrix).inverted() @ partner_matrix
+    loc, rot, _scale = relative.decompose()
+    return loc, rot.normalized()
+
+
+def store_anchor_relative(scene, pose, puppet_ids=None):
     """Record each partner controller of a multi-puppet pose relative to the
-    anchor (first) puppet's controller. Returns how many partners were stored."""
-    puppet_ids = [p for p in (pose.puppet_ids or "").split(',') if p]
-    anchor_id = puppet_ids[0] if puppet_ids else ""
-    anchor_ctrl = _puppet_controller(scene, anchor_id) if len(puppet_ids) > 1 else None
+    anchor (first) puppet's controller, in the anchor's rigid basis. With
+    ``puppet_ids``, only those puppets' entries are (re)computed; the others
+    keep what they stored. Returns how many partners were stored."""
+    ids = [p for p in (pose.puppet_ids or "").split(',') if p]
+    anchor_id = ids[0] if ids else ""
+    anchor_ctrl = _puppet_controller(scene, anchor_id) if len(ids) > 1 else None
+    only = set(puppet_ids) if puppet_ids is not None else None
     stored = 0
     for t in pose.transforms:
         if not t.is_controller:
             continue
-        t.anchor_puppet_id = anchor_id if len(puppet_ids) > 1 else ""
+        if only is not None and t.puppet_id not in only:
+            continue
+        t.anchor_puppet_id = anchor_id if len(ids) > 1 else ""
         t.has_anchor_relative = False
         if anchor_ctrl is None or t.puppet_id == anchor_id:
             continue
         partner_ctrl = _puppet_controller(scene, t.puppet_id)
         if partner_ctrl is None:
             continue
-        relative = anchor_ctrl.matrix_world.inverted() @ partner_ctrl.matrix_world
-        loc, rot, _scale = relative.decompose()
+        loc, rot = anchor_relative_transform(anchor_ctrl.matrix_world,
+                                             partner_ctrl.matrix_world)
         t.anchor_relative_location = loc
         t.anchor_relative_rotation = (rot.w, rot.x, rot.y, rot.z)
         t.has_anchor_relative = True
@@ -239,9 +260,7 @@ def apply_anchor_relative(context, pose):
         if partner_ctrl is None or partner_ctrl == anchor_ctrl:
             continue
         scale = partner_ctrl.matrix_world.to_scale()
-        anchor_rigid = Matrix.LocRotScale(anchor_ctrl.matrix_world.to_translation(),
-                                          anchor_ctrl.matrix_world.to_quaternion(), None)
-        world = anchor_rigid @ anchor_relative_matrix(t)
+        world = rigid_basis(anchor_ctrl.matrix_world) @ anchor_relative_matrix(t)
         partner_ctrl.matrix_world = Matrix.LocRotScale(
             world.to_translation(), world.to_quaternion(), scale)
         placed += 1
@@ -397,16 +416,126 @@ def capture_puppet(context, pose, puppet_id):
     capture_controller_transform(context, pose, puppet_id, controller_obj)
 
 
-def capture_pose_into(context, pose, puppet_ids=None):
-    """(Re)capture every puppet of ``pose`` (or ``puppet_ids``, whose first id
-    becomes the anchor): member slots, controllers, partner controllers
-    relative to the anchor, and filament shapes. No thumbnail."""
-    if puppet_ids is not None:
-        pose.puppet_ids = ','.join(puppet_ids)
+#: Authored dock tolerances of a partner's controller entry: kept across a
+#: recapture of that partner.
+DOCK_TOLERANCE_FIELDS = ("capture_offset_nm", "capture_rotation_deg", "two_fold_symmetry")
+#: Caches derived from the docked placement: kept only while the recaptured
+#: dock (anchor and anchor-relative transform) is unchanged.
+DOCK_CACHE_FIELDS = ("dock_patches_json", "baseline_overlap_json")
+
+
+def _entry_values(t):
+    """Every stored property of a pose entry, as plain Python values."""
+    values = {}
+    for prop in t.bl_rna.properties:
+        key = prop.identifier
+        if key == "rna_type" or getattr(prop, "is_readonly", False):
+            continue
+        value = getattr(t, key)
+        if getattr(prop, "is_array", False) or hasattr(value, "__len__") and not isinstance(value, str):
+            value = tuple(value)
+        values[key] = value
+    return values
+
+
+def _set_entry_values(t, values):
+    for key, value in values.items():
+        try:
+            setattr(t, key, value)
+        except (AttributeError, TypeError, ValueError):
+            pass
+
+
+def _same_dock(old, t, tol=1e-5):
+    """Whether entry ``t`` docks as the snapshot ``old`` did."""
+    from mathutils import Quaternion
+    if not (old.get("has_anchor_relative") and t.has_anchor_relative):
+        return False
+    if old.get("anchor_puppet_id", "") != t.anchor_puppet_id:
+        return False
+    if any(abs(a - b) > tol for a, b in zip(old["anchor_relative_location"],
+                                             t.anchor_relative_location)):
+        return False
+    qa = Quaternion(old["anchor_relative_rotation"])
+    qb = Quaternion(tuple(t.anchor_relative_rotation))
+    if qa.magnitude < 1e-9 or qb.magnitude < 1e-9:
+        return False
+    return abs(abs(qa.normalized().dot(qb.normalized())) - 1.0) <= tol
+
+
+def capture_pose_into(context, pose, puppet_ids=None, preserve_other_puppets=False):
+    """(Re)capture puppets of ``pose``: member slots, controllers, partner
+    controllers relative to the anchor, and filament shapes. No thumbnail.
+
+    ``puppet_ids`` None recaptures every puppet of the pose. Otherwise those
+    puppets are captured, and:
+
+    - ``preserve_other_puppets=False`` (default): they become the pose's
+      puppets, the first one its anchor (Create Pose).
+    - ``preserve_other_puppets=True``: the pose keeps its other puppets, with
+      their stored transforms untouched, and its puppet order (so its
+      anchor); new puppets are appended (saving one dock of a 3+ puppet
+      complex).
+
+    A recaptured partner keeps its authored dock tolerances (matched by
+    slot), and its cached interface patches / baseline overlap while its dock
+    is unchanged.
+    """
+    old_ids = [p for p in (pose.puppet_ids or "").split(',') if p]
+    if puppet_ids is None:
+        targets = list(old_ids)
+        order = list(old_ids)
+    else:
+        targets = list(dict.fromkeys(p for p in puppet_ids if p))
+        if preserve_other_puppets and old_ids:
+            order = old_ids + [p for p in targets if p not in old_ids]
+        else:
+            order = list(targets)
+    target_set = set(targets)
+
+    old_entries = [_entry_values(t) for t in pose.transforms]
+    old_controllers = {}
+    for values in old_entries:
+        if values.get("is_controller"):
+            slot = values.get("slot_id") or controller_slot_id(values.get("puppet_id", ""))
+            old_controllers.setdefault(slot, values)
+    kept = {}
+    if preserve_other_puppets:
+        for values in old_entries:
+            pid = values.get("puppet_id", "")
+            if pid in order and pid not in target_set:
+                kept.setdefault(pid, []).append(values)
+
+    names = {it.item_id: it.name for it in getattr(context.scene, 'outliner_items', ())
+             if it.item_type == 'PUPPET'}
+    for values in old_entries:
+        names.setdefault(values.get("puppet_id", ""), values.get("puppet_name", ""))
+
+    pose.puppet_ids = ','.join(order)
+    if order != old_ids or not pose.puppet_names:
+        pose.puppet_names = ', '.join(names.get(pid) or pid for pid in order)
     pose.transforms.clear()
-    for puppet_id in filter(None, pose.puppet_ids.split(',')):
-        capture_puppet(context, pose, puppet_id)
-    store_anchor_relative(context.scene, pose)
+    for puppet_id in order:
+        if puppet_id in target_set:
+            capture_puppet(context, pose, puppet_id)
+        else:
+            for values in kept.get(puppet_id, ()):
+                _set_entry_values(pose.transforms.add(), values)
+    store_anchor_relative(context.scene, pose, targets if kept else None)
+
+    for t in pose.transforms:
+        if not t.is_controller or t.puppet_id not in target_set:
+            continue
+        old = old_controllers.get(t.slot_id or controller_slot_id(t.puppet_id))
+        if old is None:
+            continue
+        for key in DOCK_TOLERANCE_FIELDS:
+            if key in old:
+                setattr(t, key, old[key])
+        if _same_dock(old, t):
+            for key in DOCK_CACHE_FIELDS:
+                if key in old:
+                    setattr(t, key, old[key])
     capture_filaments(context, pose)
 
 
@@ -699,6 +828,9 @@ class PROTEINBLENDER_OT_apply_pose(Operator):
 
         if self.pose_index < 0 or self.pose_index >= len(scene.pose_library):
             self.report({'ERROR'}, "Invalid pose index")
+            return {'CANCELLED'}
+        if dock_edit_active(scene):
+            self.report({'WARNING'}, DOCK_EDIT_WARNING)
             return {'CANCELLED'}
 
         pose = scene.pose_library[self.pose_index]

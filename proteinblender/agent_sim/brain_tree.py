@@ -11,6 +11,7 @@ property annotations on the node/socket/tree classes at registration time.
 
 import json
 import math
+import time
 import uuid
 
 import bpy
@@ -21,7 +22,8 @@ from bpy.props import (
     IntProperty,
     StringProperty,
 )
-from bpy.types import Menu, Node, NodeSocket, NodeTree, Panel
+from bpy.app.handlers import persistent
+from bpy.types import Menu, Node, NodeSocket, NodeTree, Operator, Panel
 
 from . import spec
 
@@ -62,6 +64,19 @@ _ENUM_CACHE = {}
 
 # Trees waiting for their deferred cycle -> Back To conversion.
 _PENDING_FIX = set()
+
+# Draw-time caches: parsed JSON blobs (keyed by the text itself) and
+# memoised expensive results (validation, bake signature).
+_JSON_CACHE = {}
+_JSON_CACHE_MAX = 16
+_MEMO_CACHE = {}
+
+# ID-property tag the bake puts on every simulated instance root.
+KEY_SIM_CAST_UID = "pb_sim_cast_uid"
+
+
+class BrainCompileError(ValueError):
+    """A brain cannot be compiled without silently changing what it does."""
 
 
 # ---------------------------------------------------------------------------
@@ -153,12 +168,132 @@ def _json(text, default):
         return default
 
 
+def _json_cached(text, default):
+    """``_json`` for draw code: parses each distinct blob once.
+
+    The returned object is shared - callers must treat it as read-only.
+    """
+    if not text:
+        return default
+    hit = _JSON_CACHE.get(text)
+    if hit is None:
+        try:
+            hit = (True, json.loads(text))
+        except (TypeError, ValueError):
+            hit = (False, None)
+        if len(_JSON_CACHE) >= _JSON_CACHE_MAX:
+            _JSON_CACHE.clear()
+        _JSON_CACHE[text] = hit
+    return hit[1] if hit[0] else default
+
+
+def _memo(key, compute, ttl=0.5):
+    """``compute()`` cached under ``key`` for up to ``ttl`` seconds (no timers).
+
+    Keys include the depsgraph generation and cheap fingerprints of the
+    relevant trees / cast / poses, so edits invalidate immediately; ``ttl``
+    additionally bounds staleness for indirect edits that do not fire a
+    depsgraph update.
+    """
+    now = time.monotonic()
+    hit = _MEMO_CACHE.get(key)
+    if hit is not None and (ttl <= 0.0 or now - hit[0] < ttl):
+        return hit[1]
+    value = compute()
+    if len(_MEMO_CACHE) > 256:
+        _MEMO_CACHE.clear()
+    _MEMO_CACHE[key] = (now, value)
+    return value
+
+
+# Bumped on every depsgraph update (any data edit, undo, load, frame change).
+_GENERATION = [0]
+
+
+@persistent
+def _bump_generation(*_args):
+    _GENERATION[0] += 1
+
+
+def _tree_fingerprint(tree):
+    """Cheap hash of every node/frame/link property that validation or compile reads."""
+    if tree is None:
+        return None
+    parts = [tree.name, len(tree.nodes), len(tree.links)]
+    for node in tree.nodes:
+        parent = node.parent
+        frame_seq = (int(node.get("pb_sequence_frames", 0) or 0)
+                     if node.bl_idname == "NodeFrame" else 0)
+        parts.append((
+            node.name, node.bl_idname, bool(node.mute), node.label,
+            round(node.location.x), round(node.location.y),
+            parent.name if parent is not None else "",
+            frame_seq,
+            getattr(node, "node_id", ""), getattr(node, "pose_uid", ""),
+            bool(getattr(node, "start_here", False)), int(getattr(node, "blend_frames", 0)),
+            getattr(node, "wait_mode", ""), float(getattr(node, "wait_frames", 0.0)),
+            getattr(node, "dock_pose_uid", ""), getattr(node, "partner_slot", ""),
+            round(float(getattr(node, "capture_offset_nm", 0.0)), 4),
+            round(float(getattr(node, "capture_rotation_deg", 0.0)), 4),
+            bool(getattr(node, "two_fold_symmetry", False)),
+            round(float(getattr(node, "chance_pct", 0.0)), 4),
+            getattr(node, "settle_mode", ""), int(getattr(node, "settle_frames", 0)),
+            round(float(getattr(node, "max_settle_nm", 0.0)), 4),
+            round(float(getattr(node, "max_settle_deg", 0.0)), 4),
+            getattr(node, "react_mode", ""), getattr(node, "input_cast_uids", ""),
+            getattr(node, "output_cast_uids", ""), getattr(node, "split_groups_json", ""),
+            bool(getattr(node, "release_all", True)),
+            getattr(node, "target_node_id", ""),
+        ))
+    for link in tree.links:
+        parts.append((link.from_node.name, link.from_socket.identifier,
+                      link.to_node.name, link.to_socket.identifier,
+                      bool(link.is_muted), bool(link.is_valid)))
+    return hash(tuple(parts))
+
+
+def _scene_sim_fingerprint(scene):
+    """Cheap hash of cast, pose-library membership, box, and run settings."""
+    s = _settings(scene)
+    if s is None:
+        return None
+    cast_sig = tuple(
+        (int(c.uid), c.name, c.puppet_id, int(c.count),
+         round(float(c.mobility), 4), round(float(c.tumbling), 4),
+         bool(getattr(c, "is_derived_product", False)),
+         int(getattr(c, "source_cast_uid", 0)),
+         getattr(c, "source_member_indices_json", ""),
+         c.brain.name if c.brain is not None else "")
+        for c in s.cast
+    )
+    pose_sig = tuple(
+        (p.uid, p.name, p.puppet_ids)
+        for p in getattr(scene, "pose_library", ())
+    )
+    box = s.box
+    box_sig = (
+        box.name if box is not None else "",
+        tuple(round(float(v), 4) for row in box.matrix_world for v in row) if box is not None else (),
+        tuple(round(float(v), 4) for v in s.box_size_nm),
+        s.wall_mode,
+        int(s.frame_start), int(s.frames), round(float(s.ns_per_frame), 6), int(s.seed),
+        bool(s.skip_idle_wait), bool(s.hide_originals),
+        bool(s.chemistry_clock_enabled), round(float(s.chemistry_ms_per_frame), 6),
+    )
+    return hash((cast_sig, pose_sig, box_sig))
+
+
+def invalidate_draw_caches():
+    """Forget memoised validation / signature results."""
+    _MEMO_CACHE.clear()
+
+
 def funnel_for_node(scene, node_id):
     """Post-bake funnel counts for ``node_id`` from ``funnel_json`` (or None)."""
     s = _settings(scene)
     if s is None or not s.funnel_json:
         return None
-    data = _json(s.funnel_json, {})
+    data = _json_cached(s.funnel_json, {})
     if not isinstance(data, dict):
         return None
     if node_id in data and isinstance(data[node_id], dict):
@@ -222,7 +357,7 @@ def _socket_targets(socket, _seen=None):
             continue
         node = link.to_node
         if node.bl_idname == "NodeReroute":
-            if node.name in seen:
+            if node.name in seen or node.mute:
                 continue
             seen.add(node.name)
             for sock in node.outputs:
@@ -241,7 +376,7 @@ def _socket_sources(socket, _seen=None):
             continue
         node = link.from_node
         if node.bl_idname == "NodeReroute":
-            if node.name in seen:
+            if node.name in seen or node.mute:
                 continue
             seen.add(node.name)
             for sock in node.inputs:
@@ -264,34 +399,178 @@ def _sort_nodes(nodes):
 
 
 def next_nodes(tree, node, branch="NEXT"):
-    """Nodes a token moves to from ``node``.
+    """Nodes a token moves to from ``node`` using the executable graph.
 
-    ``branch`` is 'PASS' or 'FAIL' for Proximity / Chance, anything else for
-    the single flow output of other nodes (a Pose returns all its racing
-    triggers). A Back To node resolves to its target Pose.
+    ``branch`` is 'PASS' or 'FAIL' for Proximity / Chance ('NEXT' returns []
+    so an unwired Fail never falls through to Pass); 'NEXT' for every other
+    node (a Pose returns all its racing triggers; Back To returns its active
+    target Pose).
     """
-    if node is None:
+    if tree is None or node is None or not _is_active_brain_node(node):
         return []
-    if node.bl_idname == "PBNodeBackTo":
-        target = find_node_by_id(tree, node.target_node_id)
-        return [target] if target is not None else []
-    if node.bl_idname in {"PBNodeProximity", "PBNodeChance"}:
-        sock = _output(node, "Fail" if branch == "FAIL" else "Pass")
-    else:
-        sock = node.outputs[0] if len(node.outputs) else None
-    if sock is None:
+    nodes, edges = active_nodes_and_edges(tree)
+    branches = edges.get(node.node_id)
+    if branches is None:
         return []
-    return _sort_nodes(_socket_targets(sock))
+    key = branch if branch in ("NEXT", "PASS", "FAIL") else "NEXT"
+    return [nodes[nid] for nid in branches[key] if nid in nodes]
 
 
 def upstream_nodes(node):
     if node is None or not len(node.inputs):
         return []
-    return [n for n, _s in _socket_sources(node.inputs[0])]
+    return [n for n, _s in _socket_sources(node.inputs[0]) if not n.mute]
 
 
 def pose_nodes(tree):
     return [n for n in tree.nodes if n.bl_idname == "PBNodePose"] if tree else []
+
+
+BRANCHED_IDNAMES = {"PBNodeProximity", "PBNodeChance"}
+
+
+def _is_active_brain_node(node):
+    return isinstance(node, PBBrainNodeBase) and not node.mute and bool(node.node_id)
+
+
+def active_nodes_and_edges(tree):
+    """The executable graph of ``tree``, exactly as the compiler sees it.
+
+    Returns ``(nodes, edges)``:
+
+    * ``nodes``: ``{node_id: node}`` of every unmuted brain node, in the
+      deterministic visual order (top-to-bottom, left-to-right, name). When
+      two nodes share a ``node_id`` (a Shift+D not yet fixed up) the first in
+      that order wins.
+    * ``edges``: ``{node_id: {"NEXT": ids, "PASS": ids, "FAIL": ids}}`` with
+      every key present for every node. Proximity / Chance nodes only fill
+      PASS / FAIL (NEXT is always empty - an unwired Fail never falls through
+      to Pass); every other node only fills NEXT. A Pose lists all its racing
+      triggers; Wait / Bind / React / Release execute only ``NEXT[0]``. A
+      Back To's NEXT is ``(target_id,)`` when its target is an active Pose.
+
+    Muted links and muted reroutes are never followed (reroutes are walked
+    through), and edges never point at muted or otherwise dropped nodes.
+    The returned node references are only valid until the tree changes -
+    never keep them across ``tree.nodes.new()``.
+    """
+    nodes = {}
+    edges = {}
+    if tree is None:
+        return nodes, edges
+    for node in _sort_nodes([n for n in tree.nodes if _is_active_brain_node(n)]):
+        if node.node_id not in nodes:
+            nodes[node.node_id] = node
+
+    def targets(sock):
+        out = []
+        if sock is None:
+            return out
+        for tgt in _sort_nodes(_socket_targets(sock)):
+            nid = tgt.node_id if _is_active_brain_node(tgt) else ""
+            if nid and nid in nodes and nid not in out:
+                out.append(nid)
+        return tuple(out)
+
+    for nid, node in nodes.items():
+        branches = {"NEXT": (), "PASS": (), "FAIL": ()}
+        idn = node.bl_idname
+        if idn == "PBNodeBackTo":
+            target = nodes.get(node.target_node_id) if node.target_node_id else None
+            if target is not None and target.bl_idname == "PBNodePose":
+                branches["NEXT"] = (node.target_node_id,)
+        elif idn in BRANCHED_IDNAMES:
+            branches["PASS"] = targets(_output(node, "Pass"))
+            branches["FAIL"] = targets(_output(node, "Fail"))
+        elif len(node.outputs):
+            branches["NEXT"] = targets(node.outputs[0])
+        edges[nid] = branches
+    return nodes, edges
+
+
+def _incoming(edges, include_back_to=True, nodes=None):
+    """``{node_id: [source node_id, ...]}`` from an ``edges`` map."""
+    inc = {nid: [] for nid in edges}
+    for src, branches in edges.items():
+        if not include_back_to and nodes is not None \
+                and nodes[src].bl_idname == "PBNodeBackTo":
+            continue
+        for key in ("NEXT", "PASS", "FAIL"):
+            for dst in branches[key]:
+                if dst in inc and src not in inc[dst]:
+                    inc[dst].append(src)
+    return inc
+
+
+def _start_from_graph(nodes, edges):
+    poses = [n for n in nodes.values() if n.bl_idname == "PBNodePose"]
+    if not poses:
+        return None
+    flagged = [n for n in poses if n.start_here]
+    if flagged:
+        return flagged[0]  # ``nodes`` is already in visual order
+    inc = _incoming(edges, include_back_to=False, nodes=nodes)
+    roots = [n for n in poses if not inc.get(n.node_id)]
+    return (roots or poses)[0]
+
+
+def resolve_start_node(tree):
+    """The Pose node every copy starts in - the compiler's exact rule.
+
+    Among unmuted Pose nodes: the first ticked Start Here (visual order), else
+    the first with no incoming wire (Back To jumps do not count), else the
+    first Pose. A muted Pose is never the start. None when there is no
+    unmuted Pose node.
+    """
+    nodes, edges = active_nodes_and_edges(tree)
+    return _start_from_graph(nodes, edges)
+
+
+def resolve_dock_partner(scene, anchor_puppet_id, pose, explicit_slot=""):
+    """The partner puppet id a dock checks against (single shared resolver).
+
+    * ``explicit_slot`` (a puppet id chosen by the user, or a cast uid string
+      when it is not already a puppet id) always wins; the validator reports
+      it when it is not a partner in ``pose``. ``""`` or ``"AUTO"`` triggers
+      automatic selection.
+    * Otherwise, with a ``pose``: the first puppet of the pose (pose order)
+      that is not the anchor and is a hand-added cast member; failing that,
+      the first puppet of the pose that is not the anchor.
+    * Without a pose (a dock not created yet): the first hand-added cast
+      member (cast order) that is not the anchor.
+
+    Returns ``""`` when nothing qualifies.
+    """
+    if isinstance(pose, str):
+        pose = find_pose(scene, pose)
+    s = _settings(scene)
+    cast_puppets = []
+    cast_by_uid = {}
+    if s is not None:
+        for item in s.cast:
+            if getattr(item, "is_derived_product", False) or not item.puppet_id:
+                continue
+            cast_by_uid[int(item.uid)] = item.puppet_id
+            if item.puppet_id not in cast_puppets:
+                cast_puppets.append(item.puppet_id)
+    pose_ids = pose_puppet_ids(pose) if pose is not None else []
+    explicit = (explicit_slot or "").strip()
+    if explicit and explicit != "AUTO":
+        if explicit not in pose_ids and explicit not in cast_puppets and explicit.isdigit():
+            mapped = cast_by_uid.get(int(explicit))
+            if mapped:
+                return mapped
+        return explicit
+    if pose is not None:
+        others = [pid for pid in pose_ids if pid != anchor_puppet_id]
+        for pid in others:
+            if pid in cast_puppets:
+                return pid
+        return others[0] if others else ""
+    for pid in cast_puppets:
+        if pid != anchor_puppet_id:
+            return pid
+    return ""
 
 
 def _pair_color(node_id):
@@ -360,45 +639,163 @@ class PBBrainTree(NodeTree):
             _PENDING_FIX.discard(name)
 
 
-def _reaches(start, goal, max_steps=10000):
-    """True when ``goal`` is reachable from ``start`` following valid links."""
-    stack = [start]
+def _reaches(tree, start_name, goal_name, max_steps=10000):
+    """True when ``goal_name`` is reachable from ``start_name``.
+
+    Follows every unmuted link (a muted wire never closes a cycle; an invalid
+    one may be exactly the wire Blender flagged for closing it).
+    Works on node names so no RNA reference outlives a tree edit.
+    """
+    stack = [start_name]
     seen = set()
     steps = 0
     while stack and steps < max_steps:
         steps += 1
-        node = stack.pop()
-        if node == goal:
+        name = stack.pop()
+        if name == goal_name:
             return True
-        if node.name in seen:
+        if name in seen:
             continue
-        seen.add(node.name)
+        seen.add(name)
+        node = tree.nodes.get(name)
+        if node is None:
+            continue
         for sock in node.outputs:
             for link in sock.links:
-                stack.append(link.to_node)
+                # Blender flags the cycle-closing wire invalid, so validity
+                # must not hide it: only muting takes a wire out of play.
+                if not link.is_muted:
+                    stack.append(link.to_node.name)
     return False
 
 
-def _upstream_pose(node, limit=200):
-    """Nearest Pose node at or upstream of ``node`` (breadth first)."""
-    queue = [node]
+def _upstream_pose(tree, start_name, skip_from="", limit=200):
+    """Name of the nearest Pose node at or upstream of ``start_name``.
+
+    Breadth first over unmuted links; links coming from ``skip_from``
+    into ``start_name`` (the wire being repaired) are ignored. Only Pose
+    nodes with a ``node_id`` qualify (a Back To needs one to target).
+    """
+    queue = [start_name]
     seen = set()
     while queue and limit > 0:
         limit -= 1
-        cur = queue.pop(0)
-        if cur.name in seen:
+        name = queue.pop(0)
+        if name in seen:
             continue
-        seen.add(cur.name)
-        if cur.bl_idname == "PBNodePose":
-            return cur
+        seen.add(name)
+        cur = tree.nodes.get(name)
+        if cur is None:
+            continue
+        if cur.bl_idname == "PBNodePose" and getattr(cur, "node_id", ""):
+            return name
         for sock in cur.inputs:
             for link in sock.links:
-                queue.append(link.from_node)
-    return None
+                if link.is_muted:
+                    continue
+                src = link.from_node.name
+                if name == start_name and skip_from and src == skip_from:
+                    continue
+                queue.append(src)
+    return ""
+
+
+def _link_key(link):
+    return (link.from_node.name, link.from_socket.identifier,
+            link.to_node.name, link.to_socket.identifier)
+
+
+def _node_x(node):
+    loc = getattr(node, "location_absolute", None)
+    if loc is None:
+        loc = node.location
+    return float(loc[0])
+
+
+def _effective_from_x(node, limit=64):
+    """X coordinate of the brain node feeding ``node`` (follows reroutes back)."""
+    cur = node
+    seen = set()
+    while cur is not None and cur.bl_idname == "NodeReroute" and limit > 0:
+        limit -= 1
+        if cur.name in seen:
+            break
+        seen.add(cur.name)
+        nxt = None
+        for sock in cur.inputs:
+            for link in sock.links:
+                if not link.is_muted:
+                    nxt = link.from_node
+                    break
+            if nxt is not None:
+                break
+        if nxt is None:
+            break
+        cur = nxt
+    return _node_x(cur)
+
+
+def _effective_to_x(node, limit=64):
+    """X coordinate of the brain node ``node`` leads into (follows reroutes)."""
+    cur = node
+    seen = set()
+    while cur is not None and cur.bl_idname == "NodeReroute" and limit > 0:
+        limit -= 1
+        if cur.name in seen:
+            break
+        seen.add(cur.name)
+        nxt = None
+        for sock in cur.outputs:
+            for link in sock.links:
+                if not link.is_muted:
+                    nxt = link.to_node
+                    break
+            if nxt is not None:
+                break
+        if nxt is None:
+            break
+        cur = nxt
+    return _node_x(cur)
+
+
+def _find_closing_link(tree, skipped):
+    """An unmuted link that closes a cycle.
+
+    Prefers, in order: a wire drawn backwards (right to left, looking past
+    reroutes), one landing on a Pose node, one Blender itself flagged invalid;
+    ties keep link order.
+    """
+    found = None
+    best = -1
+    for link in tree.links:
+        if link.is_muted:
+            continue
+        key = _link_key(link)
+        if key in skipped:
+            continue
+        src_name, dst_name = key[0], key[2]
+        if src_name == dst_name or _reaches(tree, dst_name, src_name):
+            score = 0
+            if _effective_from_x(link.from_node) > _effective_to_x(link.to_node):
+                score += 4
+            if link.to_node.bl_idname == "PBNodePose":
+                score += 2
+            if not link.is_valid:
+                score += 1
+            if score > best:
+                best = score
+                found = (link, key)
+    return found
 
 
 def fix_tree(tree):
-    """Deferred tree hygiene: unique node ids, cycles -> Back To, colours."""
+    """Deferred tree hygiene: unique node ids, cycles -> Back To, colours.
+
+    A cycle-closing wire is replaced by a Back To node only once a valid
+    target Pose node is confirmed; otherwise the wire is left alone. Muted
+    wires never count as closing a cycle. Node references are never held
+    across ``tree.nodes.new()`` - everything is re-resolved by name.
+    """
     changed = False
     seen_ids = set()
     for node in tree.nodes:
@@ -410,40 +807,53 @@ def fix_tree(tree):
         seen_ids.add(node.node_id)
 
     # Convert backward (cycle-closing) wires into Back To nodes.
+    skipped = set()
     for _ in range(64):
-        cyclic = None
-        for link in tree.links:
-            src, dst = link.from_node, link.to_node
-            if src == dst or _reaches(dst, src):
-                cyclic = link
-                # Prefer a wire landing straight on a Pose node.
-                if dst.bl_idname == "PBNodePose":
-                    break
-        if cyclic is None:
+        found = _find_closing_link(tree, skipped)
+        if found is None:
             break
-        from_socket = cyclic.from_socket
-        from_node = cyclic.from_node
-        target = cyclic.to_node
-        if target.bl_idname != "PBNodePose":
-            target = _upstream_pose(target)
+        link, key = found
+        from_name, from_ident, to_name, _to_ident = key
+        from_node = link.from_node
+        to_node = link.to_node
+        src_ok = (from_node.bl_idname == "NodeReroute"
+                  or (isinstance(from_node, PBBrainNodeBase)
+                      and from_node.bl_idname != "PBNodeBackTo"))
+        if to_node.bl_idname == "PBNodePose" and getattr(to_node, "node_id", ""):
+            target_name = to_name
+        else:
+            target_name = _upstream_pose(tree, to_name, skip_from=from_name)
+        target = tree.nodes.get(target_name) if target_name else None
         target_id = getattr(target, "node_id", "") if target is not None else ""
-        tree.links.remove(cyclic)
-        changed = True
-        if from_node.bl_idname == "NodeReroute" or not isinstance(from_node, PBBrainNodeBase):
+        if not src_ok or not target_id:
+            skipped.add(key)  # no valid replacement: keep the wire as it is
             continue
-        back = tree.nodes.new("PBNodeBackTo")
-        offset = 0
+        from_index = 0
         for i, sock in enumerate(from_node.outputs):
-            if sock == from_socket:
-                offset = i
-        back.location = (from_node.location.x + from_node.width + 60.0,
-                         from_node.location.y - 60.0 * offset)
-        if target_id:
-            back.target_node_id = target_id
-        tree.links.new(from_socket, back.inputs[0])
+            if sock.identifier == from_ident:
+                from_index = i
+                break
+        abs_loc = getattr(from_node, "location_absolute", None) or from_node.location
+        location = (float(abs_loc[0]) + float(from_node.width) + 60.0,
+                    float(abs_loc[1]) - 60.0 * from_index)
+        # Every check passed: now (and only now) replace the wire.
+        tree.links.remove(link)
+        changed = True
+        back = tree.nodes.new("PBNodeBackTo")
+        back_name = back.name
+        back = tree.nodes.get(back_name)
+        src = tree.nodes.get(from_name)
+        if back is None:
+            continue
+        back.target_node_id = target_id
+        back.location = location
+        if src is None or from_index >= len(src.outputs) or not len(back.inputs):
+            continue
+        tree.links.new(src.outputs[from_index], back.inputs[0])
 
     apply_node_colors(tree)
     if changed:
+        invalidate_draw_caches()
         tag_brain_redraw()
 
 
@@ -544,7 +954,8 @@ def _partner_items(self, context):
     pose = find_pose(scene, self.dock_pose_uid)
     tree_cast = cast_for_tree(scene, self.id_data)
     own = tree_cast.puppet_id if tree_cast is not None else ""
-    items = [("AUTO", "Partner: automatic", "First puppet in the dock that is not this agent", 'AUTO', 0)]
+    items = [("AUTO", "Partner: automatic",
+              "First cast member in the dock that is not this agent", 'AUTO', 0)]
     for pid, pname in zip(pose_puppet_ids(pose), pose_puppet_names(pose)):
         if pid == own:
             continue
@@ -674,16 +1085,14 @@ def _preset_set(self, value):
 
 
 def resolve_partner_slot(scene, node, pose=None):
-    """The partner puppet id a Proximity node checks against."""
-    if node.partner_slot:
-        return node.partner_slot
+    """The partner puppet id a Proximity node checks against.
+
+    Thin wrapper over ``resolve_dock_partner`` (the single resolver).
+    """
     pose = pose if pose is not None else find_pose(scene, node.dock_pose_uid)
     tree_cast = cast_for_tree(scene, node.id_data)
     own = tree_cast.puppet_id if tree_cast is not None else ""
-    for pid in pose_puppet_ids(pose):
-        if pid != own:
-            return pid
-    return ""
+    return resolve_dock_partner(scene, own, pose, node.partner_slot)
 
 
 # ---------------------------------------------------------------------------
@@ -1020,7 +1429,7 @@ class PBNodeReact(PBBrainNodeBase, Node):
         box = layout.box()
         box.label(text=react_equation(scene, self), icon='EXPERIMENTAL')
         if self.react_mode == spec.REACT_SPLIT:
-            groups = _json(self.split_groups_json, [])
+            groups = _json_cached(self.split_groups_json, [])
             if groups:
                 box.label(text=f"{len(groups)} products defined", icon='CHECKMARK')
             else:
@@ -1210,6 +1619,8 @@ def held_partner_cast(scene, node, limit=64):
         if cur.name in seen:
             continue
         seen.add(cur.name)
+        if cur.mute and cur.name != node.name:
+            continue  # a muted node never runs, so nothing flows through it
         if cur.bl_idname == "PBNodeProximity":
             slot = resolve_partner_slot(scene, cur)
             s = _settings(scene)
@@ -1222,7 +1633,8 @@ def held_partner_cast(scene, node, limit=64):
         # Through Back To: any Back To targeting a Pose upstream joins here.
         if cur.bl_idname == "PBNodePose":
             for other in cur.id_data.nodes:
-                if other.bl_idname == "PBNodeBackTo" and other.target_node_id == cur.node_id:
+                if other.bl_idname == "PBNodeBackTo" and not other.mute \
+                        and other.target_node_id == cur.node_id:
                     queue.append(other)
     return None
 
@@ -1235,7 +1647,7 @@ def react_equation(scene, node):
     outputs = [_cast_name(scene, u) for u in _uids(node.output_cast_uids)]
     if not outputs:
         if node.react_mode == spec.REACT_SPLIT:
-            groups = _json(node.split_groups_json, [])
+            groups = _json_cached(node.split_groups_json, [])
             outputs = [f"P{i + 1}" for i in range(max(2, len(groups)))]
         else:
             outputs = ["P"]
@@ -1265,33 +1677,35 @@ def create_default_brain(scene, cast_item, populate_poses=True):
     cast_item.brain = tree
     if not populate_poses:
         return tree
-    poses = _single_puppet_poses(scene, cast_item.puppet_id)
-    if not poses:
-        node = tree.nodes.new("PBNodePose")
-        node.location = (0.0, 0.0)
-        node.start_here = True
+    pose_uids = [p.uid for p in _single_puppet_poses(scene, cast_item.puppet_id)]
+
+    def add(idname, x):
+        # Return only the name: never hold node refs across nodes.new().
+        node = tree.nodes.new(idname)
+        node.location = (x, 0.0)
+        return node.name
+
+    if not pose_uids:
+        name = add("PBNodePose", 0.0)
+        tree.nodes[name].start_here = True
         return tree
-    first = tree.nodes.new("PBNodePose")
-    first.location = (0.0, 0.0)
-    first.pose_uid = poses[0].uid
-    first.start_here = True
-    if len(poses) < 2:
+    first = add("PBNodePose", 0.0)
+    tree.nodes[first].pose_uid = pose_uids[0]
+    tree.nodes[first].start_here = True
+    if len(pose_uids) < 2:
         return tree
-    wait_a = tree.nodes.new("PBNodeWait")
-    wait_a.location = (300.0, 0.0)
-    second = tree.nodes.new("PBNodePose")
-    second.location = (560.0, 0.0)
-    second.pose_uid = poses[1].uid
-    second.start_here = False
-    wait_b = tree.nodes.new("PBNodeWait")
-    wait_b.location = (860.0, 0.0)
-    back = tree.nodes.new("PBNodeBackTo")
-    back.location = (1120.0, 0.0)
-    back.target_node_id = first.node_id
-    tree.links.new(first.outputs[0], wait_a.inputs[0])
-    tree.links.new(wait_a.outputs[0], second.inputs[0])
-    tree.links.new(second.outputs[0], wait_b.inputs[0])
-    tree.links.new(wait_b.outputs[0], back.inputs[0])
+    wait_a = add("PBNodeWait", 300.0)
+    second = add("PBNodePose", 560.0)
+    wait_b = add("PBNodeWait", 860.0)
+    back = add("PBNodeBackTo", 1120.0)
+    nodes = tree.nodes
+    nodes[second].pose_uid = pose_uids[1]
+    nodes[second].start_here = False
+    nodes[first].start_here = True
+    nodes[back].target_node_id = nodes[first].node_id
+    chain = (first, wait_a, second, wait_b, back)
+    for a, b in zip(chain, chain[1:]):
+        tree.links.new(nodes[a].outputs[0], nodes[b].inputs[0])
     apply_node_colors(tree)
     return tree
 
@@ -1310,14 +1724,139 @@ def _pose_index(pose_index_map, cast_uid, pose_uid):
 
 
 def start_pose_node(tree):
-    poses = pose_nodes(tree)
-    if not poses:
+    """Backward-compatible alias of ``resolve_start_node``."""
+    return resolve_start_node(tree)
+
+
+def _uid_tokens(text):
+    return [t.strip() for t in (text or "").replace(";", ",").split(",") if t.strip()]
+
+
+def _parse_split_groups(text):
+    """``(groups, error)`` from a React node's ``split_groups_json``."""
+    if not (text or "").strip():
+        return (), ""
+    bad = "its Cut / Partition data is unreadable - redo Cut / Partition"
+    try:
+        data = json.loads(text)
+    except (TypeError, ValueError):
+        return (), bad
+    if not isinstance(data, list):
+        return (), bad
+    groups = []
+    for group in data:
+        if not isinstance(group, (list, tuple)):
+            return (), bad
+        if not all(isinstance(i, int) and not isinstance(i, bool) for i in group):
+            return (), bad
+        groups.append(tuple(int(i) for i in group))
+    return tuple(groups), ""
+
+
+def _live_puppet_member_count(scene, puppet_id):
+    """Number of articulated members currently on ``puppet_id`` (None if unavailable)."""
+    if scene is None or not puppet_id:
         return None
-    flagged = [n for n in poses if n.start_here]
-    if flagged:
-        return _sort_nodes(flagged)[0]
-    roots = [n for n in poses if not upstream_nodes(n)]
-    return _sort_nodes(roots or poses)[0]
+    try:
+        from . import geometry
+        ctx = type("_SceneCtx", (), {"scene": scene})()
+        members, _o2m, _owners = geometry.resolve_puppet_drawables(ctx, puppet_id)
+        return len(members) if members else None
+    except Exception:
+        return None
+
+
+def react_stoichiometry_problems(scene, node):
+    """Plain-word problems with a React node's inputs, products and cut.
+
+    Every input / output cast uid must exist, the consumed molecule must be
+    known, and a Split must cut exactly one molecule into one product per
+    disjoint, non-empty member group (each product a piece of that molecule).
+    """
+    problems = []
+    label = _label(node)
+    s = _settings(scene)
+    by_uid = {int(item.uid): item for item in s.cast} if s is not None else {}
+    for field, word in (("input_cast_uids", "inputs"), ("output_cast_uids", "products")):
+        text = getattr(node, field, "")
+        if len(_uid_tokens(text)) != len(_uids(text)):
+            problems.append(f"React '{label}': its {word} list is unreadable")
+    in_uids = _uids(node.input_cast_uids)
+    out_uids = _uids(node.output_cast_uids)
+    if any(u not in by_uid for u in in_uids):
+        problems.append(f"React '{label}' consumes a cast member that was removed")
+    if any(u not in by_uid for u in out_uids):
+        problems.append(f"React '{label}' creates a product that was removed - redo its products")
+    effective_in = list(in_uids)
+    if not effective_in:
+        held = held_partner_cast(scene, node)
+        if held is None:
+            problems.append(
+                f"React '{label}' has nothing to consume - put Check Proximity and Bind "
+                f"before it, or choose its inputs")
+        else:
+            effective_in = [int(held.uid)]
+
+    if node.react_mode == spec.REACT_SPLIT:
+        if len(effective_in) > 1:
+            problems.append(f"React '{label}': Split cuts exactly one molecule")
+        substrate = effective_in[0] if len(effective_in) == 1 else None
+        substrate_item = by_uid.get(substrate) if substrate is not None else None
+        if substrate_item is not None and getattr(substrate_item, "is_derived_product", False):
+            problems.append(f"React '{label}': cannot split a derived reaction product")
+        groups, err = _parse_split_groups(node.split_groups_json)
+        if err:
+            problems.append(f"React '{label}': {err}")
+        elif not groups:
+            problems.append(f"React '{label}' needs Cut / Partition")
+        else:
+            flat = [i for g in groups for i in g]
+            if len(groups) < 2:
+                problems.append(f"React '{label}': Split needs at least two products")
+            if any(not g for g in groups):
+                problems.append(f"React '{label}': a product of the cut has no pieces")
+            if any(i < 0 for i in flat):
+                problems.append(f"React '{label}': its Cut / Partition data is unreadable "
+                                f"- redo Cut / Partition")
+            elif len(set(flat)) != len(flat):
+                problems.append(f"React '{label}': a piece belongs to two products - redo Cut / Partition")
+            elif flat and set(flat) != set(range(len(flat))):
+                problems.append(
+                    f"React '{label}': cut leaves out substrate piece(s) - redo Cut / Partition")
+            elif substrate_item is not None and substrate_item.puppet_id \
+                    and not getattr(substrate_item, "is_derived_product", False):
+                n_live = _live_puppet_member_count(scene, substrate_item.puppet_id)
+                if n_live is not None and set(flat) != set(range(n_live)):
+                    problems.append(
+                        f"React '{label}': cut covers {len(set(flat))} piece(s) but "
+                        f"'{substrate_item.name}' now has {n_live} - redo Cut / Partition")
+            if len(out_uids) != len(groups):
+                problems.append(
+                    f"React '{label}' cuts into {len(groups)} pieces but lists "
+                    f"{len(out_uids)} products - redo Cut / Partition")
+            if len(set(out_uids)) != len(out_uids):
+                problems.append(f"React '{label}' lists the same product twice - redo Cut / Partition")
+            for uid, group in zip(out_uids, groups):
+                item = by_uid.get(uid)
+                if item is None:
+                    continue
+                if not item.is_derived_product or (
+                        substrate is not None and int(item.source_cast_uid) != int(substrate)):
+                    problems.append(
+                        f"React '{label}': product '{item.name}' is not a piece of the cut "
+                        f"molecule - redo Cut / Partition")
+                    continue
+                members = _json(item.source_member_indices_json, None)
+                if isinstance(members, list) and members \
+                        and all(isinstance(i, int) and not isinstance(i, bool) for i in members) \
+                        and sorted(members) != sorted(group):
+                    problems.append(
+                        f"React '{label}': product '{item.name}' no longer matches the cut "
+                        f"- redo Cut / Partition")
+    else:
+        if not out_uids:
+            problems.append(f"React '{label}' has no product chosen")
+    return problems
 
 
 def compile_brain_tree(scene, cast_item, cast_index_map, pose_index_map, docks_out):
@@ -1329,8 +1868,13 @@ def compile_brain_tree(scene, cast_item, cast_index_map, pose_index_map, docks_o
       ``CastSpec.pose_uids`` from it afterwards. A dict keyed by cast uid of
       such dicts is accepted too.
     * ``docks_out``: receives a plain-dict dock request per Proximity node,
-      keyed by ``dock_id = "<pose_uid>:<partner_slot>"``, for geometry to turn
-      into a ``spec.DockSpec``.
+      keyed by ``dock_id = "<pose_uid>:<anchor_type>:<partner_type>:<partner_slot>"``
+      (an opaque string key), for geometry to turn into a ``spec.DockSpec``.
+
+    Only the executable graph (``active_nodes_and_edges``) is compiled: muted
+    nodes and links are dropped and no edge points at a dropped node. Raises
+    ``BrainCompileError`` instead of silently changing a reaction's
+    stoichiometry (missing cast uids, unresolved input, broken cut).
     """
     tree = cast_item.brain
     if tree is None:
@@ -1344,22 +1888,22 @@ def compile_brain_tree(scene, cast_item, cast_index_map, pose_index_map, docks_o
                 continue
             puppet_to_type.setdefault(item.puppet_id, int(cast_index_map[item.uid]))
 
-    def ids(nodes):
-        return tuple(n.node_id for n in nodes)
+    active, edges = active_nodes_and_edges(tree)
+    incoming = _incoming(edges)
+    errors = []
 
-    def first_id(nodes):
-        return nodes[0].node_id if nodes else ""
+    def first(ids):
+        return ids[0] if ids else ""
 
     nodes = {}
-    for node in tree.nodes:
-        if not isinstance(node, PBBrainNodeBase) or node.mute:
-            continue
+    for nid, node in active.items():
         kind = KIND_BY_IDNAME[node.bl_idname]
         label = node.label or node.name
-        kw = {"node_id": node.node_id, "kind": kind, "label": label}
+        out = edges[nid]
+        kw = {"node_id": nid, "kind": kind, "label": label}
         idn = node.bl_idname
         if idn == "PBNodePose":
-            kw["outputs"] = ids(next_nodes(tree, node))
+            kw["outputs"] = tuple(out["NEXT"])
             kw["pose_uid"] = node.pose_uid
             kw["pose_index"] = _pose_index(pose_index_map, cast_item.uid, node.pose_uid)
             kw["blend_frames"] = int(node.blend_frames)
@@ -1368,49 +1912,53 @@ def compile_brain_tree(scene, cast_item, cast_index_map, pose_index_map, docks_o
                 kw["sequence_group"] = frame.name
                 kw["sequence_total_frames"] = int(frame.get("pb_sequence_frames", 0) or 0)
         elif idn == "PBNodeWait":
-            kw["outputs"] = (first_id(next_nodes(tree, node)),) if next_nodes(tree, node) else ()
+            kw["outputs"] = tuple(out["NEXT"][:1])
             kw["wait_mode"] = node.wait_mode
             kw["wait_frames"] = float(node.wait_frames)
         elif idn == "PBNodeProximity":
-            kw["outputs"] = (first_id(next_nodes(tree, node, "PASS")),
-                             first_id(next_nodes(tree, node, "FAIL")))
-            slot = resolve_partner_slot(scene, node)
-            dock_id = f"{node.dock_pose_uid}:{slot}" if node.dock_pose_uid else ""
+            kw["outputs"] = (first(out["PASS"]), first(out["FAIL"]))
+            pose = find_pose(scene, node.dock_pose_uid)
+            slot = resolve_dock_partner(scene, cast_item.puppet_id, pose, node.partner_slot)
+            partner_type = int(puppet_to_type.get(slot, -1))
+            dock_id = (f"{node.dock_pose_uid}:{own_type}:{partner_type}:{slot}"
+                       if node.dock_pose_uid else "")
             kw["dock_id"] = dock_id
             if dock_id and dock_id not in docks_out:
                 docks_out[dock_id] = {
                     "pose_uid": node.dock_pose_uid,
                     "anchor_type": own_type,
-                    "partner_type": puppet_to_type.get(slot, -1),
+                    "partner_type": partner_type,
                     "partner_slot": slot,
                     "capture_offset_nm": float(node.capture_offset_nm),
                     "capture_rotation_deg": float(node.capture_rotation_deg),
                     "two_fold_symmetry": bool(node.two_fold_symmetry),
                 }
         elif idn == "PBNodeChance":
-            kw["outputs"] = (first_id(next_nodes(tree, node, "PASS")),
-                             first_id(next_nodes(tree, node, "FAIL")))
+            kw["outputs"] = (first(out["PASS"]), first(out["FAIL"]))
             kw["chance"] = float(node.chance_pct) / 100.0
-            ups = upstream_nodes(node)
-            downs = next_nodes(tree, node, "PASS")
             kw["use_contact_hazard"] = bool(
-                any(u.bl_idname == "PBNodeProximity" for u in ups)
-                and any(d.bl_idname == "PBNodeBind" for d in downs))
+                any(active[u].bl_idname == "PBNodeProximity" for u in incoming.get(nid, ()))
+                and any(active[d].bl_idname == "PBNodeBind" for d in out["PASS"]))
         elif idn == "PBNodeBind":
-            kw["outputs"] = (first_id(next_nodes(tree, node)),) if next_nodes(tree, node) else ()
+            kw["outputs"] = tuple(out["NEXT"][:1])
             kw["settle_mode"] = node.settle_mode
             kw["settle_frames"] = int(node.settle_frames)
             kw["max_settle_nm"] = float(node.max_settle_nm)
             kw["max_settle_deg"] = float(node.max_settle_deg)
         elif idn == "PBNodeReact":
-            kw["outputs"] = (first_id(next_nodes(tree, node)),) if next_nodes(tree, node) else ()
+            kw["outputs"] = tuple(out["NEXT"][:1])
+            for problem in react_stoichiometry_problems(scene, node):
+                errors.append(problem)
             in_uids = _uids(node.input_cast_uids)
             if not in_uids:
                 held = held_partner_cast(scene, node)
-                in_uids = [held.uid] if held is not None else []
+                in_uids = [int(held.uid)] if held is not None else []
             out_uids = _uids(node.output_cast_uids)
-            groups = _json(node.split_groups_json, [])
-            groups = tuple(tuple(int(i) for i in g) for g in groups if isinstance(g, (list, tuple)))
+            missing = sorted({u for u in in_uids + out_uids if u not in cast_index_map})
+            if missing:
+                errors.append(f"React '{label}' references cast members that are not "
+                              f"in the simulation (ids {', '.join(str(u) for u in missing)})")
+            groups, _err = _parse_split_groups(node.split_groups_json)
             kw["react"] = spec.ReactSpec(
                 mode=node.react_mode,
                 input_types=tuple(int(cast_index_map[u]) for u in in_uids if u in cast_index_map),
@@ -1418,14 +1966,18 @@ def compile_brain_tree(scene, cast_item, cast_index_map, pose_index_map, docks_o
                 split_member_groups=groups if node.react_mode == spec.REACT_SPLIT else (),
             )
         elif idn == "PBNodeRelease":
-            kw["outputs"] = (first_id(next_nodes(tree, node)),) if next_nodes(tree, node) else ()
+            kw["outputs"] = tuple(out["NEXT"][:1])
             kw["release_all"] = bool(node.release_all)
         elif idn == "PBNodeBackTo":
             kw["outputs"] = ()
-            kw["target_node_id"] = node.target_node_id
-        nodes[node.node_id] = spec.NodeSpec(**kw)
+            kw["target_node_id"] = first(out["NEXT"])
+        nodes[nid] = spec.NodeSpec(**kw)
 
-    start = start_pose_node(tree)
+    if errors:
+        raise BrainCompileError(
+            f"{cast_item.name}: " + "; ".join(dict.fromkeys(errors)))
+
+    start = _start_from_graph(active, edges)
     start_id = start.node_id if start is not None and start.node_id in nodes else ""
     if start_id:
         nodes[start_id] = _replace(nodes[start_id], is_start=True)
@@ -1442,79 +1994,104 @@ def _label(node):
 
 
 def validate_brain_tree(scene, cast_item):
-    """Plain-word problems with ``cast_item``'s brain (empty list = fine)."""
+    """Plain-word problems with ``cast_item``'s brain (empty list = fine).
+
+    Checks the executable graph the compiler runs (``active_nodes_and_edges``).
+    Messages carry NO cast-name prefix: the caller (readiness) adds it once.
+    """
     tree = cast_item.brain
     if tree is None:
         return []
     problems = []
     name = cast_item.name
+    own = cast_item.puppet_id
     s = _settings(scene)
-    cast_puppets = {item.puppet_id for item in s.cast} if s is not None else set()
+    cast_puppets = ({item.puppet_id for item in s.cast if not item.is_derived_product}
+                    if s is not None else set())
     poses = pose_nodes(tree)
     if not poses:
-        return [f"{name}: the brain has no Pose node"]
-    starts = [n for n in poses if n.start_here]
+        return ["the brain has no Pose node"]
+    nodes, edges = active_nodes_and_edges(tree)
+    active_poses = [n for n in nodes.values() if n.bl_idname == "PBNodePose"]
+    if not active_poses:
+        return ["every Pose node is muted"]
+    starts = [n for n in active_poses if n.start_here]
     if len(starts) > 1:
-        problems.append(f"{name}: more than one Pose is ticked Start Here")
+        problems.append("more than one Pose is ticked Start Here")
+    muted_starts = [n for n in _sort_nodes(poses) if n.start_here and n.mute]
+    if muted_starts and not starts:
+        start = _start_from_graph(nodes, edges)
+        problems.append(f"Start Pose '{_label(muted_starts[0])}' is muted - copies would "
+                        f"start in '{_label(start)}' instead")
 
-    for node in tree.nodes:
-        if not isinstance(node, PBBrainNodeBase) or node.mute:
-            continue
+    incoming = _incoming(edges)
+    for nid, node in nodes.items():
         idn = node.bl_idname
         label = _label(node)
-        ups = upstream_nodes(node)
+        ups = [nodes[u] for u in incoming.get(nid, ())]
+        out = edges[nid]
         if idn != "PBNodePose" and not ups:
-            problems.append(f"{name}: '{label}' is not connected to anything before it")
+            problems.append(f"'{label}' is not connected to anything before it")
         if idn == "PBNodePose":
             pose = find_pose(scene, node.pose_uid)
             if not node.pose_uid:
-                problems.append(f"{name}: Pose node '{label}' has no pose chosen")
+                problems.append(f"Pose node '{label}' has no pose chosen")
             elif pose is None:
-                problems.append(f"{name}: Pose node '{label}' uses a pose that was deleted")
-            elif cast_item.puppet_id and cast_item.puppet_id not in pose_puppet_ids(pose):
-                problems.append(f"{name}: pose '{pose.name}' does not include {name}")
+                problems.append(f"Pose node '{label}' uses a pose that was deleted")
+            elif own and own not in pose_puppet_ids(pose):
+                problems.append(f"pose '{pose.name}' does not include {name}")
         elif idn == "PBNodeWait":
-            if not any(u.bl_idname == "PBNodePose" for u in ups) and ups:
-                problems.append(f"{name}: Wait '{label}' must come straight after a Pose")
+            if ups and not any(u.bl_idname == "PBNodePose" for u in ups):
+                problems.append(f"Wait '{label}' must come straight after a Pose")
             if node.wait_frames <= 0:
-                problems.append(f"{name}: Wait '{label}' has zero time")
-            if not next_nodes(tree, node):
-                problems.append(f"{name}: Wait '{label}' leads nowhere")
+                problems.append(f"Wait '{label}' has zero time")
+            if not out["NEXT"]:
+                problems.append(f"Wait '{label}' leads nowhere")
         elif idn == "PBNodeProximity":
             pose = find_pose(scene, node.dock_pose_uid)
             if not node.dock_pose_uid:
-                problems.append(f"{name}: '{label}' needs a dock (Edit Dock in 3D\u2026)")
+                problems.append(f"'{label}' needs a dock (Edit Dock in 3D\u2026)")
             elif pose is None:
-                problems.append(f"{name}: '{label}' uses a dock pose that was deleted")
+                problems.append(f"'{label}' uses a dock pose that was deleted")
             else:
-                slot = resolve_partner_slot(scene, node, pose)
+                ids = pose_puppet_ids(pose)
+                slot = resolve_dock_partner(scene, own, pose, node.partner_slot)
+                if own and own not in ids:
+                    problems.append(f"dock '{pose.name}' does not include {name}")
                 if not slot:
-                    problems.append(f"{name}: dock '{pose.name}' has no partner besides {name}")
+                    problems.append(f"dock '{pose.name}' has no partner besides {name}")
+                elif slot == own:
+                    problems.append(f"'{label}' picks {name} as its own partner")
+                elif slot not in ids:
+                    problems.append(
+                        f"partner {puppet_display_name(scene, slot)} is not in dock "
+                        f"'{pose.name}' - choose the partner again")
                 elif slot not in cast_puppets:
                     problems.append(
-                        f"{name}: partner {puppet_display_name(scene, slot)} of dock "
+                        f"partner {puppet_display_name(scene, slot)} of dock "
                         f"'{pose.name}' is not in the simulation cast")
             if ups and not any(u.bl_idname == "PBNodePose" for u in ups):
-                problems.append(f"{name}: '{label}' must come straight after a Pose")
-            if not next_nodes(tree, node, "PASS"):
-                problems.append(f"{name}: '{label}' Pass leads nowhere")
+                problems.append(f"'{label}' must come straight after a Pose")
+            if not out["PASS"]:
+                problems.append(f"'{label}' Pass leads nowhere")
         elif idn == "PBNodeBind":
             if held_partner_cast(scene, node) is None and not _has_upstream(node, "PBNodeProximity"):
-                problems.append(f"{name}: Bind '{label}' has no Check Proximity before it")
-            downs = next_nodes(tree, node)
-            if not downs or downs[0].bl_idname != "PBNodePose":
-                problems.append(f"{name}: Bind '{label}' should lead into a Pose holding the partner")
+                problems.append(f"Bind '{label}' has no Check Proximity before it")
+            downs = out["NEXT"]
+            if not downs or nodes[downs[0]].bl_idname != "PBNodePose":
+                problems.append(f"Bind '{label}' should lead into a Pose holding the partner")
         elif idn == "PBNodeReact":
-            if node.react_mode == spec.REACT_SPLIT and not _json(node.split_groups_json, []):
-                problems.append(f"{name}: React '{label}' needs Cut / Partition")
-            if node.react_mode == spec.REACT_SWAP and not _uids(node.output_cast_uids):
-                problems.append(f"{name}: React '{label}' has no product chosen")
+            problems.extend(react_stoichiometry_problems(scene, node))
         elif idn == "PBNodeBackTo":
             target = find_node_by_id(tree, node.target_node_id)
             if target is None:
-                problems.append(f"{name}: Back To '{label}' has no target Pose")
-    problems.extend(_instant_loops(scene, tree, name))
-    return problems
+                problems.append(f"Back To '{label}' has no target Pose")
+            elif target.bl_idname != "PBNodePose":
+                problems.append(f"Back To '{label}' targets a node that is not a Pose")
+            elif target.mute:
+                problems.append(f"Back To '{label}' jumps to a muted Pose")
+    problems.extend(_instant_loops(nodes, edges))
+    return list(dict.fromkeys(problems))
 
 
 def _has_upstream(node, idname, limit=64):
@@ -1532,32 +2109,33 @@ def _has_upstream(node, idname, limit=64):
     return False
 
 
-def _instant_successors(tree, pose):
-    """Pose nodes reachable from ``pose`` in zero time (no Wait / Proximity)."""
+def _instant_successors(nodes, edges, pose_id):
+    """Pose node ids reachable from ``pose_id`` in zero time (no Wait / Proximity)."""
     out = set()
-    stack = list(next_nodes(tree, pose))
+    stack = list(edges[pose_id]["NEXT"])
     seen = set()
     while stack:
-        node = stack.pop()
-        if node.name in seen:
+        nid = stack.pop()
+        if nid in seen or nid not in nodes:
             continue
-        seen.add(node.name)
-        if node.bl_idname in TRIGGER_IDNAMES:
+        seen.add(nid)
+        idn = nodes[nid].bl_idname
+        if idn in TRIGGER_IDNAMES:
             continue
-        if node.bl_idname == "PBNodePose":
-            out.add(node.name)
+        if idn == "PBNodePose":
+            out.add(nid)
             continue
-        if node.bl_idname in {"PBNodeProximity", "PBNodeChance"}:
-            stack.extend(next_nodes(tree, node, "PASS"))
-            stack.extend(next_nodes(tree, node, "FAIL"))
-        else:
-            stack.extend(next_nodes(tree, node))
+        branches = edges[nid]
+        stack.extend(branches["NEXT"])
+        stack.extend(branches["PASS"])
+        stack.extend(branches["FAIL"])
     return out
 
 
-def _instant_loops(scene, tree, name):
-    zero = {n.name: n for n in pose_nodes(tree) if n.blend_frames == 0}
-    graph = {n: {m for m in _instant_successors(tree, zero[n]) if m in zero} for n in zero}
+def _instant_loops(nodes, edges):
+    zero = {nid: n for nid, n in nodes.items()
+            if n.bl_idname == "PBNodePose" and n.blend_frames == 0}
+    graph = {nid: {m for m in _instant_successors(nodes, edges, nid) if m in zero} for nid in zero}
     problems = []
     for start in graph:
         stack = list(graph[start])
@@ -1565,13 +2143,60 @@ def _instant_loops(scene, tree, name):
         while stack:
             cur = stack.pop()
             if cur == start:
-                problems.append(f"{name}: '{_label(zero[start])}' loops back instantly - add a Wait or Blend Time")
+                problems.append(f"'{_label(zero[start])}' loops back instantly - add a Wait or Blend Time")
                 break
             if cur in seen:
                 continue
             seen.add(cur)
             stack.extend(graph.get(cur, ()))
     return problems
+
+
+def cached_validation(scene, cast_item):
+    """``validate_brain_tree`` for draw code, memoised; never raises."""
+    if scene is None or cast_item is None:
+        return []
+    tree = cast_item.brain
+    key = ("validate", scene.name, int(cast_item.uid), _GENERATION[0],
+           _scene_sim_fingerprint(scene), _tree_fingerprint(tree))
+
+    def compute():
+        try:
+            return validate_brain_tree(scene, cast_item)
+        except Exception as exc:
+            return [f"brain validation error ({exc})"]
+    return _memo(key, compute, ttl=0.5)
+
+
+STALE_NONE = "NONE"        # nothing baked yet
+STALE_CURRENT = "CURRENT"  # bake matches the scene
+STALE_STALE = "STALE"      # scene changed since the bake
+STALE_UNKNOWN = "UNKNOWN"  # signature could not be computed
+
+
+def bake_stale_state(scene):
+    """Bake staleness for draw code (memoised): one of the ``STALE_*`` values.
+
+    A failure computing the signature is reported as ``STALE_UNKNOWN``, never
+    as current.
+    """
+    s = _settings(scene)
+    if s is None or not s.signature:
+        return STALE_NONE
+    stored = s.signature
+
+    def compute():
+        try:
+            from . import bake
+            current = bake.compute_signature(scene)
+        except Exception:
+            return STALE_UNKNOWN
+        if not current or str(current).startswith("__ERROR__"):
+            return STALE_UNKNOWN
+        return STALE_CURRENT if current == stored else STALE_STALE
+    key = ("stale", scene.name, stored, _GENERATION[0], _scene_sim_fingerprint(scene),
+           tuple(_tree_fingerprint(item.brain) for item in s.cast))
+    return _memo(key, compute, ttl=0.5)
 
 
 def get_active_brain_tree(context):
@@ -1593,8 +2218,98 @@ def _timeline(scene):
     s = _settings(scene)
     if s is None or not s.node_timeline_json:
         return {}
-    data = _json(s.node_timeline_json, {})
+    data = _json_cached(s.node_timeline_json, {})
     return data.get("agents", data) if isinstance(data, dict) else {}
+
+
+# --- Follow Agent: only simulated instance roots can be followed ------------
+def _sim_tag(obj):
+    try:
+        return obj.get(KEY_SIM_CAST_UID) if obj is not None else None
+    except Exception:
+        return None
+
+
+def is_follow_root(obj):
+    """True for a tagged instance root (tagged, and no tagged ancestor)."""
+    if _sim_tag(obj) is None:
+        return False
+    parent = obj.parent
+    depth = 0
+    while parent is not None and depth < 64:
+        if _sim_tag(parent) is not None:
+            return False
+        parent = parent.parent
+        depth += 1
+    return True
+
+
+def follow_root(obj):
+    """The tagged instance root owning ``obj`` (itself or an ancestor), or None.
+
+    Selecting any member / pivot / piece of a simulated copy maps to the
+    copy's root, which is what the node timeline is keyed by.
+    """
+    root = None
+    cur = obj
+    depth = 0
+    while cur is not None and depth < 64:
+        if _sim_tag(cur) is not None:
+            root = cur
+        cur = cur.parent
+        depth += 1
+    return root
+
+
+def follow_roots(scene):
+    """Followable instance roots of the current bake (sorted by cast, copy)."""
+    s = _settings(scene)
+    coll = getattr(s, "output_collection", None) if s is not None else None
+    if coll is None:
+        return []
+    roots = [obj for obj in coll.all_objects if is_follow_root(obj)]
+
+    def key(obj):
+        try:
+            idx = int(obj.get("pb_sim_instance_idx", 0) or 0)
+        except (TypeError, ValueError):
+            idx = 0
+        return (int(_sim_tag(obj) or 0), idx, obj.name)
+    return sorted(roots, key=key)
+
+
+def _follow_entry(scene, name):
+    """Timeline entry for ``name``, mapping a child object name to its root."""
+    timeline = _timeline(scene)
+    entry = timeline.get(name)
+    if isinstance(entry, dict):
+        return entry
+    root = follow_root(bpy.data.objects.get(name)) if name else None
+    if root is not None and root.name != name:
+        entry = timeline.get(root.name)
+        if isinstance(entry, dict):
+            return entry
+    return None
+
+
+def follow_agent_update(self, context):
+    """``update=`` hook for ``follow_agent_name``: map child->root and refresh/clear highlight."""
+    scene = getattr(context, "scene", None) if context is not None else None
+    if scene is None:
+        scene = getattr(self, "id_data", None)
+    name = getattr(self, "follow_agent_name", "") or ""
+    if name:
+        obj = bpy.data.objects.get(name)
+        root = follow_root(obj) if obj is not None else None
+        if root is not None and root.name != name:
+            self.follow_agent_name = root.name
+            return
+    if scene is None:
+        return
+    try:
+        highlight_followed_node(scene, scene.frame_current)
+    except Exception:
+        pass
 
 
 def followed_node_id(scene, frame):
@@ -1602,7 +2317,7 @@ def followed_node_id(scene, frame):
     s = _settings(scene)
     if s is None or not s.follow_agent_name:
         return 0, ""
-    entry = _timeline(scene).get(s.follow_agent_name)
+    entry = _follow_entry(scene, s.follow_agent_name)
     if not isinstance(entry, dict):
         return 0, ""
     cast_uid = int(entry.get("cast_uid", 0) or 0)
@@ -1625,17 +2340,30 @@ def followed_node_id(scene, frame):
 
 
 def highlight_followed_node(scene, frame):
-    """Light up the followed agent's active node in its brain tree."""
+    """Light up the followed agent's active node in its brain tree.
+
+    With no followed agent every previous highlight is cleared. Does nothing
+    while a render job runs (no ID writes during render).
+    """
     s = _settings(scene)
     if s is None:
         return
+    try:
+        if bpy.app.is_job_running('RENDER'):
+            return
+    except Exception:
+        pass
     cast_uid, node_id = followed_node_id(scene, frame)
-    changed = False
+    tree_to_uid = {}
     for item in s.cast:
-        tree = item.brain
-        if tree is None:
+        if item.brain is not None:
+            tree_to_uid[item.brain.name] = int(item.uid)
+    changed = False
+    for tree in bpy.data.node_groups:
+        if tree.bl_idname != TREE_TYPE:
             continue
-        want = node_id if item.uid == cast_uid else ""
+        uid = tree_to_uid.get(tree.name, 0)
+        want = node_id if (cast_uid and uid == cast_uid) else ""
         if tree.get(KEY_FOLLOW, "") != want:
             tree[KEY_FOLLOW] = want
             apply_node_colors(tree)
@@ -1648,7 +2376,7 @@ def events(scene):
     s = _settings(scene)
     if s is None or not s.event_log_json:
         return []
-    data = _json(s.event_log_json, [])
+    data = _json_cached(s.event_log_json, [])
     if isinstance(data, dict):
         data = data.get("events", [])
     return [e for e in data if isinstance(e, dict)] if isinstance(data, list) else []
@@ -1707,10 +2435,21 @@ class PB_MT_brain_agent_select(Menu):
         if s is None or not len(s.cast):
             layout.label(text="No agents yet")
             return
+        derived = False
         for item in s.cast:
+            if getattr(item, "is_derived_product", False):
+                # Reaction products are passive: bake discards any brain.
+                row = layout.row()
+                row.enabled = False
+                row.label(text=f"{item.name} (reaction product)", icon='EXPERIMENTAL')
+                derived = True
+                continue
             text = item.name if item.brain is not None else f"{item.name} (diffuse only)"
             layout.operator("pb_sim.edit_brain", text=text,
-                            icon='NODETREE' if item.brain is not None else 'FORCE_BROWNIAN').cast_uid = item.uid
+                            icon='NODETREE' if item.brain is not None else 'FORCE_TURBULENCE').cast_uid = item.uid
+        if derived:
+            layout.separator()
+            layout.label(text="Reaction products have no brain: they drift passively", icon='INFO')
 
 
 def _draw_header(self, context):
@@ -1727,16 +2466,16 @@ def _draw_header(self, context):
     layout.menu("PB_MT_brain_agent_select",
                 text=cast.name if cast is not None else "Choose Agent", icon='COMMUNITY')
     if cast is not None:
-        try:
-            problems = validate_brain_tree(scene, cast)
-        except Exception as exc:
-            problems = [str(exc)]
-        sub = layout.row()
-        if problems:
-            sub.alert = True
-            sub.label(text=f"{len(problems)} problem{'s' if len(problems) != 1 else ''}", icon='ERROR')
+        if getattr(cast, "is_derived_product", False):
+            layout.label(text="Reaction product (passive, no brain)", icon='EXPERIMENTAL')
         else:
-            sub.label(text="Ready", icon='CHECKMARK')
+            problems = cached_validation(scene, cast)
+            sub = layout.row()
+            if problems:
+                sub.alert = True
+                sub.label(text=f"{len(problems)} problem{'s' if len(problems) != 1 else ''}", icon='ERROR')
+            else:
+                sub.label(text="Ready", icon='CHECKMARK')
     evs = events(scene)
     if evs:
         index = min(max(s.active_event_index, 0), len(evs) - 1)
@@ -1745,6 +2484,15 @@ def _draw_header(self, context):
         row.label(text=event_text(evs[index])[:90])
         row.operator("pb_sim.event_nav", text="Next Event", icon='TRIA_RIGHT').direction = 'NEXT'
     layout.separator()
+    stale = bake_stale_state(scene)
+    if stale == STALE_STALE:
+        warn = layout.row()
+        warn.alert = True
+        warn.label(text="Bake out of date", icon='ERROR')
+    elif stale == STALE_UNKNOWN:
+        warn = layout.row()
+        warn.alert = True
+        warn.label(text="Bake state unknown", icon='QUESTION')
     row = layout.row(align=True)
     row.operator("pb_sim.simulate", text="Simulate", icon='PLAY')
     row.operator("pb_sim.return_to_pb_workspace", text="Protein Blender", icon='LOOP_BACK')
@@ -1771,13 +2519,22 @@ class PB_PT_brain_inspector(Panel):
             layout.label(text="Open a brain from the agent menu", icon='INFO')
             return
 
+        # Reaction products are passive: they never run a brain.
+        if getattr(cast, "is_derived_product", False):
+            box = layout.box()
+            box.label(text=f"{cast.name} is a reaction product", icon='EXPERIMENTAL')
+            box.label(text="Products have no brain: they drift passively")
+            return
+
         # Problems
-        problems = validate_brain_tree(scene, cast)
+        problems = cached_validation(scene, cast)
         if problems:
             box = layout.box()
             box.alert = True
             for text in problems[:8]:
-                box.label(text=text.split(": ", 1)[-1], icon='ERROR')
+                box.label(text=text, icon='ERROR')
+            if len(problems) > 8:
+                box.label(text=f"\u2026and {len(problems) - 8} more")
 
         # Test on Puppet
         box = layout.box()
@@ -1809,7 +2566,7 @@ class PB_PT_brain_inspector(Panel):
             op = row.operator("pb_sim.test_on_puppet", text="Stop", icon='CANCEL')
             op.action = 'STOP'
             op.cast_uid = cast.uid
-            log = _json(s.test_puppet_log_json, [])
+            log = _json_cached(s.test_puppet_log_json, [])
             if isinstance(log, list) and log:
                 col = box.column(align=True)
                 col.scale_y = 0.8
@@ -1820,10 +2577,15 @@ class PB_PT_brain_inspector(Panel):
         if s.output_collection is not None or s.event_log_json:
             box = layout.box()
             box.label(text="Follow Agent", icon='HIDE_OFF')
+            row = box.row(align=True)
+            op = row.operator("pb_sim.follow_agent",
+                              text=s.follow_agent_name or "Choose a copy\u2026", icon='VIEWZOOM')
+            op.action = 'PICK'
+            if s.follow_agent_name:
+                row.operator("pb_sim.follow_agent", text="", icon='X').action = 'CLEAR'
             if s.output_collection is not None:
-                box.prop_search(s, "follow_agent_name", s.output_collection, "all_objects", text="")
-            else:
-                box.prop(s, "follow_agent_name", text="")
+                box.operator("pb_sim.follow_agent", text="Follow Selected Copy",
+                             icon='EYEDROPPER').action = 'SELECTED'
             evs = events(scene)
             if evs:
                 index = min(max(s.active_event_index, 0), len(evs) - 1)
@@ -1855,24 +2617,107 @@ class PB_PT_brain_inspector(Panel):
             op.pose_uid = pose.uid
 
 
+def _follow_agent_items(self, context):
+    scene = _scene(context)
+    s = _settings(scene)
+    names = {}
+    if s is not None:
+        names = {int(item.uid): item.name for item in s.cast}
+    items = [("NONE", "Nobody", "Stop following", 'X', 0)]
+    for obj in follow_roots(scene):
+        cast_name = names.get(int(_sim_tag(obj) or 0), "?")
+        items.append((obj.name, obj.name, f"Simulated copy of {cast_name}",
+                      'OUTLINER_OB_EMPTY', len(items)))
+    return _cache(("follow",), items)
+
+
+class PB_OT_brain_follow_agent(Operator):
+    """Choose the simulated copy whose active brain node lights up while scrubbing"""
+
+    bl_idname = "pb_sim.follow_agent"
+    bl_label = "Follow Agent"
+    bl_options = {'REGISTER', 'UNDO'}
+    bl_property = "agent"
+
+    action: EnumProperty(
+        name="Action",
+        items=[
+            ('PICK', "Pick", "Search the simulated copies"),
+            ('SELECTED', "Selected", "Follow the copy owning the active object"),
+            ('CLEAR', "Clear", "Stop following and clear the highlight"),
+        ],
+        default='PICK')
+    agent: EnumProperty(name="Agent", items=_follow_agent_items)
+
+    def invoke(self, context, event):
+        if self.action == 'PICK':
+            context.window_manager.invoke_search_popup(self)
+            return {'RUNNING_MODAL'}
+        return self.execute(context)
+
+    def execute(self, context):
+        scene = context.scene
+        s = _settings(scene)
+        if s is None:
+            return {'CANCELLED'}
+        name = ""
+        if self.action == 'SELECTED':
+            root = follow_root(getattr(context, "active_object", None))
+            if root is None:
+                self.report({'WARNING'}, "Select a simulated copy (or any part of one) first")
+                return {'CANCELLED'}
+            name = root.name
+        elif self.action == 'PICK':
+            choice = self.agent
+            if choice and choice != "NONE":
+                root = follow_root(bpy.data.objects.get(choice))
+                if root is None:
+                    self.report({'WARNING'}, f"'{choice}' is not a simulated copy")
+                    return {'CANCELLED'}
+                name = root.name
+        s.follow_agent_name = name
+        highlight_followed_node(scene, scene.frame_current)
+        tag_brain_redraw()
+        return {'FINISHED'}
+
+
 CLASSES = (
     PBFlowSocket,
     PBBrainTree,
     *NODE_CLASSES,
     PB_MT_brain_agent_select,
+    PB_OT_brain_follow_agent,
     PB_PT_brain_inspector,
 )
 
 
 def register():
-    for cls in CLASSES:
-        bpy.utils.register_class(cls)
+    done = []
+    try:
+        for cls in CLASSES:
+            bpy.utils.register_class(cls)
+            done.append(cls)
+    except Exception:
+        for cls in reversed(done):  # never leave a half-registered module
+            try:
+                bpy.utils.unregister_class(cls)
+            except Exception:
+                pass
+        raise
     if hasattr(bpy.types, "NODE_MT_add"):
         bpy.types.NODE_MT_add.append(_draw_add_menu)
     bpy.types.NODE_HT_header.append(_draw_header)
+    if _bump_generation not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(_bump_generation)
 
 
 def unregister():
+    for handler in list(bpy.app.handlers.depsgraph_update_post):
+        if handler == _bump_generation or getattr(handler, "__name__", "") == "_bump_generation":
+            try:
+                bpy.app.handlers.depsgraph_update_post.remove(handler)
+            except ValueError:
+                pass
     try:
         bpy.types.NODE_HT_header.remove(_draw_header)
     except Exception:
@@ -1887,3 +2732,5 @@ def unregister():
             bpy.utils.unregister_class(cls)
     _ENUM_CACHE.clear()
     _PENDING_FIX.clear()
+    _JSON_CACHE.clear()
+    _MEMO_CACHE.clear()

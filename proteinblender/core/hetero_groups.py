@@ -172,6 +172,18 @@ def _free_nucleotides(array) -> np.ndarray:
         return np.flatnonzero(nucleic & (array.atom_name == name))
 
     p_atoms, o3_atoms = of("P"), of("O3'")
+    chain_ids = array.chain_id
+
+    def strand_neighbour_p(here):
+        """Phosphorus atoms of the residues just before and after ``here``'s
+        in the same chain: a phosphorus-only trace links only along its own
+        strand, never to another strand that passes within reach."""
+        if not len(here) or not len(p_atoms):
+            return p_atoms[:0]
+        res = residue[here[0]]
+        keep = ((np.abs(residue[p_atoms] - res) == 1)
+                & (chain_ids[p_atoms] == chain_ids[here[0]]))
+        return p_atoms[keep]
 
     def near(here, others, cutoff):
         """Whether an atom of *others* in another residue is within *cutoff*."""
@@ -191,7 +203,7 @@ def _free_nucleotides(array) -> np.ndarray:
         o3 = atoms[array.atom_name[atoms] == "O3'"]
         linked = near(p, o3_atoms, _O3_P_LINK) or near(o3, p_atoms, _O3_P_LINK)
         if not linked and stop - start == 1:
-            linked = near(p, p_atoms, _P_P_LINK)
+            linked = near(p, strand_neighbour_p(p), _P_P_LINK)
         free[start:stop] = not linked
     return free
 

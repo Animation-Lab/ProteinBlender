@@ -104,6 +104,24 @@ def _resolve_morphset_display_objects(scene, root_obj) -> List[bpy.types.Object]
     return resolved
 
 
+def _anchor_puppet(scene, puppet_ids: Sequence[str]):
+    """``(puppet id, controller)`` of the anchor: the FIRST listed puppet
+    that has a controller, else ``(first listed id or "", None)``."""
+    by_id = {
+        it.item_id: it
+        for it in getattr(scene, "outliner_items", ())
+        if it.item_type == "PUPPET"
+    }
+    ordered = list(dict.fromkeys(filter(None, puppet_ids)))
+    for pid in ordered:
+        item = by_id.get(pid)
+        if item and item.controller_object_name:
+            ctrl = bpy.data.objects.get(item.controller_object_name)
+            if ctrl is not None:
+                return pid, ctrl
+    return (ordered[0] if ordered else ""), None
+
+
 def _anchor_rotation(scene, puppet_ids: Sequence[str]) -> Matrix:
     """Orthonormal 3x3 world rotation of the anchor controller.
 
@@ -112,17 +130,9 @@ def _anchor_rotation(scene, puppet_ids: Sequence[str]) -> Matrix:
     ``[EcoRV, DNA]`` store their camera in the same controller's frame. Falls
     back to the next listed puppet that has a controller.
     """
-    by_id = {
-        it.item_id: it
-        for it in getattr(scene, "outliner_items", ())
-        if it.item_type == "PUPPET"
-    }
-    for pid in dict.fromkeys(filter(None, puppet_ids)):
-        item = by_id.get(pid)
-        if item and item.controller_object_name:
-            ctrl = bpy.data.objects.get(item.controller_object_name)
-            if ctrl is not None:
-                return ctrl.matrix_world.to_quaternion().to_matrix()
+    _pid, ctrl = _anchor_puppet(scene, puppet_ids)
+    if ctrl is not None:
+        return ctrl.matrix_world.to_quaternion().to_matrix()
     return Matrix.Identity(3)
 
 
@@ -1240,6 +1250,84 @@ def _create_packed_thumbnail_image(uid: str, pixels_hwc4: np.ndarray) -> bpy.typ
         raise
 
 
+#: ID property on a ScenePose naming the puppet whose controller frame its
+#: ``thumbnail_view`` is stored in. Poses saved before it existed stored the
+#: view in the frame of their lexically first puppet id.
+THUMBNAIL_VIEW_ANCHOR_PROP = "pb_thumbnail_view_anchor"
+
+
+def _pose_ids(pose) -> List[str]:
+    return [pid for pid in (getattr(pose, "puppet_ids", "") or "").split(",") if pid]
+
+
+def thumbnail_view_anchor(pose) -> str:
+    """The puppet whose controller frame ``pose.thumbnail_view`` is in: the
+    recorded one, else (a legacy pose) its lexically first puppet id."""
+    try:
+        recorded = pose.get(THUMBNAIL_VIEW_ANCHOR_PROP)
+    except (AttributeError, TypeError):
+        recorded = getattr(pose, THUMBNAIL_VIEW_ANCHOR_PROP, None)
+    if recorded:
+        return str(recorded)
+    ids = sorted(set(_pose_ids(pose)))
+    return ids[0] if ids else ""
+
+
+def _record_view_anchor(pose, anchor: str) -> None:
+    try:
+        pose[THUMBNAIL_VIEW_ANCHOR_PROP] = anchor or ""
+    except (AttributeError, TypeError):
+        try:
+            setattr(pose, THUMBNAIL_VIEW_ANCHOR_PROP, anchor or "")
+        except (AttributeError, TypeError):
+            pass
+
+
+def _has_recorded_anchor(pose) -> bool:
+    try:
+        return bool(pose.get(THUMBNAIL_VIEW_ANCHOR_PROP))
+    except (AttributeError, TypeError):
+        return bool(getattr(pose, THUMBNAIL_VIEW_ANCHOR_PROP, ""))
+
+
+def migrate_thumbnail_view(scene, pose) -> bool:
+    """Move a legacy pose's saved view into its current anchor's frame, once.
+
+    Legacy poses stored ``thumbnail_view`` relative to their lexically first
+    puppet's controller; thumbnails are now framed relative to the FIRST
+    listed puppet. Where the two differ, the view is re-expressed in the new
+    anchor's frame (same world view as the old anchor gives it now), or
+    dropped when either controller is gone, so a refresh does not silently
+    turn the picture. Records the anchor either way. Returns whether the
+    view changed.
+    """
+    if not getattr(pose, "has_thumbnail_view", False) or _has_recorded_anchor(pose):
+        return False
+    ids = _pose_ids(pose)
+    legacy = thumbnail_view_anchor(pose)
+    anchor, anchor_ctrl = _anchor_puppet(scene, ids)
+    if not anchor or anchor == legacy:
+        _record_view_anchor(pose, anchor or legacy)
+        return False
+    _legacy_pid, legacy_ctrl = _anchor_puppet(scene, [legacy])
+    if legacy_ctrl is None or anchor_ctrl is None:
+        pose.has_thumbnail_view = False
+        _record_view_anchor(pose, anchor)
+        return True
+    q_old = Quaternion(tuple(pose.thumbnail_view))
+    if q_old.magnitude < 1e-9:
+        pose.has_thumbnail_view = False
+        _record_view_anchor(pose, anchor)
+        return True
+    q_old.normalize()
+    r_legacy = legacy_ctrl.matrix_world.to_quaternion()
+    r_anchor = anchor_ctrl.matrix_world.to_quaternion()
+    q_new = (r_anchor.inverted() @ r_legacy @ q_old).normalized()
+    pose.thumbnail_view = (q_new.w, q_new.x, q_new.y, q_new.z)
+    _record_view_anchor(pose, anchor)
+    return True
+
+
 def _find_reference_view(scene, pose, puppet_ids: Sequence[str]) -> Optional[Tuple[float, float, float, float]]:
     """Return a controller-local view quaternion from ``pose`` or a sibling pose.
 
@@ -1247,8 +1335,11 @@ def _find_reference_view(scene, pose, puppet_ids: Sequence[str]) -> Optional[Tup
     sibling with the same ANCHOR (first) puppet, so the enzyme faces the camera
     the same way in its free poses and in its complexes with a partner. The
     view is stored relative to the anchor's controller, so a sibling anchored
-    on another puppet never lends its view.
+    on another puppet never lends its view. Legacy views (stored in their
+    lexically first puppet's frame) are migrated first
+    (:func:`migrate_thumbnail_view`).
     """
+    migrate_thumbnail_view(scene, pose)
     if getattr(pose, "has_thumbnail_view", False):
         return tuple(pose.thumbnail_view)
     ordered = [pid for pid in puppet_ids if pid]
@@ -1262,10 +1353,13 @@ def _find_reference_view(scene, pose, puppet_ids: Sequence[str]) -> Optional[Tup
             continue
         if not getattr(other, "has_thumbnail_view", False):
             continue
+        migrate_thumbnail_view(scene, other)
+        if not getattr(other, "has_thumbnail_view", False):
+            continue
         other_ids = [pid for pid in (other.puppet_ids or "").split(",") if pid]
         # The view is stored in the anchor's frame, so only a sibling with
         # the same anchor shares it.
-        if not other_ids or other_ids[0] != anchor:
+        if not other_ids or other_ids[0] != anchor or thumbnail_view_anchor(other) != anchor:
             continue
         if tuple(sorted(set(other_ids))) == target_key:
             return tuple(other.thumbnail_view)
@@ -1290,6 +1384,7 @@ def capture_pose_thumbnail(context, pose, resolution: int = THUMBNAIL_RESOLUTION
         return False
 
     ref_view = _find_reference_view(context.scene, pose, puppet_ids)
+    view_anchor, _ctrl = _anchor_puppet(context.scene, puppet_ids)
     try:
         raw_rgba, local_view = render_pose_thumbnail_rgba(
             context, puppet_ids, reference_view=ref_view, resolution=resolution)
@@ -1304,6 +1399,7 @@ def capture_pose_thumbnail(context, pose, resolution: int = THUMBNAIL_RESOLUTION
     pose.thumbnail = new_img
     pose.thumbnail_view = (local_view.w, local_view.x, local_view.y, local_view.z)
     pose.has_thumbnail_view = True
+    _record_view_anchor(pose, view_anchor)
     pose.thumbnail_stale = False
     pose.preview_path = ""
 

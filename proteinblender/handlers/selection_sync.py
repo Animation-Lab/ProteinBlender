@@ -25,6 +25,7 @@ _subscribed_objects = set()  # Track which objects we've subscribed to
 
 # Viewport -> outliner polling (the reliable path)
 _POLL_INTERVAL = 0.2  # seconds
+_DOCK_POLL_INTERVAL = 0.05  # seconds, while Dock Edit is active (DP2)
 _last_selection_key = None  # cache: (sorted selected names, active name)
 # Controllers we auto-selected because all of a puppet's chains were selected.
 # Tracked so we only auto-deselect those (not ones the user picked directly).
@@ -445,6 +446,39 @@ def update_outliner_selection_display(context):
             area.tag_redraw()
 
 
+def _dock_edit_active(scene):
+    """True while the scene is in transactional Dock Edit Mode."""
+    return bool(getattr(getattr(scene, "pb_dock_edit", None), "active", False))
+
+
+def _redirect_dock_selection():
+    """Let Dock Edit map a viewport pick onto its logical controller/member.
+
+    Lazily imported and fully guarded: ``docking.redirect_selection`` may not
+    exist yet (older builds) or may fail - neither may break selection sync.
+    Returns True when the redirect ran (the selection may have changed).
+    """
+    try:
+        from ..agent_sim import docking
+    except Exception:
+        return False
+    redirect = getattr(docking, "redirect_selection", None)
+    if redirect is None:
+        return False
+    try:
+        redirect(bpy.context)
+        return True
+    except Exception as e:
+        print(f"[ProteinBlender] dock selection redirect failed: {e}")
+        return False
+
+
+def _selection_key(view_layer):
+    selected = tuple(sorted(o.name for o in view_layer.objects if o.select_get()))
+    active = view_layer.objects.active
+    return (selected, active.name if active else None)
+
+
 def _selection_poll():
     """Mirror the viewport selection into the outliner checkboxes.
 
@@ -452,25 +486,36 @@ def _selection_poll():
     event (see module docstring). Cheap when nothing changed: build a key from
     the selected-object names + active object and compare to the last one; only
     do real work on an actual change.
+
+    While Dock Edit is active the poll runs every 0.05 s and routes each
+    selection change through ``docking.redirect_selection`` first, so a click
+    on a protected member is mapped to its controller before G / R starts.
     """
     global _last_selection_key, _update_pending
+    interval = _POLL_INTERVAL
     try:
+        scene = getattr(bpy.context, "scene", None)
+        dock_active = _dock_edit_active(scene)
+        if dock_active:
+            interval = _DOCK_POLL_INTERVAL
         if _update_in_progress or _update_pending:
-            return _POLL_INTERVAL
+            return interval
         view_layer = getattr(bpy.context, "view_layer", None)
         if view_layer is None:
-            return _POLL_INTERVAL
-        selected = tuple(sorted(o.name for o in view_layer.objects if o.select_get()))
-        active = view_layer.objects.active
-        key = (selected, active.name if active else None)
+            return interval
+        key = _selection_key(view_layer)
         if key != _last_selection_key:
+            if dock_active and _redirect_dock_selection():
+                # The redirect may have replaced the selection; remember the
+                # result so the next tick does not treat it as a new pick.
+                key = _selection_key(view_layer)
             _last_selection_key = key
             update_outliner_from_blender_selection()
     except Exception as e:
         # Don't let a transient error kill the timer (returning the interval
         # keeps it alive), but surface it so sync failures aren't silent.
         print(f"[ProteinBlender] selection poll error: {e}")
-    return _POLL_INTERVAL  # reschedule
+    return interval  # reschedule
 
 
 @persistent
@@ -507,6 +552,15 @@ def register():
     if on_load_post not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(on_load_post)
 
+    # The molecular undo signature must be taken in undo_pre / redo_pre, or
+    # the Brain Editor undo fast path never has a "before" state to compare
+    # (it then safely falls back to a full resync). Idempotent.
+    try:
+        from ..utils import scene_manager
+        scene_manager.register_undo_pre_handlers()
+    except Exception as e:
+        print(f"[ProteinBlender] could not register undo_pre handlers: {e}")
+
 
 def unregister():
     """Unregister all selection sync handlers."""
@@ -520,3 +574,9 @@ def unregister():
     # Remove load handler
     if on_load_post in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(on_load_post)
+
+    try:
+        from ..utils import scene_manager
+        scene_manager.unregister_undo_pre_handlers()
+    except Exception as e:
+        print(f"[ProteinBlender] could not unregister undo_pre handlers: {e}")

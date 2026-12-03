@@ -68,7 +68,7 @@ def _make_uniform(s, scene):
     previous = None
     box = s.box
     if box is not None:
-        previous = tuple(abs(v) * NM_PER_SCALE for v in box.scale)
+        previous = tuple(box_world_size_nm(box))
     value = size[0]
     if previous is not None:
         diffs = [abs(size[i] - previous[i]) for i in range(3)]
@@ -100,6 +100,25 @@ def _dock_param_update(prop_name):
         except Exception as exc:  # never let a live preview break the UI
             print(f"ProteinBlender: dock preview update failed: {exc}")
     return update
+
+
+def _follow_agent_update(self, context):
+    if _SYNCING["active"]:
+        return
+    try:
+        from . import brain_tree
+    except Exception:
+        return
+    fn = getattr(brain_tree, "follow_agent_update", None)
+    if fn is None:
+        return
+    _SYNCING["active"] = True
+    try:
+        fn(self, context)
+    except Exception as exc:
+        print(f"ProteinBlender: follow agent update failed: {exc}")
+    finally:
+        _SYNCING["active"] = False
 
 
 def _scene_of(struct):
@@ -178,6 +197,46 @@ class PB_DockEditState(PropertyGroup):
     live_clashes: IntProperty(default=0)
     live_passes: BoolProperty(default=False)
     live_status: StringProperty(default="")
+    # -- Persistent transaction journal (undo / reload safe) ----------------
+    # Everything Dock Edit needs to roll back on Cancel, after an exception,
+    # after Ctrl+Z or after reopening the file lives here, never in Python
+    # module globals (which neither undo nor save/reload track).
+    worst_case_backup_json: StringProperty(
+        default="",
+        description="Partner transforms before Preview Worst Case moved them")
+    created_pose_uid: StringProperty(
+        default="",
+        description="Pose created by entering Dock Edit (removed again on Cancel)")
+    prev_node_pose_uid: StringProperty(
+        default="",
+        description="The edited node's dock pose UID before Dock Edit started")
+    prev_node_partner_slot: StringProperty(
+        default="",
+        description="The edited node's partner slot before Dock Edit started")
+    prev_tree_name: StringProperty(
+        default="", description="Brain tree holding the node being edited")
+    prev_node_name: StringProperty(
+        default="", description="Name of the node being edited")
+    prev_selection_json: StringProperty(
+        default="", description="Selection and active object before Dock Edit")
+    prev_view_layer_name: StringProperty(
+        default="", description="View layer Dock Edit was entered from")
+    prev_gizmo_move: BoolProperty(
+        default=False, description="Viewport Move gizmo state before Dock Edit")
+    prev_gizmo_rotate: BoolProperty(
+        default=False, description="Viewport Rotate gizmo state before Dock Edit")
+    pose_backup_json: StringProperty(
+        default="",
+        description="Library pose contents before Dock Edit overwrote them")
+    f2f_anchor_local_json: StringProperty(
+        default="",
+        description="Face to Face pick on the anchor (anchor-local point + normal)")
+    f2f_partner_local_json: StringProperty(
+        default="",
+        description="Face to Face pick on the partner (partner-local point + normal)")
+    f2f_base_partner_json: StringProperty(
+        default="",
+        description="Partner matrix Twist / Gap are measured from (absolute, not incremental)")
 
 
 class PB_AgentSimSettings(PropertyGroup):
@@ -233,7 +292,8 @@ class PB_AgentSimSettings(PropertyGroup):
     follow_agent_name: StringProperty(
         name="Follow Agent",
         description="Simulated copy whose active brain node lights up while scrubbing",
-        default="")
+        default="",
+        update=_follow_agent_update)
     active_event_index: IntProperty(default=0)
     warnings_json: StringProperty(default="")
     placement_summary: StringProperty(default="")
@@ -242,6 +302,10 @@ class PB_AgentSimSettings(PropertyGroup):
     test_puppet_node_id: StringProperty(default="")
     test_puppet_cast_uid: IntProperty(default=0)
     test_puppet_log_json: StringProperty(default="")
+    outliner_expanded: BoolProperty(
+        name="Show Simulation in Outliner",
+        description="Expand the Simulation row in the PB Outliner",
+        default=True)
 
 
 # ---------------------------------------------------------------------------
@@ -276,18 +340,71 @@ def cast_by_uid(scene, uid):
     return None
 
 
-def sync_box_from_props(scene):
-    """Write ``box_size_nm`` onto the box empty (scale = size / 20)."""
+_MIN_SCALE = 1e-6
+
+
+def _parent_axis_factors(box):
+    """How much the parent chain stretches each local box axis.
+
+    ``world_axis_len[i] = |local_scale[i]| * factor[i]``. Derived from the
+    evaluated ``matrix_world`` divided by the box's own local scale, so it
+    folds in parent scale, ``matrix_parent_inverse`` and (approximately)
+    shear. An unparented box always yields ``(1, 1, 1)``.
+    """
+    if getattr(box, "parent", None) is None:
+        return [1.0, 1.0, 1.0]
+    try:
+        mw = box.matrix_world
+        factors = []
+        for i in range(3):
+            local = abs(box.scale[i])
+            axis_len = mw.col[i].to_3d().length
+            if local > _MIN_SCALE and axis_len > 1e-12:
+                factors.append(axis_len / local)
+            else:
+                factors.append(1.0)
+        return factors
+    except Exception:
+        return [1.0, 1.0, 1.0]
+
+
+def box_world_size_nm(box):
+    """Box edge lengths (nm) along its own axes, measured in world space.
+
+    Uses the world-space axis lengths of ``matrix_world`` so a parented,
+    scaled box reports the size that is actually drawn (Codex P0-19).
+    """
+    if box is None:
+        return None
+    display = 1.0
+    if box.type == 'EMPTY':
+        display = abs(box.empty_display_size) or 1.0
+    factors = _parent_axis_factors(box)
+    return [abs(box.scale[i]) * factors[i] * display * NM_PER_SCALE for i in range(3)]
+
+
+def sync_box_from_props(scene, factors=None):
+    """Write ``box_size_nm`` onto the box empty.
+
+    Local scale = world target / parent stretch, so a box parented to a
+    scaled object still spans exactly ``box_size_nm`` in world space.
+    """
     s = settings(scene)
     box = s.box
     if box is None:
         return
+    if factors is None:
+        factors = _parent_axis_factors(box)
     if box.type == 'EMPTY':
         if box.empty_display_type != 'CUBE':
             box.empty_display_type = 'CUBE'
         if abs(box.empty_display_size - 1.0) > 1e-9:
             box.empty_display_size = 1.0
-    target = [max(1e-6, v / NM_PER_SCALE) for v in s.box_size_nm]
+    target = []
+    for i in range(3):
+        factor = factors[i] if factors[i] > _MIN_SCALE else 1.0
+        value = (s.box_size_nm[i] / NM_PER_SCALE) / factor
+        target.append(min(1e6, max(_MIN_SCALE, value)))
     if any(abs(abs(box.scale[i]) - target[i]) > 1e-7 for i in range(3)):
         _SYNCING["active"] = True
         try:
@@ -306,6 +423,11 @@ def sync_props_from_box(scene):
     box = s.box
     if box is None:
         return
+    # Measure in world space BEFORE folding the display size into the scale:
+    # matrix_world is only re-evaluated by the next depsgraph update, so
+    # measuring afterwards would divide a new scale by a stale matrix.
+    world = box_world_size_nm(box) or [abs(v) * NM_PER_SCALE for v in box.scale]
+    factors = _parent_axis_factors(box)
     if box.type == 'EMPTY' and abs(box.empty_display_size - 1.0) > 1e-9:
         factor = box.empty_display_size
         _SYNCING["active"] = True
@@ -314,7 +436,8 @@ def sync_props_from_box(scene):
             box.scale = [v * factor for v in box.scale]
         finally:
             _SYNCING["active"] = False
-    size = [min(500.0, max(2.0, abs(v) * NM_PER_SCALE)) for v in box.scale]
+    size = [min(500.0, max(2.0, v)) for v in world]
+    clamped = any(abs(size[i] - world[i]) > 1e-5 for i in range(3))
     if s.box_uniform and any(abs(size[i] - size[0]) > 1e-6 for i in range(3)):
         current = tuple(s.box_size_nm)
         diffs = [abs(size[i] - current[i]) for i in range(3)]
@@ -326,13 +449,29 @@ def sync_props_from_box(scene):
             s.box_size_nm = size
         finally:
             _SYNCING["active"] = False
-    if s.box_uniform:
-        sync_box_from_props(scene)
+    if s.box_uniform or clamped:
+        # Write the (uniform / clamped) size back so the drawn box is exactly
+        # the box the simulation will use.
+        sync_box_from_props(scene, factors=factors)
+
+
+def _is_box_or_ancestor(obj, box):
+    cur = box
+    seen = set()
+    while cur is not None:
+        ptr = cur.as_pointer()
+        if ptr in seen:
+            break
+        seen.add(ptr)
+        if obj == cur:
+            return True
+        cur = getattr(cur, "parent", None)
+    return False
 
 
 @persistent
 def _depsgraph_box_sync(scene, depsgraph=None):
-    """Keep the nm fields in step when the user scales the box with S."""
+    """Keep the nm fields in step when the user scales the box (or its parent)."""
     if _SYNCING["active"]:
         return
     try:
@@ -346,12 +485,12 @@ def _depsgraph_box_sync(scene, depsgraph=None):
         touched = False
         for update in depsgraph.updates:
             uid = update.id
-            if isinstance(uid, bpy.types.Object) and uid.original == box and update.is_updated_transform:
+            if isinstance(uid, bpy.types.Object) and update.is_updated_transform and _is_box_or_ancestor(uid.original, box):
                 touched = True
                 break
         if not touched:
             return
-    size = [abs(v) * NM_PER_SCALE for v in box.scale]
+    size = box_world_size_nm(box) or [abs(v) * NM_PER_SCALE for v in box.scale]
     if (all(abs(size[i] - s.box_size_nm[i]) < 1e-4 for i in range(3))
             and abs(box.empty_display_size - 1.0) < 1e-9):
         return

@@ -37,8 +37,12 @@ CANONICAL_TYPES = ['DOPESHEET_EDITOR', 'NODE_EDITOR', 'PROPERTIES', 'VIEW_3D']
 TICK = 0.02          # seconds between build steps
 MAX_TICKS = 120      # give up rather than spin forever
 
-# One build at a time. Holds only names / indices, never RNA handles.
-_BUILD = {}
+CLOSE_WAIT_TICKS = 8  # UI ticks to wait for an area_close to take effect
+
+# Pending builds keyed by ``window.as_pointer()`` - a second open in another
+# window never abandons the first build, and windows are never recovered by
+# a (mutable) list index. Holds only plain values, never RNA handles.
+_BUILDS = {}
 
 
 def _brain_tree_type():
@@ -46,13 +50,22 @@ def _brain_tree_type():
     return TREE_TYPE
 
 
-def _window_index(context):
+def _context_window(context):
     wm = context.window_manager
     window = getattr(context, "window", None)
-    for i, w in enumerate(wm.windows):
-        if window is not None and w == window:
-            return i
-    return 0 if len(wm.windows) else -1
+    if window is not None:
+        for w in wm.windows:
+            if w == window:
+                return w
+    return wm.windows[0] if len(wm.windows) else None
+
+
+def _window_by_pointer(pointer):
+    wm = bpy.context.window_manager
+    for w in wm.windows:
+        if w.as_pointer() == pointer:
+            return w
+    return None
 
 
 def _resolve(state):
@@ -61,11 +74,9 @@ def _resolve(state):
     status is 'OK', 'WAIT' (the workspace switch has not been applied by the
     event loop yet) or 'GONE' (window closed / user switched away).
     """
-    wm = bpy.context.window_manager
-    idx = state.get("window", 0)
-    if idx < 0 or idx >= len(wm.windows):
+    window = _window_by_pointer(state.get("window_ptr", 0))
+    if window is None:
         return None, None, 'GONE'
-    window = wm.windows[idx]
     if window.workspace is None or window.workspace.name != WORKSPACE_NAME:
         # A workspace switch is applied on the next event-loop pass.
         return None, None, ('WAIT' if state.get("ticks", 0) < 15 else 'GONE')
@@ -76,8 +87,23 @@ def _sized(screen):
     return all(area.width > 1 and area.height > 1 for area in screen.areas)
 
 
-def is_agent_brains_canonical(window, screen):
-    """True when ``screen`` holds exactly the four Agent Brains editors."""
+def _is_timeline(area):
+    space = area.spaces.active
+    return (getattr(space, "mode", "") == 'TIMELINE'
+            or getattr(area, "ui_type", "") == 'TIMELINE')
+
+
+def _is_scene_properties(area):
+    return getattr(area.spaces.active, "context", "") == 'SCENE'
+
+
+def is_agent_brains_canonical(window, screen, strict=False):
+    """True when ``screen`` holds exactly the four Agent Brains editors.
+
+    With ``strict`` the Dope Sheet must also be the Timeline and Properties
+    must show Scene Properties - the fast path requires that, because it
+    skips ``_finish_editors``.
+    """
     if window is None or screen is None:
         return False
     areas = list(screen.areas)
@@ -91,6 +117,10 @@ def is_agent_brains_canonical(window, screen):
             space = area.spaces.active
             if getattr(space, "tree_type", "") != tree_type:
                 return False
+        elif strict and area.type == 'DOPESHEET_EDITOR' and not _is_timeline(area):
+            return False
+        elif strict and area.type == 'PROPERTIES' and not _is_scene_properties(area):
+            return False
     return True
 
 
@@ -166,26 +196,43 @@ def _step(state):
 
     if phase == "reduce":
         # Close one non-main area per tick until a single editor remains.
+        # A close may only be applied on a later UI tick, so verify that the
+        # previous close actually took effect before closing again - and
+        # never fall through to splitting a still-populated screen.
+        closing_from = state.get("closing_from")
+        if closing_from is not None:
+            if len(screen.areas) >= closing_from:
+                state["close_wait"] = state.get("close_wait", 0) + 1
+                if state["close_wait"] < CLOSE_WAIT_TICKS:
+                    return False
+                print("ProteinBlender: Agent Brains layout could not close an area; "
+                      "leaving the layout as it is")
+                return True
+            state.pop("closing_from", None)
+            state.pop("close_wait", None)
         if len(screen.areas) <= 1:
             state["phase"] = "split_bottom"
             return False
         keep = _largest(screen, 'VIEW_3D') or _largest(screen)
         target = next((a for a in screen.areas if a != keep), None)
         if target is None:
-            state["phase"] = "split_bottom"
-            return False
+            return True
         before = len(screen.areas)
         with bpy.context.temp_override(**_override(window, screen, target)):
             if not bpy.ops.screen.area_close.poll():
-                state["phase"] = "split_bottom"
-                return False
+                print("ProteinBlender: Agent Brains layout cannot close an area here; "
+                      "leaving the layout as it is")
+                return True
             bpy.ops.screen.area_close()
-        if len(screen.areas) >= before:
-            state["phase"] = "split_bottom"
+        state["closing_from"] = before
+        state["close_wait"] = 0
         return False
 
     if phase == "split_bottom":
         # Single full area -> 89% (top) / 11% (bottom timeline).
+        if len(screen.areas) != 1:
+            state["phase"] = "reduce"
+            return False
         main = _largest(screen)
         _set_type(window, screen, main, 'VIEW_3D')
         _split(window, screen, main, 'HORIZONTAL', BOTTOM_FRACTION)
@@ -242,26 +289,34 @@ def _step(state):
 
 
 def _tick():
-    state = _BUILD
-    if not state:
+    if not _BUILDS:
         return None
-    state["ticks"] = state.get("ticks", 0) + 1
-    try:
-        done = _step(state)
-    except Exception as exc:
-        print(f"ProteinBlender: Agent Brains layout step '{state.get('phase')}' failed: {exc}")
-        done = True
-    if done or state["ticks"] >= MAX_TICKS:
-        _BUILD.clear()
-        return None
-    return TICK
+    for pointer in list(_BUILDS):
+        state = _BUILDS.get(pointer)
+        if state is None:
+            continue
+        state["ticks"] = state.get("ticks", 0) + 1
+        try:
+            done = _step(state)
+        except Exception as exc:
+            print(f"ProteinBlender: Agent Brains layout step '{state.get('phase')}' failed: {exc}")
+            done = True
+        if done or state["ticks"] >= MAX_TICKS:
+            _BUILDS.pop(pointer, None)
+    return TICK if _BUILDS else None
 
 
-def _start_build(window_index, tree_name, phase="check"):
-    _BUILD.clear()
-    _BUILD.update({"window": window_index, "tree": tree_name, "phase": phase, "ticks": 0})
+def _start_build(window, tree_name, phase="check"):
+    """Start (or restart) the build for ``window`` only."""
+    pointer = window.as_pointer()
+    _BUILDS[pointer] = {"window_ptr": pointer, "tree": tree_name, "phase": phase, "ticks": 0}
     if not bpy.app.timers.is_registered(_tick):
         bpy.app.timers.register(_tick, first_interval=TICK)
+
+
+def pending_build_count():
+    """Number of windows with an Agent Brains layout build in flight."""
+    return len(_BUILDS)
 
 
 def open_agent_brains_workspace(context, brain_tree=None):
@@ -273,11 +328,9 @@ def open_agent_brains_workspace(context, brain_tree=None):
     """
     if bpy.app.background:
         return None
-    wm = context.window_manager
-    window_index = _window_index(context)
-    if window_index < 0:
+    window = _context_window(context)
+    if window is None:
         return None
-    window = wm.windows[window_index]
     tree_name = brain_tree.name if brain_tree is not None else ""
 
     workspace = bpy.data.workspaces.get(WORKSPACE_NAME)
@@ -300,12 +353,17 @@ def open_agent_brains_workspace(context, brain_tree=None):
     elif window.workspace != workspace:
         window.workspace = workspace
 
-    # Fast path: already laid out and visible - just show the tree now.
+    # Fast path: already laid out and visible - just show the tree now. Only
+    # when the Dope Sheet really is the Timeline and Properties shows Scene
+    # Properties (the fast path skips _finish_editors), and no build for this
+    # window is still in flight.
     screen = window.screen
-    if window.workspace == workspace and is_agent_brains_canonical(window, screen):
+    if (window.as_pointer() not in _BUILDS
+            and window.workspace == workspace
+            and is_agent_brains_canonical(window, screen, strict=True)):
         _assign_tree(window, screen, tree_name)
         return workspace
-    _start_build(window_index, tree_name)
+    _start_build(window, tree_name)
     return workspace
 
 
@@ -332,8 +390,9 @@ def register():
 
 
 def unregister():
-    _BUILD.clear()
+    _BUILDS.clear()
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     for cls in reversed(CLASSES):
-        bpy.utils.unregister_class(cls)
+        if getattr(cls, "is_registered", False):
+            bpy.utils.unregister_class(cls)
