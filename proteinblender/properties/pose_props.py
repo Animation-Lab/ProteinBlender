@@ -1,8 +1,8 @@
 """Pose properties for scene-level pose management"""
 
 import bpy
-from bpy.props import (StringProperty, IntProperty, BoolProperty, FloatVectorProperty,
-                       CollectionProperty, PointerProperty)
+from bpy.props import (StringProperty, IntProperty, BoolProperty, FloatProperty,
+                       FloatVectorProperty, CollectionProperty, PointerProperty)
 from bpy.types import PropertyGroup
 
 
@@ -45,6 +45,73 @@ class PuppetTransform(PropertyGroup):
         name="Has Color",
         description="Whether this transform includes color data",
         default=False
+    )
+
+    # Stable member identity: "<puppet id>:<outliner item id>" for a member
+    # object, "<puppet id>:controller" for the controller entry. Object names
+    # change when chains are renamed or split; the outliner ids do not.
+    # Older poses have none and are backfilled when looked up.
+    slot_id: StringProperty(
+        name="Slot ID",
+        description="Stable identity of this pose member",
+        default="",
+    )
+
+    # Multi-puppet poses: the first puppet is the anchor, and each partner's
+    # CONTROLLER entry also stores its transform relative to the anchor
+    # controller, so a dock survives moving either protein.
+    anchor_puppet_id: StringProperty(
+        name="Anchor Puppet",
+        description="Puppet whose controller the anchor-relative transform is relative to",
+        default="",
+    )
+    has_anchor_relative: BoolProperty(
+        name="Has Anchor Relative",
+        description="This controller entry stores a transform relative to the anchor controller",
+        default=False,
+    )
+    anchor_relative_location: FloatVectorProperty(
+        name="Anchor Relative Location",
+        size=3,
+    )
+    anchor_relative_rotation: FloatVectorProperty(
+        name="Anchor Relative Rotation",
+        description="Rotation relative to the anchor controller (quaternion, WXYZ)",
+        size=4,
+        default=(1.0, 0.0, 0.0, 0.0),
+    )
+
+    # Dock tolerance, carried by a partner's controller entry in a complex
+    # pose: how far off (offset and full 3D rotation, twist included) the
+    # partner may be and still count as docked.
+    capture_offset_nm: FloatProperty(
+        name="Capture Offset (nm)",
+        description="Largest offset from the docked placement that still docks",
+        default=0.55,
+        min=0.05,
+        max=10.0,
+    )
+    capture_rotation_deg: FloatProperty(
+        name="Capture Rotation (deg)",
+        description="Largest rotation from the docked placement that still docks",
+        default=45.0,
+        min=5.0,
+        max=180.0,
+    )
+    two_fold_symmetry: BoolProperty(
+        name="2-fold Symmetry",
+        description="The partner also docks turned 180 degrees (palindromic DNA)",
+        default=False,
+    )
+    dock_patches_json: StringProperty(
+        name="Dock Patches",
+        description="Cached interface contact patches (JSON)",
+        default="",
+    )
+    baseline_overlap_json: StringProperty(
+        name="Baseline Overlap",
+        description="Cached bead overlap of the docked placement itself (JSON)",
+        default="",
     )
 
 

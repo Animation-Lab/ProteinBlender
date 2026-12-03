@@ -301,3 +301,218 @@ def match_structures(source, target, source_chain='ALL', target_chain='ALL', fit
                    chain_pairs=chain_pairs, fit_pairs=[residues[i] for i in selected],
                    omitted_atoms=[len(p) - len(ia), len(q) - len(ib)])
     return Match(ia, ib, p[ia] * SCALE, (q[ib] @ rotation + translation) * SCALE, summary)
+
+
+# ---------------------------------------------------------------------------
+# Fitting a docked partner from a reference complex
+# ---------------------------------------------------------------------------
+
+#: One-letter codes of the plain nucleotides; anything else in a strand is "N".
+NUCLEOTIDE_CODES = {'A': 'A', 'C': 'C', 'G': 'G', 'U': 'U', 'T': 'T', 'I': 'N', 'N': 'N',
+                    'DA': 'A', 'DC': 'C', 'DG': 'G', 'DT': 'T', 'DU': 'U', 'DI': 'N', 'DN': 'N'}
+WATER = {'HOH', 'WAT', 'DOD', 'H2O', 'SOL', 'TIP', 'TIP3'}
+NUCLEIC_BACKBONE = ("P", "C4'")
+
+
+def _residues(identity):
+    """``{(chain, res, ins): {'key', 'name', 'atoms'}}`` in file order."""
+    residues = {}
+    for i, (chain, res, ins, name, atom) in enumerate(zip(
+            identity.chain, identity.residue, identity.insertion,
+            identity.residue_name, identity.atom_name)):
+        key = (chain, res, ins)
+        residue = residues.setdefault(key, {'key': key, 'name': name, 'atoms': {}})
+        residue['atoms'].setdefault(atom, i)
+    return residues
+
+
+def _is_strand_nucleotide(residue):
+    """A plain nucleotide, or a modified one carrying a backbone phosphorus.
+    A bound GDP/ATP names its phosphates PA, PB...: it is a ligand."""
+    if residue['name'] in AA:
+        return False
+    atoms = residue['atoms']
+    if "C4'" not in atoms or "C1'" not in atoms:
+        return False
+    return residue['name'] in NUCLEOTIDE_CODES or 'P' in atoms
+
+
+def nucleic_chains(identity):
+    """Ordered nucleotide residues per chain, with their backbone atoms.
+
+    ``{chain: [{'key', 'name', 'atoms', 'code', 'p', 'c4', 'c1'}]}``; ``p`` is
+    missing on a 5' residue without a phosphate. Empty when there is no
+    DNA/RNA.
+    """
+    chains = {}
+    for residue in _residues(identity).values():
+        if not _is_strand_nucleotide(residue):
+            continue
+        atoms = residue['atoms']
+        residue['code'] = NUCLEOTIDE_CODES.get(residue['name'], 'N')
+        residue['c4'] = atoms["C4'"]
+        residue['c1'] = atoms["C1'"]
+        if 'P' in atoms:
+            residue['p'] = atoms['P']
+        chains.setdefault(residue['key'][0], []).append(residue)
+    return chains
+
+
+def ligand_groups(identity):
+    """Heavy atoms of each non-polymer residue (ligands and ions, not water).
+
+    ``{(chain, res, ins, residue name): [atom indices]}``.
+    """
+    groups = {}
+    for residue in _residues(identity).values():
+        if residue['name'] in AA or residue['name'] in WATER or _is_strand_nucleotide(residue):
+            continue
+        chain, res, ins = residue['key']
+        heavy = [i for atom, i in residue['atoms'].items()
+                 if str(identity.element[i]).upper() not in ('H', 'D')]
+        if heavy:
+            groups[(chain, res, ins, residue['name'])] = sorted(heavy)
+    return groups
+
+
+def _nucleic_pairs(first, second):
+    """Index pairs of two nucleotide strands, aligned by sequence."""
+    a = ''.join(r['code'] for r in first)
+    b = ''.join(r['code'] for r in second)
+    if a == b:
+        return np.column_stack((np.arange(len(a)), np.arange(len(b))))
+    if len(a) * len(b) > 16_000_000:
+        raise ValueError('These strands are too long to match. Use shorter strands.')
+    from biotite.sequence import Alphabet, GeneralSequence
+    from biotite.sequence.align import SubstitutionMatrix, align_optimal
+    letters = 'ACGTUN'
+    alphabet = Alphabet(list(letters))
+    scores = np.full((len(letters), len(letters)), -4, dtype=np.int32)
+    np.fill_diagonal(scores, 5)
+    t, u, n = letters.index('T'), letters.index('U'), letters.index('N')
+    scores[t, u] = scores[u, t] = 5
+    scores[n, :] = scores[:, n] = 0
+    matrix = SubstitutionMatrix(alphabet, alphabet, scores)
+    alignment = align_optimal(GeneralSequence(alphabet, list(a)), GeneralSequence(alphabet, list(b)),
+                              matrix, gap_penalty=(-10, -1), terminal_penalty=False,
+                              max_number=1)[0]
+    return alignment.trace[np.all(alignment.trace >= 0, axis=1)]
+
+
+@dataclass
+class PartnerFit:
+    """Rigid transform placing a partner as a reference complex has it.
+
+    ``target_coords @ rotation + translation`` (Angstrom, mesh-local) lands on
+    the source (reference complex) coordinates, as :func:`rigid_fit`.
+    """
+    rotation: np.ndarray
+    translation: np.ndarray
+    method: str            # 'PROTEIN_CA' | 'NUCLEIC_BACKBONE' | 'LIGAND_ATOMS' | 'ANCHOR'
+    rmsd: float | None = None
+    matched: int = 0
+
+
+def fit_matrix(rotation, translation):
+    """4x4 (Blender units) taking target mesh-local points to source mesh-local."""
+    matrix = np.eye(4)
+    matrix[:3, :3] = np.asarray(rotation).T
+    matrix[:3, 3] = np.asarray(translation) * SCALE
+    return matrix
+
+
+def _fit(fixed, mobile, method):
+    rotation, translation = rigid_fit(fixed, mobile)
+    rmsd = float(np.sqrt(np.mean(np.sum((mobile @ rotation + translation - fixed) ** 2, axis=1))))
+    return PartnerFit(rotation, translation, method, rmsd, len(fixed))
+
+
+def _protein_points(a, b, source_chain, target_chain):
+    try:
+        ac, bc = protein_chains(a), protein_chains(b)
+    except ValueError:
+        return None
+    if source_chain not in ac or target_chain not in bc:
+        return None
+    pairs, identity = sequence_pair(ac[source_chain], bc[target_chain])
+    if len(pairs) < 3 or identity < .3:
+        return None
+    return ([ac[source_chain][i]['ca'] for i, _ in pairs],
+            [bc[target_chain][j]['ca'] for _, j in pairs])
+
+
+def _nucleic_points(a, b, source_chain, target_chain):
+    an, bn = nucleic_chains(a), nucleic_chains(b)
+    if source_chain not in an or target_chain not in bn:
+        return None
+    ia, ib = [], []
+    for i, j in _nucleic_pairs(an[source_chain], bn[target_chain]):
+        ra, rb = an[source_chain][i], bn[target_chain][j]
+        for atom in ('p', 'c4'):
+            if atom in ra and atom in rb:
+                ia.append(ra[atom])
+                ib.append(rb[atom])
+    return (ia, ib) if len(ia) >= 3 else None
+
+
+def _ligand_points(a, b, source_chain, target_chain):
+    """Heavy atoms matched by name between same-named ligands of two chains."""
+    la, lb = ligand_groups(a), ligand_groups(b)
+    ia, ib = [], []
+    used = set()
+    for key_a, atoms_a in la.items():
+        if key_a[0] != source_chain:
+            continue
+        key_b = next((k for k in lb if k[0] == target_chain and k[3] == key_a[3]
+                      and k not in used), None)
+        if key_b is None:
+            continue
+        used.add(key_b)
+        by_name = {b.atom_name[i]: i for i in lb[key_b]}
+        for i in atoms_a:
+            j = by_name.get(a.atom_name[i])
+            if j is not None and a.element[i] == b.element[j]:
+                ia.append(i)
+                ib.append(j)
+    return (ia, ib) if len(ia) >= 3 else None
+
+
+def fit_partner(a, p, b, q, source_chain, target_chain, anchor_fit=None):
+    """:func:`fit_partner_from_complex` on identities and Angstrom coordinates."""
+    p, q = np.asarray(p, dtype=np.float64), np.asarray(q, dtype=np.float64)
+    for method, finder in (('PROTEIN_CA', _protein_points),
+                           ('NUCLEIC_BACKBONE', _nucleic_points),
+                           ('LIGAND_ATOMS', _ligand_points)):
+        found = finder(a, b, source_chain, target_chain)
+        if found is None:
+            continue
+        ia, ib = found
+        try:
+            return _fit(p[ia], q[ib], method)
+        except ValueError:
+            continue  # collinear or too few: try the next kind
+    if anchor_fit is not None:
+        if isinstance(anchor_fit, PartnerFit):
+            rotation, translation = anchor_fit.rotation, anchor_fit.translation
+        else:
+            rotation, translation = anchor_fit
+        return PartnerFit(np.asarray(rotation, dtype=np.float64),
+                          np.asarray(translation, dtype=np.float64), 'ANCHOR', None, 0)
+    raise ValueError(f'Chain {target_chain or "(blank)"} matches nothing in chain '
+                     f'{source_chain or "(blank)"} of the reference complex, and no '
+                     f'anchor fit was given to carry it along.')
+
+
+def fit_partner_from_complex(source_mol, target_mol, source_chain, target_chain, anchor_fit=None):
+    """Fit ``target_chain`` of ``target_mol`` (a scene template) onto
+    ``source_chain`` of ``source_mol`` (a reference complex).
+
+    Proteins fit by matched alpha carbons, DNA/RNA by backbone P and C4',
+    ligands by same-named heavy atoms. A partner with nothing to match is
+    carried along by ``anchor_fit`` (the anchor's ``(rotation, translation)``
+    or :class:`PartnerFit`). Returns a :class:`PartnerFit`; raises ValueError
+    when nothing fits and no anchor fit is given.
+    """
+    a, b = read_identity(source_mol), read_identity(target_mol)
+    return fit_partner(a, positions(source_mol.object), b, positions(target_mol.object),
+                       source_chain, target_chain, anchor_fit)

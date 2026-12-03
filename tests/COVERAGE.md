@@ -1842,6 +1842,16 @@ on a membrane whose typical gap was 0.28 nm.
   `reset_scene` now restores the frame range, step and current frame (`helpers.TIMELINE`), and `harness_contract.assert_clean_scene` flags any left behind.
   `test_harness_smoke.py::test_reset_restores_the_timeline` holds the reset to a scene Blender has just made and was red with the leaked range, step and frame; `::test_clean_scene_contract_flags_a_leaked_timeline` was red with no complaint.
 
+- **Agent Simulation pose prerequisites** (`test_agent_pose_prereqs.py`, 2026-12-03).
+  A free nucleotide is a ligand: 1EFC's chain A read `(8, 513)` because its GDP (513) counted as a chain residue; `polymer_mask` now keeps a modified nucleotide only when it is bonded into a strand (port of 82d4ed8; the 1OB2 tRNA keeps every modified base, GNP is a ligand).
+  A puppet of split domains found no protein (`None`): `get_puppet_protein_object` now walks domain -> chain -> molecule.
+  Create Pose ticked every puppet; it now ticks only the selected/active ones (all when none is).
+  Pose members carry stable `slot_id`s, multi-puppet poses store each partner controller relative to the anchor (first) puppet, pose uids are backfilled, Create/Update/Delete Pose wait for Dock Edit, and Delete Pose warns when a brain node uses the pose.
+  Thumbnail views are shared by poses with the same anchor puppet (`[E]` and `[E, D]`) and are stored in the anchor's frame (the old code took the sorted-first controller).
+  `fit_partner_from_complex` fits proteins by CA, DNA/RNA by P/C4', ligands by heavy-atom name, else carries the partner with the anchor's fit; ground truth is a transform the test applies to 1OB2.
+  The workspace manager leaves an active Agent Brains workspace alone, and Ctrl+Z in the Brain Editor skips the outliner rebuild when no molecule changed.
+  All behavioural cases were red on the pre-change code (21 of 24).
+
 ## Crash regressions (guard against reintroduction)
 
 - **Split domain after duplicate → delete → crash.** Splitting a domain after

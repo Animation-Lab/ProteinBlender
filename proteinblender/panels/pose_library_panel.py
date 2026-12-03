@@ -13,23 +13,241 @@ def get_puppet_protein_object(context, puppet_id):
 
     A puppet's controller is positioned relative to this protein so a pose can
     restore where the controller sits ON the protein, not only the chains
-    around the controller. Resolves via the molecule of the puppet's first
-    member chain. Returns None if it can't be determined (e.g. orphaned puppet)."""
+    around the controller. Resolves each member up its outliner parents - a
+    domain's parent is its chain, a chain's its molecule - to the first
+    molecule the scene knows. Returns None if it can't be determined (e.g.
+    orphaned puppet)."""
     from ..utils.scene_manager import ProteinBlenderScene
     scene_manager = ProteinBlenderScene.get_instance()
+    molecules = scene_manager.molecules
     puppet = next((it for it in context.scene.outliner_items
                    if it.item_id == puppet_id and it.item_type == 'PUPPET'), None)
     if not puppet or not puppet.puppet_memberships:
         return None
-    by_id = {it.item_id: it for it in context.scene.outliner_items}
-    for member_id in puppet.puppet_memberships.split(','):
-        member = by_id.get(member_id)
-        mol_id = (member.parent_id if member and member.parent_id
-                  else member_id.split('_chain_')[0])
-        molecule = scene_manager.molecules.get(mol_id)
-        if molecule and molecule.object:
-            return molecule.object
+    by_id = {it.item_id: it for it in context.scene.outliner_items
+             if "_ref_" not in it.item_id}
+    for member_id in filter(None, puppet.puppet_memberships.split(',')):
+        candidates = []
+        current, seen = by_id.get(member_id), set()
+        if current is None:
+            candidates.append(member_id)
+        # Walk domain -> chain -> molecule (bounded, cycle-safe).
+        while current is not None and current.item_id not in seen and len(seen) < 8:
+            seen.add(current.item_id)
+            candidates.append(current.item_id)
+            if not current.parent_id:
+                break
+            candidates.append(current.parent_id)
+            current = by_id.get(current.parent_id)
+        # Ids carry their molecule as a prefix: "<mol>_chain_<n>[...]".
+        candidates.append(member_id.split('_chain_')[0])
+        for mol_id in candidates:
+            molecule = molecules.get(mol_id)
+            if molecule is not None and molecule.object:
+                return molecule.object
     return None
+
+
+# ---------------------------------------------------------------------------
+# Stable member slots, anchor-relative partners, pose identity
+# ---------------------------------------------------------------------------
+
+CONTROLLER_SLOT = "controller"
+
+
+def controller_slot_id(puppet_id):
+    return f"{puppet_id}:{CONTROLLER_SLOT}"
+
+
+def _object_rows(scene):
+    """``{object name: outliner item id}`` for the scene's own rows (a puppet's
+    reference rows repeat its members' object names and are left out)."""
+    rows = {}
+    for it in getattr(scene, 'outliner_items', ()):
+        if not it.object_name or "_ref_" in it.item_id or it.item_type == 'PUPPET':
+            continue
+        # A chain row names its first piece's object; the piece's own DOMAIN
+        # row is the more specific identity, so it wins.
+        if it.object_name not in rows or it.item_type == 'DOMAIN':
+            rows[it.object_name] = it.item_id
+    return rows
+
+
+def member_slot_id(puppet_id, object_name, index, rows=None):
+    """Stable slot of a member object: its outliner row id, else its index."""
+    item_id = (rows or {}).get(object_name)
+    if item_id:
+        return f"{puppet_id}:{item_id}"
+    return f"{puppet_id}:#{index}"
+
+
+def backfill_slot_ids(scene, pose):
+    """Give every transform of an older pose its ``slot_id``. Returns how many
+    were filled. Member slots come from the outliner row that still names the
+    stored object; members without one get their index among the puppet's
+    entries."""
+    rows = None
+    filled = 0
+    counters = {}
+    for t in pose.transforms:
+        index = counters.get(t.puppet_id, 0)
+        if not t.is_controller:
+            counters[t.puppet_id] = index + 1
+        if t.slot_id:
+            continue
+        if t.is_controller:
+            t.slot_id = controller_slot_id(t.puppet_id)
+        else:
+            if rows is None:
+                rows = _object_rows(scene)
+            t.slot_id = member_slot_id(t.puppet_id, t.object_name, index, rows)
+        filled += 1
+    return filled
+
+
+def find_transform_by_slot(scene, pose, slot_id):
+    """The pose entry with ``slot_id`` (backfilling older poses first)."""
+    for t in pose.transforms:
+        if t.slot_id == slot_id:
+            return t
+    if any(not t.slot_id for t in pose.transforms):
+        backfill_slot_ids(scene, pose)
+        for t in pose.transforms:
+            if t.slot_id == slot_id:
+                return t
+    return None
+
+
+def resolve_transform_object(scene, transform, by_id=None):
+    """The live object a pose entry is for: by its slot's outliner row (which
+    survives renames), else by the stored object name."""
+    slot = transform.slot_id or ""
+    item_id = slot.split(":", 1)[1] if ":" in slot else ""
+    if item_id and item_id != CONTROLLER_SLOT and not item_id.startswith("#"):
+        if by_id is None:
+            by_id = {it.item_id: it for it in getattr(scene, 'outliner_items', ())
+                     if "_ref_" not in it.item_id}
+        row = by_id.get(item_id)
+        if row is not None and row.object_name:
+            obj = bpy.data.objects.get(row.object_name)
+            if obj is not None:
+                return obj
+    return bpy.data.objects.get(transform.object_name) if transform.object_name else None
+
+
+def dock_edit_active(scene):
+    """Whether Dock Edit mode is running on ``scene``."""
+    state = getattr(scene, "pb_dock_edit", None)
+    return bool(state is not None and getattr(state, "active", False))
+
+
+DOCK_EDIT_WARNING = "Finish or cancel Dock Edit first (Save or Cancel in the Dock Edit banner)"
+
+
+def backfill_pose_uids(scene):
+    """Give every pose of ``scene`` a non-empty, unique ``uid``. Returns how
+    many poses got a new one."""
+    import uuid
+    seen = set()
+    changed = 0
+    for pose in getattr(scene, 'pose_library', ()):
+        if not pose.uid or pose.uid in seen:
+            pose.uid = uuid.uuid4().hex
+            changed += 1
+        seen.add(pose.uid)
+    return changed
+
+
+def find_pose_by_uid(scene, uid):
+    """The pose of ``scene`` with ``uid``, or None."""
+    if not uid:
+        return None
+    for pose in getattr(scene, 'pose_library', ()):
+        if pose.uid == uid:
+            return pose
+    return None
+
+
+def _puppet_controller(scene, puppet_id):
+    item = next((it for it in getattr(scene, 'outliner_items', ())
+                 if it.item_id == puppet_id and it.item_type == 'PUPPET'), None)
+    if item is None or not item.controller_object_name:
+        return None
+    return bpy.data.objects.get(item.controller_object_name)
+
+
+def anchor_relative_matrix(transform):
+    """4x4 Matrix of a partner controller relative to the anchor controller."""
+    from mathutils import Matrix, Quaternion, Vector
+    quat = Quaternion(tuple(transform.anchor_relative_rotation))
+    if quat.magnitude < 1e-9:
+        quat = Quaternion()
+    quat.normalize()
+    return Matrix.Translation(Vector(transform.anchor_relative_location)) @ quat.to_matrix().to_4x4()
+
+
+def pose_anchor_id(pose):
+    """The anchor puppet of a pose: its first puppet."""
+    return next(iter(filter(None, (pose.puppet_ids or "").split(','))), "")
+
+
+def pose_partner_transforms(pose):
+    """``{partner puppet id: controller entry}`` for entries that carry an
+    anchor-relative transform."""
+    return {t.puppet_id: t for t in pose.transforms
+            if t.is_controller and t.has_anchor_relative}
+
+
+def store_anchor_relative(scene, pose):
+    """Record each partner controller of a multi-puppet pose relative to the
+    anchor (first) puppet's controller. Returns how many partners were stored."""
+    puppet_ids = [p for p in (pose.puppet_ids or "").split(',') if p]
+    anchor_id = puppet_ids[0] if puppet_ids else ""
+    anchor_ctrl = _puppet_controller(scene, anchor_id) if len(puppet_ids) > 1 else None
+    stored = 0
+    for t in pose.transforms:
+        if not t.is_controller:
+            continue
+        t.anchor_puppet_id = anchor_id if len(puppet_ids) > 1 else ""
+        t.has_anchor_relative = False
+        if anchor_ctrl is None or t.puppet_id == anchor_id:
+            continue
+        partner_ctrl = _puppet_controller(scene, t.puppet_id)
+        if partner_ctrl is None:
+            continue
+        relative = anchor_ctrl.matrix_world.inverted() @ partner_ctrl.matrix_world
+        loc, rot, _scale = relative.decompose()
+        t.anchor_relative_location = loc
+        t.anchor_relative_rotation = (rot.w, rot.x, rot.y, rot.z)
+        t.has_anchor_relative = True
+        stored += 1
+    return stored
+
+
+def apply_anchor_relative(context, pose):
+    """Stand each partner controller where the pose docked it relative to the
+    anchor controller's CURRENT placement (keeping the partner's own scale).
+    Returns how many partners were placed."""
+    from mathutils import Matrix
+    scene = context.scene
+    anchor_ctrl = _puppet_controller(scene, pose_anchor_id(pose))
+    if anchor_ctrl is None:
+        return 0
+    placed = 0
+    for puppet_id, t in pose_partner_transforms(pose).items():
+        partner_ctrl = _puppet_controller(scene, puppet_id)
+        if partner_ctrl is None or partner_ctrl == anchor_ctrl:
+            continue
+        scale = partner_ctrl.matrix_world.to_scale()
+        anchor_rigid = Matrix.LocRotScale(anchor_ctrl.matrix_world.to_translation(),
+                                          anchor_ctrl.matrix_world.to_quaternion(), None)
+        world = anchor_rigid @ anchor_relative_matrix(t)
+        partner_ctrl.matrix_world = Matrix.LocRotScale(
+            world.to_translation(), world.to_quaternion(), scale)
+        placed += 1
+    if placed:
+        context.view_layer.update()
+    return placed
 
 
 def capture_controller_transform(context, pose, puppet_id, controller_obj):
@@ -49,6 +267,7 @@ def capture_controller_transform(context, pose, puppet_id, controller_obj):
     t.puppet_id = puppet_id
     t.puppet_name = puppet_name
     t.object_name = controller_obj.name
+    t.slot_id = controller_slot_id(puppet_id)
     t.is_controller = True
     t.protein_object_name = protein_obj.name
     t.location = relative_matrix.to_translation()
@@ -106,6 +325,42 @@ def _scene_puppets(context):
             if it.item_type == 'PUPPET' and it.item_id != "puppets_separator"]
 
 
+def selected_puppet_ids(context):
+    """Puppets the user has picked: ticked in the PB Outliner, or whose
+    controller is selected or active, or whose member is the active object."""
+    scene = context.scene
+    view_layer = getattr(context, 'view_layer', None)
+    active = getattr(view_layer.objects, 'active', None) if view_layer else None
+    active_name = active.name if active is not None else None
+    chosen = []
+    for it in getattr(scene, 'outliner_items', ()):
+        if it.item_type != 'PUPPET' or it.item_id == "puppets_separator":
+            continue
+        picked = bool(it.is_selected)
+        ctrl = (bpy.data.objects.get(it.controller_object_name)
+                if it.controller_object_name else None)
+        if not picked and ctrl is not None:
+            try:
+                picked = ctrl.select_get() or ctrl.name == active_name
+            except RuntimeError:  # not in this view layer
+                picked = ctrl.name == active_name
+        if not picked and active_name:
+            picked = any(o.name == active_name for o in get_puppet_objects(context, it.item_id))
+        if picked:
+            chosen.append(it.item_id)
+    return chosen
+
+
+def default_ticked_puppets(context, available=None):
+    """``{puppet id: ticked}`` for the Create Pose dialog: the selected/active
+    puppets, or every puppet when none is selected."""
+    available = _scene_puppets(context) if available is None else available
+    picked = set(selected_puppet_ids(context))
+    if not picked & {p['id'] for p in available}:
+        return {p['id']: True for p in available}
+    return {p['id']: p['id'] in picked for p in available}
+
+
 def capture_puppet(context, pose, puppet_id):
     """Record one puppet in ``pose``.
 
@@ -119,11 +374,13 @@ def capture_puppet(context, pose, puppet_id):
     puppet_name = item.name if item else puppet_id
     controller_obj = (bpy.data.objects.get(item.controller_object_name)
                       if item and item.controller_object_name else None)
-    for obj in get_puppet_objects(context, puppet_id):
+    rows = _object_rows(context.scene)
+    for index, obj in enumerate(get_puppet_objects(context, puppet_id)):
         transform = pose.transforms.add()
         transform.puppet_id = puppet_id
         transform.puppet_name = puppet_name
         transform.object_name = obj.name
+        transform.slot_id = member_slot_id(puppet_id, obj.name, index, rows)
         if controller_obj:
             relative_matrix = controller_obj.matrix_world.inverted() @ obj.matrix_world
             transform.location = relative_matrix.to_translation()
@@ -138,6 +395,50 @@ def capture_puppet(context, pose, puppet_id):
         if color:
             transform.color = color
     capture_controller_transform(context, pose, puppet_id, controller_obj)
+
+
+def capture_pose_into(context, pose, puppet_ids=None):
+    """(Re)capture every puppet of ``pose`` (or ``puppet_ids``, whose first id
+    becomes the anchor): member slots, controllers, partner controllers
+    relative to the anchor, and filament shapes. No thumbnail."""
+    if puppet_ids is not None:
+        pose.puppet_ids = ','.join(puppet_ids)
+    pose.transforms.clear()
+    for puppet_id in filter(None, pose.puppet_ids.split(',')):
+        capture_puppet(context, pose, puppet_id)
+    store_anchor_relative(context.scene, pose)
+    capture_filaments(context, pose)
+
+
+def brain_nodes_using_pose(uid, node_groups=None):
+    """``[(tree name, node name)]`` of Agent brain nodes that refer to the pose
+    ``uid`` (best effort: any string property of a PBBrainTree node equal to it,
+    or listing it comma-separated). ``node_groups`` defaults to
+    ``bpy.data.node_groups``."""
+    if not uid:
+        return []
+    if node_groups is None:
+        node_groups = getattr(bpy.data, 'node_groups', ())
+    found = []
+    for tree in node_groups:
+        if getattr(tree, 'bl_idname', '') != 'PBBrainTree':
+            continue
+        for node in tree.nodes:
+            try:
+                props = node.bl_rna.properties
+            except AttributeError:
+                continue
+            for prop in props:
+                if prop.type != 'STRING' or prop.identifier in {'name', 'label', 'bl_idname'}:
+                    continue
+                try:
+                    value = getattr(node, prop.identifier)
+                except AttributeError:
+                    continue
+                if value == uid or (isinstance(value, str) and uid in value.split(',')):
+                    found.append((tree.name, node.name))
+                    break
+    return found
 
 
 def capture_filaments(context, pose):
@@ -272,6 +573,9 @@ class PROTEINBLENDER_OT_create_pose(Operator):
                                options={'SKIP_SAVE', 'HIDDEN'})
 
     def invoke(self, context, event):
+        if dock_edit_active(context.scene):
+            self.report({'WARNING'}, DOCK_EDIT_WARNING)
+            return {'CANCELLED'}
         # Set default pose name based on count
         pose_count = 0
         if hasattr(context.scene, 'pose_library'):
@@ -280,8 +584,8 @@ class PROTEINBLENDER_OT_create_pose(Operator):
         
         # Store available puppets as a simple list for this operator instance
         self.available_puppets = _scene_puppets(context)
-        # Every puppet starts ticked.
-        self.selected_puppets = {p['id']: True for p in self.available_puppets}
+        # The selected/active puppets start ticked (all, if none is selected).
+        self.selected_puppets = default_ticked_puppets(context, self.available_puppets)
         
         if not self.available_puppets:
             self.report({'WARNING'}, "No puppets available. Create puppets first.")
@@ -329,33 +633,40 @@ class PROTEINBLENDER_OT_create_pose(Operator):
         if not hasattr(scene, 'pose_library'):
             self.report({'ERROR'}, "Pose library not initialized")
             return {'CANCELLED'}
+        if dock_edit_active(scene):
+            self.report({'WARNING'}, DOCK_EDIT_WARNING)
+            return {'CANCELLED'}
 
         available = getattr(self, 'available_puppets', None)
         if available is None:
             # Run without the dialog: tick what puppet_ids names, or all.
             available = _scene_puppets(context)
-            wanted = set(filter(None, self.puppet_ids.split(',')))
+            wanted = [p for p in self.puppet_ids.split(',') if p]
             ticked = {p['id']: not wanted or p['id'] in wanted for p in available}
         else:
+            wanted = []
             ticked = self.selected_puppets
         chosen = [p for p in available if ticked.get(p['id'], False)]
         if not chosen:
             self.report({'WARNING'}, "No puppets selected. Please select at least one puppet.")
             return {'CANCELLED'}
+        # The first puppet is the pose's anchor: keep the order puppet_ids
+        # gave when it named them.
+        if wanted:
+            order = {pid: i for i, pid in enumerate(wanted)}
+            chosen.sort(key=lambda p: order.get(p['id'], len(order)))
 
         instances = getattr(PROTEINBLENDER_OT_create_pose, '_active_instances', {})
         instances.pop(str(id(self)), None)
 
+        backfill_pose_uids(scene)
         pose = scene.pose_library.add()
         pose.name = self.pose_name
         _ensure_uid(pose)
-        pose.puppet_ids = ','.join(p['id'] for p in chosen)
         pose.puppet_names = ', '.join(p['name'] for p in chosen)
         pose.created_timestamp = datetime.now().isoformat()
         pose.modified_timestamp = pose.created_timestamp
-        for puppet in chosen:
-            capture_puppet(context, pose, puppet['id'])
-        capture_filaments(context, pose)
+        capture_pose_into(context, pose, [p['id'] for p in chosen])
         _capture_thumbnail(context, pose, self)
 
         if hasattr(scene, 'active_pose_index'):
@@ -372,6 +683,12 @@ class PROTEINBLENDER_OT_apply_pose(Operator):
     bl_options = {'REGISTER', 'UNDO'}
     
     pose_index: IntProperty(name="Pose Index", default=0)
+    use_anchor_relative: BoolProperty(
+        name="Keep Dock",
+        description=("Place partner puppets relative to the anchor (first) puppet "
+                     "rather than each on its own protein"),
+        default=False,
+    )
     
     def execute(self, context):
         scene = context.scene
@@ -385,6 +702,9 @@ class PROTEINBLENDER_OT_apply_pose(Operator):
             return {'CANCELLED'}
 
         pose = scene.pose_library[self.pose_index]
+        backfill_slot_ids(scene, pose)
+        rows_by_id = {it.item_id: it for it in scene.outliner_items
+                      if "_ref_" not in it.item_id}
         applied_count = 0
         not_found = []
 
@@ -436,6 +756,8 @@ class PROTEINBLENDER_OT_apply_pose(Operator):
         # Push the controller moves through so children read the NEW controller
         # world matrix when we restore them below.
         context.view_layer.update()
+        if self.use_anchor_relative:
+            apply_anchor_relative(context, pose)
 
         # Apply transforms
         for puppet_id, puppet_data in puppets.items():
@@ -445,7 +767,7 @@ class PROTEINBLENDER_OT_apply_pose(Operator):
                 if transform.is_controller:
                     continue  # already restored above (relative to the protein)
                 print(f"Debug: Looking for object '{transform.object_name}'")
-                obj = bpy.data.objects.get(transform.object_name)
+                obj = resolve_transform_object(scene, transform, rows_by_id)
                 if obj:
                     print(f"Debug: Found object '{obj.name}'")
 
@@ -550,11 +872,12 @@ class PROTEINBLENDER_OT_capture_pose(Operator):
             return {'CANCELLED'}
         
         pose = scene.pose_library[self.pose_index]
-        
-        pose.transforms.clear()
-        for puppet_id in filter(None, pose.puppet_ids.split(',')):
-            capture_puppet(context, pose, puppet_id)
-        capture_filaments(context, pose)
+        if dock_edit_active(scene):
+            self.report({'WARNING'}, DOCK_EDIT_WARNING)
+            return {'CANCELLED'}
+
+        backfill_pose_uids(scene)
+        capture_pose_into(context, pose)
 
         # Update timestamp
         pose.modified_timestamp = datetime.now().isoformat()
@@ -576,6 +899,25 @@ class PROTEINBLENDER_OT_delete_pose(Operator):
     pose_index: IntProperty(name="Pose Index", default=0)
     
     def invoke(self, context, event):
+        scene = context.scene
+        if dock_edit_active(scene):
+            self.report({'WARNING'}, DOCK_EDIT_WARNING)
+            return {'CANCELLED'}
+        library = getattr(scene, 'pose_library', ())
+        users = []
+        if 0 <= self.pose_index < len(library):
+            users = brain_nodes_using_pose(library[self.pose_index].uid)
+        if users:
+            message = (f"{len(users)} Agent brain node(s) use this pose "
+                       f"({', '.join(f'{t}/{n}' for t, n in users[:3])}). "
+                       f"Delete it anyway?")
+            self.report({'WARNING'}, message)
+            try:
+                return context.window_manager.invoke_confirm(
+                    self, event, title="Delete Pose Used by Brains",
+                    message=message, icon='WARNING')
+            except TypeError:  # older invoke_confirm without these keywords
+                pass
         # Show confirmation dialog
         return context.window_manager.invoke_confirm(self, event)
     
@@ -585,12 +927,16 @@ class PROTEINBLENDER_OT_delete_pose(Operator):
         if not hasattr(scene, 'pose_library'):
             self.report({'ERROR'}, "Pose library not initialized")
             return {'CANCELLED'}
+        if dock_edit_active(scene):
+            self.report({'WARNING'}, DOCK_EDIT_WARNING)
+            return {'CANCELLED'}
         
         if self.pose_index < 0 or self.pose_index >= len(scene.pose_library):
             self.report({'ERROR'}, "Invalid pose index")
             return {'CANCELLED'}
         
         pose_name = scene.pose_library[self.pose_index].name
+        users = brain_nodes_using_pose(scene.pose_library[self.pose_index].uid)
 
         # Release the pose's own thumbnail image (only if nothing else holds it).
         from ..core.pose_thumbnail import cleanup_pose_thumbnail
@@ -604,7 +950,12 @@ class PROTEINBLENDER_OT_delete_pose(Operator):
             if scene.active_pose_index >= len(scene.pose_library):
                 scene.active_pose_index = max(0, len(scene.pose_library) - 1)
         
-        self.report({'INFO'}, f"Deleted pose '{pose_name}'")
+        if users:
+            self.report({'WARNING'},
+                        f"Deleted pose '{pose_name}'; {len(users)} Agent brain node(s) "
+                        f"still refer to it and need a new pose")
+        else:
+            self.report({'INFO'}, f"Deleted pose '{pose_name}'")
         return {'FINISHED'}
 
 
