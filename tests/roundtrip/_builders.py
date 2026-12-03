@@ -1138,6 +1138,44 @@ def build_agent_simulation():
     assert len(s.output_collection.all_objects) > 0, "baked copies missing"
 
 
+def build_ecorv_cleavage():
+    """EcoRV + duplex DNA (1RVA/1RVC) complex with React (Split) derived products."""
+    scene = bpy.context.scene
+    assert bpy.ops.pb_sim.load_example("EXEC_DEFAULT", example="ECORV") == {"FINISHED"}
+
+    s = scene.pb_agent_sim
+    assert s.created, "EcoRV example did not initialize agent simulation"
+    cast_by_name = {c.name: c for c in s.cast}
+    assert {"EcoRV", "DNA", "DNA_P1", "DNA_P2"} <= set(cast_by_name), (
+        f"expected EcoRV, DNA, DNA_P1, DNA_P2 in cast, got {sorted(cast_by_name)}"
+    )
+    assert cast_by_name["DNA_P1"].is_derived_product
+    assert cast_by_name["DNA_P2"].is_derived_product
+
+    # Compact fast bake exercising multi-puppet complex poses + derived product child collections.
+    cast_by_name["EcoRV"].count = 1
+    cast_by_name["DNA"].count = 1
+    s.frames = 18
+    s.ns_per_frame = 0.5
+    s.seed = 11
+    s.skip_idle_wait = False
+
+    assert bpy.ops.pb_sim.simulate("EXEC_DEFAULT") == {"FINISHED"}
+    assert s.output_collection is not None, "baked output collection missing"
+    child_names = {c.name for c in s.output_collection.children}
+    assert {"EcoRV", "DNA", "DNA_P1", "DNA_P2"} <= child_names, (
+        f"missing per-cast child collections: {sorted(child_names)}"
+    )
+    assert len(s.output_collection.all_objects) > 0, "baked EcoRV objects missing"
+    assert any(
+        getattr(t, "has_anchor_relative", False)
+        for p in scene.pose_library
+        for t in p.transforms
+    ), "expected at least one multi-puppet complex pose with anchor-relative transform"
+    # Scrub to mid-timeline so frame-dependent visibility and F-curves are settled.
+    scene.frame_set(9)
+
+
 BUILDERS = {
     "puppet_morphsets": build_puppet_morphsets,
     "model_morphsets": build_model_morphsets,
@@ -1168,6 +1206,7 @@ BUILDERS = {
     "kitchen_sink": build_kitchen_sink,
     "ligand_groups": build_ligand_groups,
     "agent_sim": build_agent_simulation,
+    "ecorv_cleavage": build_ecorv_cleavage,
 }
 
 # Subsystems each builder is the round-trip guard for. Asserted by
@@ -1204,4 +1243,5 @@ BUILDER_SUBSYSTEMS = {
                      "operators", "properties", "panels"),
     "ligand_groups": ("core", "panels", "handlers"),
     "agent_sim": ("agent_sim",),
+    "ecorv_cleavage": ("agent_sim",),
 }
