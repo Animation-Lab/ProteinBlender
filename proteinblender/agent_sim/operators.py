@@ -10,7 +10,7 @@ import logging
 import math
 
 import bpy
-from bpy.props import EnumProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator
 from mathutils import Vector
 
@@ -66,21 +66,23 @@ def _selected_scene_puppets(context):
 def _ensure_free_pose_for_puppet(context, puppet_item):
     """If ``puppet_item`` has no saved poses in ``scene.pose_library``, capture a 'Free' pose."""
     scene = context.scene
+    item_id = str(puppet_item.item_id)
+    item_name = str(puppet_item.name)
     geometry.backfill_pose_uids(scene)
-    existing = geometry.poses_for_puppet(scene, puppet_item.item_id)
+    existing = geometry.poses_for_puppet(scene, item_id)
     if existing:
         return existing[0]
     try:
         bpy.ops.proteinblender.create_pose(
-            pose_name=f"{puppet_item.name} Free",
-            puppet_ids=puppet_item.item_id,
+            pose_name=f"{item_name} Free",
+            puppet_ids=item_id,
         )
         geometry.backfill_pose_uids(scene)
-        poses = geometry.poses_for_puppet(scene, puppet_item.item_id)
+        poses = geometry.poses_for_puppet(scene, item_id)
         if poses:
             return poses[-1]
     except Exception as exc:
-        logger.warning("Could not auto-capture Free pose for '%s': %s", puppet_item.name, exc)
+        logger.warning("Could not auto-capture Free pose for '%s': %s", item_name, exc)
     return None
 
 
@@ -142,28 +144,38 @@ def _fit_box_to_puppets(context, puppet_ids):
 
 
 def _add_puppets_to_cast(context, puppet_items):
-    """Add ``puppet_items`` to ``scene.pb_agent_sim.cast`` (skipping duplicates)."""
+    """Add ``puppet_items`` to ``scene.pb_agent_sim.cast`` (skipping duplicates).
+
+    Returns the uids of the added rows. Plain ``(item_id, name)`` values are copied
+    first: creating a Free pose can rebuild the outliner, and ``s.cast.add()`` can
+    reallocate the cast, so no RNA row is ever held across either.
+    """
     from . import props
 
     scene = context.scene
     s = props.settings(scene)
+    wanted = [(str(it.item_id), str(it.name)) for it in puppet_items]
     existing_pids = {
         c.puppet_id for c in s.cast if not getattr(c, "is_derived_product", False)
     }
     added = []
-    for it in puppet_items:
-        if it.item_id in existing_pids:
+    for item_id, name in wanted:
+        if item_id in existing_pids:
             continue
-        _ensure_free_pose_for_puppet(context, it)
+        puppet_item = geometry.find_puppet_item(scene, item_id)
+        if puppet_item is not None:
+            _ensure_free_pose_for_puppet(context, puppet_item)
+        uid = int(props.new_uid(scene))
         row = s.cast.add()
-        row.uid = props.new_uid(scene)
-        row.name = it.name
-        row.puppet_id = it.item_id
+        row.uid = uid
+        row.name = name
+        row.puppet_id = item_id
         row.count = 1
         row.mobility = 1.0
         row.tumbling = 1.0
-        existing_pids.add(it.item_id)
-        added.append(row)
+        row = None
+        existing_pids.add(item_id)
+        added.append(uid)
     if added:
         s.cast_index = len(s.cast) - 1
     return added
@@ -210,6 +222,153 @@ def _apply_pose_uid_to_templates(context, pose_uid):
     return None
 
 
+def _brain_trees():
+    return [t for t in bpy.data.node_groups if getattr(t, "bl_idname", "") == "PBBrainTree"]
+
+
+def _purge_cast_uids_from_react_nodes(removed_uids):
+    """Drop ``removed_uids`` from every React node's input/output cast lists.
+
+    Returns ``["tree/node", ...]`` for every node that referenced one of them.
+    """
+    removed = {int(u) for u in removed_uids}
+    touched = []
+    if not removed:
+        return touched
+    for tree in _brain_trees():
+        for node in tree.nodes:
+            if node.bl_idname != "PBNodeReact":
+                continue
+            changed = False
+            for attr in ("input_cast_uids", "output_cast_uids"):
+                text = getattr(node, attr, None)
+                if text is None:
+                    continue
+                toks = [tok.strip() for tok in text.split(",") if tok.strip()]
+                kept = [tok for tok in toks if not (tok.isdigit() and int(tok) in removed)]
+                if len(kept) != len(toks):
+                    setattr(node, attr, ",".join(kept))
+                    changed = True
+            if changed and hasattr(node, "split_groups_json") and not getattr(node, "output_cast_uids", ""):
+                node.split_groups_json = ""
+            if changed:
+                touched.append(f"{tree.name}/{node.label or node.name}")
+    return touched
+
+
+def _refresh_outliner_and_panels(context):
+    """Rebuild the PB outliner (Simulation rows) and redraw Properties after bake/clear."""
+    try:
+        from ..utils.scene_manager import build_outliner_hierarchy
+        build_outliner_hierarchy(context)
+    except Exception as exc:
+        logger.debug("Outliner refresh after simulation change failed: %s", exc)
+    wm = getattr(context, "window_manager", None)
+    if wm is None:
+        return
+    for window in wm.windows:
+        if window.screen is None:
+            continue
+        for area in window.screen.areas:
+            if area.type in {"PROPERTIES", "VIEW_3D", "OUTLINER"}:
+                area.tag_redraw()
+
+
+def _resolve_dock_partner(scene, anchor_pid, pose, node, explicit=""):
+    """Unified partner resolution matching ``PBNodeProximity`` (pose order before cast order)."""
+    from . import brain_tree, props
+
+    def _as_puppet(pid):
+        if not pid:
+            return ""
+        if geometry.find_puppet_item(scene, pid) is not None:
+            return pid
+        if pid.isdigit():
+            cast = props.cast_by_uid(scene, int(pid))
+            if cast is not None:
+                return str(cast.puppet_id)
+        return pid
+
+    slot = _as_puppet(explicit)
+    if slot:
+        return slot
+    node_slot = str(getattr(node, "partner_slot", "") or "") if node is not None else ""
+    resolver = getattr(brain_tree, "resolve_dock_partner", None)
+    if resolver is not None:
+        try:
+            found = resolver(scene, anchor_pid, pose, node_slot)
+            found = _as_puppet(str(found or ""))
+            if found and found != anchor_pid:
+                return found
+        except Exception as exc:
+            logger.debug("brain_tree.resolve_dock_partner failed: %s", exc)
+    if node_slot:
+        found = _as_puppet(node_slot)
+        if found and found != anchor_pid:
+            return found
+    if node is not None:
+        legacy = getattr(brain_tree, "resolve_partner_slot", None)
+        if legacy is not None:
+            try:
+                found = _as_puppet(str(legacy(scene, node, pose) or ""))
+                if found and found != anchor_pid:
+                    return found
+            except Exception:
+                pass
+    if pose is not None:
+        for pid in (pose.puppet_ids or "").split(","):
+            pid = pid.strip()
+            if pid and pid != anchor_pid and geometry.find_puppet_item(scene, pid) is not None:
+                return pid
+    for item in props.settings(scene).cast:
+        if not item.is_derived_product and item.puppet_id and item.puppet_id != anchor_pid:
+            return str(item.puppet_id)
+    return ""
+
+
+TEST_SNAPSHOT_KEY = "pb_sim_test_puppet_snapshot"
+
+
+def _snapshot_puppet_transforms(context, puppet_id):
+    """``[{name, matrix_basis}]`` for a puppet's controller and member objects."""
+    scene = context.scene
+    objs = []
+    ctrl = geometry.find_puppet_controller(scene, puppet_id)
+    if ctrl is not None:
+        objs.append(ctrl)
+    members, _o2m, owners = geometry.resolve_puppet_drawables(context, puppet_id)
+    seen = {o.name for o in objs}
+    for o in list(members) + list(owners):
+        if o.name not in seen:
+            seen.add(o.name)
+            objs.append(o)
+    return [
+        {
+            "name": o.name,
+            "matrix_basis": [[float(o.matrix_basis[r][c]) for c in range(4)] for r in range(4)],
+            "matrix_parent_inverse": [[float(o.matrix_parent_inverse[r][c]) for c in range(4)] for r in range(4)],
+        }
+        for o in objs
+    ]
+
+
+def _restore_puppet_transforms(context, records):
+    from mathutils import Matrix
+
+    for rec in records or ():
+        obj = bpy.data.objects.get(rec.get("name", ""))
+        if obj is None:
+            continue
+        if rec.get("matrix_parent_inverse"):
+            obj.matrix_parent_inverse = Matrix(rec["matrix_parent_inverse"])
+        if rec.get("matrix_basis"):
+            obj.matrix_basis = Matrix(rec["matrix_basis"])
+    try:
+        context.view_layer.update()
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------------------
 # 1. Create / Cast / Workspace Operators
 # ---------------------------------------------------------------------------
@@ -227,8 +386,8 @@ class PB_OT_sim_create_simulation(Operator):
         items=[
             ("SCENE", "Current Scene Puppets", "Use puppets already in this scene"),
             ("ADK", "Example: Adenylate Kinase (Open/Closed)", "2-state conformational switching (4AKE/1AKE)"),
-            ("EFTU", "Example: EF-Tu / EF-Ts (Dock & Release)", "Hinged domain binding and release"),
-            ("ECORV", "Example: EcoRV + DNA (Enzyme Cleavage)", "Full cleavage cycle with React (Split)"),
+            ("EFTU", "Example: EF-Tu / EF-Ts (Dock & Release)", "Hinged domain binding and release (1EFU/1EFC)"),
+            ("ECORV", "Example: EcoRV + DNA (Enzyme Cleavage)", "Full cleavage cycle with React (Split) (1RVA/1RVC)"),
         ],
         default="SCENE",
         options={'SKIP_SAVE'},
@@ -244,7 +403,7 @@ class PB_OT_sim_create_simulation(Operator):
         layout.prop(self, "example")
         if self.example == "SCENE":
             sel = _selected_scene_puppets(context)
-            all_p = _all_scene_puppets(context)
+            all_p = _all_scene_puppets(context.scene)
             chosen = sel if sel else all_p
             box = layout.box()
             if chosen:
@@ -271,10 +430,11 @@ class PB_OT_sim_create_simulation(Operator):
 
         scene = context.scene
         s = props.settings(scene)
-        chosen = _selected_scene_puppets(context) or _all_scene_puppets(context)
+        chosen = _selected_scene_puppets(context) or _all_scene_puppets(scene)
+        chosen_ids = [str(it.item_id) for it in chosen]
 
         _add_puppets_to_cast(context, chosen)
-        _fit_box_to_puppets(context, [it.item_id for it in chosen])
+        _fit_box_to_puppets(context, chosen_ids)
         s.created = True
 
         self.report(
@@ -339,21 +499,32 @@ class PB_OT_sim_remove_cast(Operator):
             target_uid = int(s.cast[s.cast_index].uid)
 
         removed_name = ""
+        removed_uids = set()
         # Remove derived products referencing target_uid first, then target itself.
         for idx in range(len(s.cast) - 1, -1, -1):
             row = s.cast[idx]
             if row.uid == target_uid:
-                removed_name = row.name
+                removed_name = str(row.name)
+                removed_uids.add(int(row.uid))
                 s.cast.remove(idx)
             elif getattr(row, "is_derived_product", False) and row.source_cast_uid == target_uid:
+                removed_uids.add(int(row.uid))
                 s.cast.remove(idx)
 
         if not removed_name:
             self.report({'WARNING'}, "Cast member not found.")
             return {'CANCELLED'}
 
+        touched = _purge_cast_uids_from_react_nodes(removed_uids)
         s.cast_index = max(0, min(s.cast_index, len(s.cast) - 1))
-        self.report({'INFO'}, f"Removed '{removed_name}' from simulation cast.")
+        if touched:
+            self.report(
+                {'WARNING'},
+                f"Removed '{removed_name}'; cleared it from {len(touched)} React node(s): "
+                + ", ".join(touched[:4]) + (" ..." if len(touched) > 4 else ""),
+            )
+        else:
+            self.report({'INFO'}, f"Removed '{removed_name}' from simulation cast.")
         return {'FINISHED'}
 
 
@@ -452,6 +623,7 @@ class PB_OT_sim_simulate(Operator):
             return {'CANCELLED'}
 
         s = props.settings(context.scene)
+        _refresh_outliner_and_panels(context)
         self.report({'INFO'}, f"Simulation baked: {s.summary}")
         return {'FINISHED'}
 
@@ -465,6 +637,7 @@ class PB_OT_sim_clear(Operator):
 
     def execute(self, context):
         bake.clear(context.scene)
+        _refresh_outliner_and_panels(context)
         self.report({'INFO'}, "Cleared baked simulation and restored originals.")
         return {'FINISHED'}
 
@@ -576,6 +749,10 @@ class PB_OT_sim_estimate_wait(Operator):
     bl_description = "Estimate median encounter wait time and dock settle success rate"
     bl_options = {'REGISTER'}
 
+    # Bounded budget so the estimate stays interactive on the UI thread.
+    trials: IntProperty(name="Replicates", default=6, min=1, max=32)
+    max_frames: IntProperty(name="Frame Budget", default=400, min=10, max=5000)
+
     def execute(self, context):
         from . import engine
 
@@ -585,24 +762,32 @@ class PB_OT_sim_estimate_wait(Operator):
             self.report({'ERROR'}, f"Cannot build simulation config: {exc}")
             return {'CANCELLED'}
 
+        trials = int(self.trials)
+        max_frames = int(self.max_frames)
         try:
-            est = engine.estimate_wait(config, trials=12, max_frames=1000)
+            est = engine.estimate_wait(config, trials=trials, max_frames=max_frames)
             parts = []
             if isinstance(est, dict):
-                med_frames = est.get("median_frames")
-                hit_frac = float(est.get("hit_fraction", 0.0))
+                med_frames = est.get("median_wait_frames")
+                med_ns = est.get("median_wait_ns")
+                hit_frac = float(est.get("hit_fraction", 0.0) or 0.0)
                 if med_frames is not None and math.isfinite(float(med_frames)):
-                    med_ns = float(med_frames) * config.ns_per_frame
-                    parts.append(f"Median encounter: {float(med_frames):.0f} frames ({med_ns:.1f} ns)")
+                    if med_ns is None or not math.isfinite(float(med_ns)):
+                        med_ns = float(med_frames) * float(config.ns_per_frame)
+                    parts.append(
+                        f"Median encounter: {float(med_frames):.0f} frames ({float(med_ns):.1f} ns)"
+                    )
+                elif est.get("message"):
+                    parts.append(str(est["message"]))
                 else:
-                    parts.append("No encounter within 1000 frames")
-                parts.append(f"hit rate {hit_frac * 100.0:.0f}%")
+                    parts.append(f"No encounter within {max_frames} frames")
+                parts.append(f"hit rate {hit_frac * 100.0:.0f}% of {trials} replicates")
             else:
                 parts.append(str(est))
 
             for dock_id in config.docks:
                 try:
-                    rate = float(engine.probe_settle_feasibility(config, dock_id, samples=200))
+                    rate = float(engine.probe_settle_feasibility(config, dock_id, samples=60))
                     parts.append(f"settle succeeds {rate * 100.0:.0f}%")
                 except Exception:
                     pass
@@ -644,21 +829,14 @@ class PB_OT_sim_dock_enter(Operator):
         if anchor_cast is None:
             self.report({'ERROR'}, "Could not determine anchor puppet for Dock Edit Mode.")
             return {'CANCELLED'}
+        anchor_pid = str(anchor_cast.puppet_id)
+        anchor_cast = None
 
-        pose_uid = getattr(node, "dock_pose_uid", "") if node is not None else ""
-        partner_pid = self.partner_puppet_id or (getattr(node, "partner_slot", "") if node is not None else "")
-
-        # Resolve partner puppet ID from cast UID or other cast members if not explicit.
-        if partner_pid and geometry.find_puppet_item(scene, partner_pid) is None:
-            if partner_pid.isdigit():
-                p_cast = props.cast_by_uid(scene, int(partner_pid))
-                if p_cast is not None:
-                    partner_pid = p_cast.puppet_id
-        if not partner_pid:
-            for item in s.cast:
-                if not item.is_derived_product and item.puppet_id != anchor_cast.puppet_id:
-                    partner_pid = item.puppet_id
-                    break
+        pose_uid = str(getattr(node, "dock_pose_uid", "") or "") if node is not None else ""
+        pose = geometry.find_pose_by_uid(scene, pose_uid) if pose_uid else None
+        partner_pid = _resolve_dock_partner(
+            scene, anchor_pid, pose, node, explicit=str(self.partner_puppet_id or "")
+        )
         if not partner_pid:
             self.report({'ERROR'}, "Add a second partner puppet to the cast before editing a dock.")
             return {'CANCELLED'}
@@ -667,7 +845,7 @@ class PB_OT_sim_dock_enter(Operator):
             pose, entry_mode = docking.enter_dock_edit(
                 context,
                 pose_uid,
-                anchor_cast.puppet_id,
+                anchor_pid,
                 partner_pid,
                 node=node,
             )
@@ -680,7 +858,7 @@ class PB_OT_sim_dock_enter(Operator):
             "EXISTING": "Editing saved dock pose",
             "MANUAL": "Move partner into dock or click Face to Face / Fit from Complex",
         }.get(entry_mode, "Editing dock")
-        self.report({'INFO'}, f"Dock Edit ({pose.name}): {mode_hint}")
+        self.report({'INFO'}, f"Dock Edit ({pose.name if pose is not None else 'dock'}): {mode_hint}")
         return {'FINISHED'}
 
 
@@ -704,6 +882,189 @@ class PB_OT_sim_dock_action(Operator):
         default="SAVE",
     )
     reference_mol_id: StringProperty(name="Reference Complex", default="", options={'SKIP_SAVE'})
+
+    def _set_header(self, context, text):
+        wm = getattr(context, "window_manager", None)
+        if wm is None:
+            return
+        for win in wm.windows:
+            if win.screen is None:
+                continue
+            for area in win.screen.areas:
+                if area.type == "VIEW_3D":
+                    area.header_text_set(text)
+                    area.tag_redraw()
+
+    def _find_view3d_region(self, context, mouse_x, mouse_y):
+        win = getattr(context, "window", None)
+        screen = getattr(win, "screen", None) if win is not None else getattr(context, "screen", None)
+        if screen is None:
+            return None, None, None
+        for area in screen.areas:
+            if area.type != "VIEW_3D":
+                continue
+            space = area.spaces.active
+            rv3d = getattr(space, "region_3d", None) if space is not None else None
+            if rv3d is None:
+                continue
+            for region in area.regions:
+                if region.type != "WINDOW":
+                    continue
+                if (region.x <= mouse_x <= region.x + region.width
+                        and region.y <= mouse_y <= region.y + region.height):
+                    return area, region, rv3d
+        return None, None, None
+
+    def _restore_pre_f2f(self, context):
+        from . import props
+
+        scene = context.scene
+        de = props.dock_edit(scene)
+        ctrl_b = geometry.find_puppet_controller(scene, de.partner_puppet_id)
+        if ctrl_b is not None and getattr(self, "_pre_partner_mat", None) is not None:
+            ctrl_b.matrix_world = self._pre_partner_mat.copy()
+        if getattr(self, "_pre_f2f_fields", None) is not None:
+            for key, val in self._pre_f2f_fields.items():
+                docking._de_set(de, key, val)
+        if getattr(self, "_pre_twist", None) is not None:
+            docking._UPDATING_PARAMS_guarded_set(de, "twist_deg", self._pre_twist)
+        if getattr(self, "_pre_gap", None) is not None:
+            docking._UPDATING_PARAMS_guarded_set(de, "gap_nm", self._pre_gap)
+        docking._OVERLAY_STATE["picks"] = []
+        try:
+            context.view_layer.update()
+        except Exception:
+            pass
+        docking.refresh_live_diagnostics(context)
+
+    def invoke(self, context, event):
+        if self.action != "FACE_TO_FACE" or bpy.app.background:
+            return self.execute(context)
+
+        from . import props
+
+        scene = context.scene
+        de = props.dock_edit(scene)
+        if not de.active:
+            self.report({'ERROR'}, "Dock Edit Mode is not active.")
+            return {'CANCELLED'}
+        if de.lock_partner:
+            self.report({'ERROR'}, "Unlock partner before aligning Face to Face.")
+            return {'CANCELLED'}
+
+        screen = getattr(context, "screen", None)
+        has_v3d = screen is not None and any(a.type == "VIEW_3D" for a in screen.areas)
+        if not has_v3d:
+            return self.execute(context)
+
+        ctrl_b = geometry.find_puppet_controller(scene, de.partner_puppet_id)
+        if ctrl_b is None:
+            self.report({'ERROR'}, "Partner controller not found.")
+            return {'CANCELLED'}
+
+        if de.previewing_worst_case:
+            docking.toggle_preview_worst_case(context)
+
+        self._pre_partner_mat = ctrl_b.matrix_world.copy()
+        self._pre_twist = float(de.twist_deg)
+        self._pre_gap = float(de.gap_nm)
+        self._pre_f2f_fields = {
+            k: docking._de_get(de, k, "")
+            for k in ("f2f_anchor_local_json", "f2f_partner_local_json", "f2f_base_partner_json")
+        }
+        self._step = 0
+        self._anchor_pick = None
+        it_a = geometry.find_puppet_item(scene, de.anchor_puppet_id)
+        it_b = geometry.find_puppet_item(scene, de.partner_puppet_id)
+        self._anchor_name = it_a.name if it_a is not None else "Anchor"
+        self._partner_name = it_b.name if it_b is not None else "Partner"
+        docking._OVERLAY_STATE["picks"] = []
+
+        self._set_header(
+            context,
+            f"Face to Face (1/2): Click a spot on {self._anchor_name} | Enter: auto | Esc: cancel",
+        )
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def modal(self, context, event):
+        from . import props
+
+        scene = context.scene
+        de = props.dock_edit(scene)
+        if not de.active:
+            self._set_header(context, None)
+            docking._OVERLAY_STATE["picks"] = []
+            return {'CANCELLED'}
+
+        if event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
+            self._set_header(context, None)
+            self._restore_pre_f2f(context)
+            self.report({'INFO'}, "Cancelled Face to Face alignment.")
+            return {'CANCELLED'}
+
+        if event.type in {'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS':
+            self._set_header(context, None)
+            try:
+                info = docking.face_to_face_align(context, anchor_pick=self._anchor_pick)
+                self.report({'INFO'}, f"Aligned face-to-face ({info['status']})")
+                return {'FINISHED'}
+            except Exception as exc:
+                self._restore_pre_f2f(context)
+                self.report({'ERROR'}, str(exc))
+                return {'CANCELLED'}
+
+        if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+            _area, region, rv3d = self._find_view3d_region(context, event.mouse_x, event.mouse_y)
+            if region is None or rv3d is None:
+                return {'PASS_THROUGH'}
+            coord = (event.mouse_x - region.x, event.mouse_y - region.y)
+            if self._step == 0:
+                hit = docking.pick_puppet_point(context, region, rv3d, coord, de.anchor_puppet_id)
+                if hit is None:
+                    self._set_header(
+                        context,
+                        f"Face to Face (1/2): No surface under cursor — click directly on {self._anchor_name} | Esc: cancel",
+                    )
+                    return {'RUNNING_MODAL'}
+                self._anchor_pick = hit
+                normal_a = docking.compute_pick_normal(context, de.anchor_puppet_id, hit)
+                docking._OVERLAY_STATE["picks"] = [(hit.copy(), normal_a, (0.25, 0.75, 1.0, 1.0))]
+                self._step = 1
+                self._set_header(
+                    context,
+                    f"Face to Face (2/2): Click a spot on {self._partner_name} | Enter: auto | Esc: cancel",
+                )
+                return {'RUNNING_MODAL'}
+
+            hit = docking.pick_puppet_point(context, region, rv3d, coord, de.partner_puppet_id)
+            if hit is None:
+                self._set_header(
+                    context,
+                    f"Face to Face (2/2): No surface under cursor — click directly on {self._partner_name} | Esc: cancel",
+                )
+                return {'RUNNING_MODAL'}
+            self._set_header(context, None)
+            try:
+                info = docking.face_to_face_align(
+                    context, anchor_pick=self._anchor_pick, partner_pick=hit
+                )
+                self.report({'INFO'}, f"Aligned face-to-face ({info['status']})")
+                return {'FINISHED'}
+            except Exception as exc:
+                self._restore_pre_f2f(context)
+                self.report({'ERROR'}, str(exc))
+                return {'CANCELLED'}
+
+        if event.type in {
+            'MIDDLEMOUSE', 'WHEELUPMOUSE', 'WHEELDOWNMOUSE', 'TRACKPADPAN', 'TRACKPADZOOM',
+            'MOUSEMOVE', 'INBETWEEN_MOUSEMOVE',
+            'LEFT_SHIFT', 'RIGHT_SHIFT', 'LEFT_ALT', 'RIGHT_ALT', 'LEFT_CTRL', 'RIGHT_CTRL',
+            'NUMPAD_1', 'NUMPAD_2', 'NUMPAD_3', 'NUMPAD_4', 'NUMPAD_5',
+            'NUMPAD_6', 'NUMPAD_7', 'NUMPAD_8', 'NUMPAD_9', 'NUMPAD_0', 'NUMPAD_PERIOD',
+        }:
+            return {'PASS_THROUGH'}
+        return {'RUNNING_MODAL'}
 
     def execute(self, context):
         try:
@@ -787,21 +1148,24 @@ class PB_OT_sim_react_cut_partition(Operator):
         if node is None or src_cast is None:
             self.report({'ERROR'}, "Select an input substrate cast member on the React node first.")
             return {'CANCELLED'}
+        src_name = str(src_cast.name)
+        src_pid = str(src_cast.puppet_id)
+        src_cast = None
         if len(members) < 2:
             self.report(
                 {'ERROR'},
-                f"Substrate '{src_cast.name}' needs at least 2 chains/domains to Split.",
+                f"Substrate '{src_name}' needs at least 2 chains/domains to Split.",
             )
             return {'CANCELLED'}
         try:
-            ga, gb = docking.suggest_split_partition(context, src_cast.puppet_id)
+            ga, gb = docking.suggest_split_partition(context, src_pid)
         except Exception as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
         self.group_a_csv = ",".join(str(i) for i in ga)
         self.group_b_csv = ",".join(str(i) for i in gb)
-        self.p1_name = f"{src_cast.name}_P1"
-        self.p2_name = f"{src_cast.name}_P2"
+        self.p1_name = f"{src_name}_P1"
+        self.p2_name = f"{src_name}_P2"
         if bpy.app.background:
             return self.execute(context)
         return context.window_manager.invoke_props_dialog(self, width=360)
@@ -825,9 +1189,15 @@ class PB_OT_sim_react_cut_partition(Operator):
             self.report({'ERROR'}, "React node or input substrate cast member not found.")
             return {'CANCELLED'}
 
+        # Copy plain Python fields before partition_substrate_for_split calls s.cast.add()
+        # (CollectionProperty reallocation can invalidate src_cast).
+        src_name = str(src_cast.name)
+        src_pid = str(src_cast.puppet_id)
+        src_cast = None
+
         try:
             if not self.group_a_csv.strip() and not self.group_b_csv.strip():
-                ga, gb = docking.suggest_split_partition(context, src_cast.puppet_id)
+                ga, gb = docking.suggest_split_partition(context, src_pid)
             else:
                 ga = [int(x.strip()) for x in self.group_a_csv.split(",") if x.strip()]
                 gb = [int(x.strip()) for x in self.group_b_csv.split(",") if x.strip()]
@@ -838,29 +1208,68 @@ class PB_OT_sim_react_cut_partition(Operator):
                 gb,
                 product_names=(self.p1_name, self.p2_name),
             )
+            p1_name = str(p1.name) if p1 is not None else "P1"
+            p2_name = str(p2.name) if p2 is not None else "P2"
         except Exception as exc:
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
 
-        self.report({'INFO'}, f"Partitioned '{src_cast.name}' -> {p1.name} + {p2.name}")
+        self.report({'INFO'}, f"Partitioned '{src_name}' -> {p1_name} + {p2_name}")
         return {'FINISHED'}
 
 
 class PB_OT_sim_pose_from_structure(Operator):
-    """Create a fresh pose from the current state (shortcut on Release / Pose Inspector)"""
+    """Create a fresh pose from the current state or by fitting domains to a reference structure"""
     bl_idname = "pb_sim.pose_from_structure"
     bl_label = "New Pose from This"
-    bl_description = "Create a new pose from the current template arrangement to resolve overlaps"
+    bl_description = "Create a new pose from the current arrangement or aligned to a reference PDB/mmCIF"
     bl_options = {'REGISTER', 'UNDO'}
 
     tree_name: StringProperty(name="Brain Tree", default="")
     node_name: StringProperty(name="Node Name", default="")
+    puppet_ids: StringProperty(name="Puppet IDs", default="", options={'SKIP_SAVE'})
+    reference_mol_id: StringProperty(name="Reference Molecule", default="", options={'SKIP_SAVE'})
+    pose_name: StringProperty(name="Pose Name", default="", options={'SKIP_SAVE'})
+    restore_templates: BoolProperty(name="Restore Templates", default=True, options={'SKIP_SAVE'})
 
     def execute(self, context):
         from . import props
 
         scene = context.scene
         s = props.settings(scene)
+
+        # Reference-structure alignment path (used for crystallographic conformations).
+        if self.reference_mol_id:
+            pids = [p.strip() for p in (self.puppet_ids or "").split(",") if p.strip()]
+            if not pids:
+                tree, _node = _resolve_tree_and_node(context, self.tree_name, self.node_name)
+                anchor_cast = _find_cast_for_tree(scene, tree)
+                if anchor_cast is None and 0 <= s.cast_index < len(s.cast):
+                    anchor_cast = s.cast[s.cast_index]
+                if anchor_cast is not None and anchor_cast.puppet_id:
+                    pids = [str(anchor_cast.puppet_id)]
+            if not pids:
+                self.report({'ERROR'}, "No puppet specified for pose_from_structure.")
+                return {'CANCELLED'}
+            try:
+                pose_uid, reports = docking.capture_pose_from_reference(
+                    context,
+                    pids,
+                    self.reference_mol_id,
+                    pose_name=self.pose_name,
+                    restore_templates=bool(self.restore_templates),
+                )
+            except Exception as exc:
+                self.report({'ERROR'}, str(exc))
+                return {'CANCELLED'}
+            pose = geometry.find_pose_by_uid(scene, pose_uid)
+            pname = pose.name if pose is not None else pose_uid
+            self.report(
+                {'INFO'},
+                f"Captured '{pname}' aligned to '{self.reference_mol_id}' ({len(reports)} member(s))",
+            )
+            return {'FINISHED'}
+
         tree, _node = _resolve_tree_and_node(context, self.tree_name, self.node_name)
         anchor_cast = _find_cast_for_tree(scene, tree)
         if anchor_cast is None and 0 <= s.cast_index < len(s.cast):
@@ -868,20 +1277,25 @@ class PB_OT_sim_pose_from_structure(Operator):
         if anchor_cast is None:
             self.report({'WARNING'}, "No cast puppet found.")
             return {'CANCELLED'}
+        anchor_pid = str(anchor_cast.puppet_id)
+        anchor_name = str(anchor_cast.name)
+        anchor_cast = None
 
         # If a second cast puppet exists, open Dock Edit Mode with a fresh complex pose.
         partner_cast = next(
-            (c for c in s.cast if not c.is_derived_product and c.puppet_id != anchor_cast.puppet_id),
+            (c for c in s.cast if not c.is_derived_product and c.puppet_id != anchor_pid),
             None,
         )
         if partner_cast is not None:
+            partner_pid = str(partner_cast.puppet_id)
+            partner_cast = None
             try:
                 pose, _mode = docking.enter_dock_edit(
                     context,
                     "",
-                    anchor_cast.puppet_id,
-                    partner_cast.puppet_id,
-                    pose_name=f"{anchor_cast.name} Release Pose",
+                    anchor_pid,
+                    partner_pid,
+                    pose_name=self.pose_name or f"{anchor_name} Release Pose",
                 )
             except Exception as exc:
                 self.report({'ERROR'}, str(exc))
@@ -891,10 +1305,10 @@ class PB_OT_sim_pose_from_structure(Operator):
 
         # Single-puppet fallback: capture a fresh ScenePose immediately.
         bpy.ops.proteinblender.create_pose(
-            pose_name=f"{anchor_cast.name} Pose {len(scene.pose_library) + 1}",
-            puppet_ids=anchor_cast.puppet_id,
+            pose_name=self.pose_name or f"{anchor_name} Pose {len(scene.pose_library) + 1}",
+            puppet_ids=anchor_pid,
         )
-        self.report({'INFO'}, f"Captured new pose for '{anchor_cast.name}'.")
+        self.report({'INFO'}, f"Captured new pose for '{anchor_name}'.")
         return {'FINISHED'}
 
 
@@ -963,6 +1377,156 @@ class PB_OT_sim_test_on_puppet(Operator):
         else:
             self._append_log(s, f"Node: {label}")
 
+    def _ensure_snapshot(self, context, s):
+        scene = context.scene
+        if TEST_SNAPSHOT_KEY in scene and scene[TEST_SNAPSHOT_KEY]:
+            return
+        records = []
+        seen = set()
+        for c in s.cast:
+            if getattr(c, "is_derived_product", False) or not c.puppet_id:
+                continue
+            for rec in _snapshot_puppet_transforms(context, c.puppet_id):
+                if rec["name"] not in seen:
+                    seen.add(rec["name"])
+                    records.append(rec)
+        scene[TEST_SNAPSHOT_KEY] = json.dumps(records, separators=(",", ":"))
+
+    def _restore_snapshot(self, context):
+        scene = context.scene
+        raw = scene.get(TEST_SNAPSHOT_KEY)
+        if raw:
+            try:
+                _restore_puppet_transforms(context, json.loads(raw))
+            except (ValueError, TypeError):
+                pass
+        if TEST_SNAPSHOT_KEY in scene:
+            del scene[TEST_SNAPSHOT_KEY]
+
+    def _resolve_start(self, brain_tree, tree):
+        resolve_fn = getattr(brain_tree, "resolve_start_node", None)
+        if resolve_fn is not None:
+            node = resolve_fn(tree)
+            if node is not None and not getattr(node, "mute", False):
+                return node
+        poses = [n for n in tree.nodes if n.bl_idname == "PBNodePose" and not getattr(n, "mute", False)]
+        if not poses:
+            return None
+        sort_fn = getattr(brain_tree, "_sort_nodes", lambda ns: sorted(ns, key=lambda n: (-n.location.y, n.location.x, n.name)))
+        flagged = [n for n in poses if getattr(n, "start_here", False)]
+        if flagged:
+            return sort_fn(flagged)[0]
+        roots = [
+            n for n in poses
+            if not any(
+                not getattr(u, "mute", False)
+                for u in (brain_tree.upstream_nodes(n) if hasattr(brain_tree, "upstream_nodes") else ())
+            )
+        ]
+        return sort_fn(roots or poses)[0]
+
+    def _executable_next(self, brain_tree, tree, node, branch):
+        """Follow active (unmuted) outgoing edges for ``branch``; NEVER fall through Fail -> Pass."""
+        if node is None or getattr(node, "mute", False):
+            return []
+
+        branch = (branch or "NEXT").upper()
+        sort_fn = getattr(
+            brain_tree,
+            "_sort_nodes",
+            lambda ns: sorted(ns, key=lambda n: (-n.location.y, n.location.x, n.name)),
+        )
+
+        # Back To resolves to its target Pose only when that target is unmuted.
+        if node.bl_idname == "PBNodeBackTo":
+            if branch == "FAIL":
+                return []
+            find_fn = getattr(brain_tree, "find_node_by_id", None)
+            tid = getattr(node, "target_node_id", "")
+            target = (
+                find_fn(tree, tid)
+                if find_fn is not None
+                else next((n for n in tree.nodes if getattr(n, "node_id", "") == tid), None)
+            )
+            if target is not None and not getattr(target, "mute", False):
+                return [target]
+            return []
+
+        # Prefer brain_tree.active_nodes_and_edges when exposed by brain_tree.py.
+        active_fn = getattr(brain_tree, "active_nodes_and_edges", None)
+        if active_fn is not None:
+            try:
+                res = active_fn(tree)
+                if isinstance(res, tuple) and len(res) == 2:
+                    active_nodes, edges = res
+                    active_ids = {
+                        getattr(n, "node_id", n) for n in (active_nodes.values() if isinstance(active_nodes, dict) else active_nodes)
+                    }
+                    nid = getattr(node, "node_id", "")
+                    if nid not in active_ids:
+                        return []
+                    # Support dict keyed by (node_id, branch) or {node_id: {branch: [...]}} or list of triples.
+                    raw_targets = None
+                    if isinstance(edges, dict):
+                        if (nid, branch) in edges:
+                            raw_targets = edges[(nid, branch)]
+                        elif nid in edges and isinstance(edges[nid], dict):
+                            edge_map = edges[nid]
+                            if node.bl_idname in ("PBNodeProximity", "PBNodeChance"):
+                                key = "FAIL" if branch == "FAIL" else "PASS"
+                                raw_targets = edge_map.get(key) or edge_map.get(key.title()) or []
+                            elif branch != "FAIL":
+                                raw_targets = (
+                                    edge_map.get("NEXT")
+                                    or edge_map.get("PASS")
+                                    or edge_map.get("Then")
+                                    or edge_map.get("Next")
+                                    or []
+                                )
+                            else:
+                                raw_targets = []
+                    if raw_targets is not None:
+                        resolved = []
+                        find_fn = getattr(brain_tree, "find_node_by_id", None)
+                        for item in raw_targets:
+                            target = item if isinstance(item, bpy.types.Node) else (
+                                find_fn(tree, item) if find_fn is not None else None
+                            )
+                            if target is not None and not getattr(target, "mute", False):
+                                resolved.append(target)
+                        return sort_fn(resolved)
+            except Exception:
+                pass
+
+        # Deterministic muted-aware socket walk matching compiler semantics.
+        if node.bl_idname in ("PBNodeProximity", "PBNodeChance"):
+            sock_name = "Fail" if branch == "FAIL" else "Pass"
+            sock = next((s for s in node.outputs if s.name == sock_name), None)
+        else:
+            if branch == "FAIL":
+                return []
+            sock = node.outputs[0] if len(node.outputs) else None
+        if sock is None:
+            return []
+
+        def _walk_sock(s, seen):
+            out = []
+            for lk in s.links:
+                if not lk.is_valid or getattr(lk, "is_muted", False):
+                    continue
+                dst = lk.to_node
+                if dst.bl_idname == "NodeReroute":
+                    if dst.name in seen:
+                        continue
+                    seen.add(dst.name)
+                    for r_out in dst.outputs:
+                        out.extend(_walk_sock(r_out, seen))
+                elif not getattr(dst, "mute", False):
+                    out.append(dst)
+            return out
+
+        return sort_fn(_walk_sock(sock, set()))
+
     def execute(self, context):
         from . import brain_tree, props
 
@@ -970,32 +1534,31 @@ class PB_OT_sim_test_on_puppet(Operator):
         s = props.settings(scene)
 
         if self.action == "STOP":
+            self._restore_snapshot(context)
             s.test_puppet_active = False
             s.test_puppet_node_id = ""
             self._append_log(s, "Stopped Test on Puppet")
-            self.report({'INFO'}, "Stopped Test on Puppet.")
+            self.report({'INFO'}, "Stopped Test on Puppet and restored template transforms.")
             return {'FINISHED'}
 
         item, tree = self._resolve_cast_and_tree(context)
         if item is None or tree is None:
             self.report({'WARNING'}, "No agent brain available to test.")
             return {'CANCELLED'}
+        item_uid = int(item.uid)
+        item_name = str(item.name)
 
         if self.action == "START":
-            start_node = next(
-                (n for n in tree.nodes if n.bl_idname == "PBNodePose" and getattr(n, "start_here", False)),
-                None,
-            )
+            start_node = self._resolve_start(brain_tree, tree)
             if start_node is None:
-                start_node = next((n for n in tree.nodes if n.bl_idname == "PBNodePose"), None)
-            if start_node is None:
-                self.report({'WARNING'}, "Brain has no Pose nodes yet.")
+                self.report({'WARNING'}, "Brain has no active Pose nodes yet.")
                 return {'CANCELLED'}
+            self._ensure_snapshot(context, s)
             s.test_puppet_active = True
-            s.test_puppet_cast_uid = int(item.uid)
+            s.test_puppet_cast_uid = item_uid
             s.test_puppet_log_json = "[]"
             self._visit_node(context, s, tree, start_node)
-            self.report({'INFO'}, f"Testing '{item.name}' from '{start_node.label or start_node.name}'")
+            self.report({'INFO'}, f"Testing '{item_name}' from '{start_node.label or start_node.name}'")
             return {'FINISHED'}
 
         find_fn = getattr(brain_tree, "find_node_by_id", None)
@@ -1004,33 +1567,17 @@ class PB_OT_sim_test_on_puppet(Operator):
             if (find_fn is not None and s.test_puppet_node_id)
             else next((n for n in tree.nodes if getattr(n, "node_id", "") == s.test_puppet_node_id), None)
         )
-        if cur is None:
-            # Auto-start if user clicked Next/Pass/Play Sequence directly.
-            cur = next(
-                (n for n in tree.nodes if n.bl_idname == "PBNodePose" and getattr(n, "start_here", False)),
-                next((n for n in tree.nodes if n.bl_idname == "PBNodePose"), None),
-            )
+        if cur is None or getattr(cur, "mute", False):
+            cur = self._resolve_start(brain_tree, tree)
             if cur is None:
-                self.report({'WARNING'}, "Brain has no Pose nodes.")
+                self.report({'WARNING'}, "Brain has no active Pose nodes.")
                 return {'CANCELLED'}
+            self._ensure_snapshot(context, s)
             s.test_puppet_active = True
-            s.test_puppet_cast_uid = int(item.uid)
-
-        next_fn = getattr(brain_tree, "next_nodes", None)
-
-        def _get_next(node, branch):
-            if next_fn is not None:
-                return list(next_fn(tree, node, branch))
-            outs = []
-            for sock in node.outputs:
-                if branch in ("PASS", "FAIL") and sock.name.upper() != branch:
-                    continue
-                for lk in sock.links:
-                    if lk.is_valid:
-                        outs.append(lk.to_node)
-            return outs
+            s.test_puppet_cast_uid = item_uid
 
         if self.action == "PLAY_SEQUENCE":
+            self._ensure_snapshot(context, s)
             visited = set()
             node = cur
             steps = 0
@@ -1040,21 +1587,20 @@ class PB_OT_sim_test_on_puppet(Operator):
                     break
                 visited.add(nid)
                 self._visit_node(context, s, tree, node)
-                cands = _get_next(node, "PASS") or _get_next(node, "NEXT")
+                cands = self._executable_next(brain_tree, tree, node, "PASS")
                 node = cands[0] if cands else None
                 steps += 1
-            self.report({'INFO'}, f"Played {steps} node step(s) on '{item.name}'.")
+            self.report({'INFO'}, f"Played {steps} node step(s) on '{item_name}'.")
             return {'FINISHED'}
 
         branch = self.action  # PASS | FAIL | NEXT
-        cands = _get_next(cur, branch)
-        if not cands and branch != "NEXT":
-            cands = _get_next(cur, "NEXT")
+        cands = self._executable_next(brain_tree, tree, cur, branch)
         if not cands:
             self._append_log(s, f"No outgoing '{branch}' wire from {cur.label or cur.name}")
             self.report({'INFO'}, f"No outgoing '{branch}' wire (agent stays in current state).")
             return {'FINISHED'}
 
+        self._ensure_snapshot(context, s)
         nxt = cands[0]
         self._visit_node(context, s, tree, nxt)
         self.report({'INFO'}, f"Stepped {branch} -> {nxt.label or nxt.name}")
@@ -1222,7 +1768,7 @@ class PB_OT_sim_load_example(Operator):
         name="Example",
         items=[
             ("ADK", "Adenylate Kinase (Open/Closed)", "2-state open/closed diffusion (4AKE/1AKE)"),
-            ("EFTU", "EF-Tu / EF-Ts (Dock & Release)", "Hinged domain binding and release (1EFC/1EFU/1OB2)"),
+            ("EFTU", "EF-Tu / EF-Ts (Dock & Release)", "Hinged domain binding and release (1EFU/1EFC)"),
             ("ECORV", "EcoRV + Duplex DNA (Cleavage)", "Full enzyme turnover with React (Split) (1RVA/1RVC)"),
         ],
         default="ADK",
