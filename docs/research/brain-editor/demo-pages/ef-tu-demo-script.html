@@ -1,0 +1,277 @@
+<title>EF-Tu Demo Script</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a presenter's script, scanned while talking
+   IDEA a cue sheet; the run's own frame axis is the spine
+   PICTURE four stills over the real state timeline of the seed 1 run
+   COLOUR white, blue ink, and the agents' own state colours: grey, yellow, green, two blues
+   TYPE Red Hat Display + Red Hat Text
+   LAYOUT title and key facts, stills and timeline full width; below, each menu is steps beside its screenshot */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0c1426);--ink:light-dark(#122044,#e9eefb);--mut:light-dark(#4c5878,#aab6d3);--line:light-dark(#d3d9e8,#2b3856);--field:light-dark(#eaf0fb,#15203b);--say:light-dark(#122044,#1d2c54);--sayink:#f3f6ff;--off:light-dark(#b9bcc6,#9a9ea9);--dock:light-dark(#d9ab1f,#dcb23a);--on:light-dark(#2f9460,#46ab77);--free:light-dark(#6f9fe0,#6f9fe0);--busy:light-dark(#2f4f9a,#4468bd)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,60px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.in{max-width:1240px;margin:0 auto}
+.tint{background:var(--field)}
+h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;line-height:1.08;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h1{font-size:clamp(32px,4.6vw,50px);font-weight:700}
+h2{font-size:clamp(26px,3.2vw,36px);font-weight:700}
+h3{font-size:20px;font-weight:700}
+p{margin:0;max-width:68ch}
+p+p,h2+p,h3+p{margin-top:10px}
+a{color:inherit}
+.top{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px 48px;align-items:end;margin-bottom:22px}
+.top p{font-size:17px}
+.stills{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+figure{margin:0}
+.stills img{display:block;width:100%}
+figcaption{font-size:14px;color:var(--mut)}
+.stills b{color:var(--ink);white-space:nowrap}
+.lanes{margin-top:18px;display:grid;gap:5px}
+.lane{display:grid;grid-template-columns:66px minmax(0,1fr);gap:10px;align-items:center;font-size:14px}
+.bar{position:relative;height:17px;background:var(--off)}
+.bar i{position:absolute;top:0;bottom:0}
+.axis{position:relative;height:20px;font-size:13px;color:var(--mut)}
+.axis span{position:absolute;transform:translateX(-50%)}
+.key{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;margin-top:10px}
+.key span{display:inline-flex;gap:7px;align-items:center}
+.sw{width:14px;height:14px;display:inline-block;flex:none}
+nav{display:flex;flex-wrap:wrap;gap:8px 22px;font-size:15px;font-weight:500;margin-top:20px}
+nav a{padding:6px 0}
+.three{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;margin-top:24px}
+.three img{width:100%;max-width:300px;display:block}
+.rule{border-top:4px solid}
+.three .rule{padding-top:12px}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 48px;margin-top:26px}
+ul{margin:10px 0 0;padding-left:20px;max-width:68ch}
+li+li{margin-top:6px}
+.say{background:var(--say);color:var(--sayink);padding:16px 20px;margin-top:18px;max-width:none}
+.say b{display:block;font-size:14px;margin-bottom:4px}
+table{border-collapse:collapse;width:100%;font-size:15px;margin-top:18px}
+th,td{text-align:left;vertical-align:top;padding:9px 14px 9px 0;border-bottom:1px solid var(--line)}
+th{font-weight:700}
+.menu{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr);gap:24px 56px;align-items:start}
+.menu .shots{display:grid;gap:14px;justify-items:start}
+.shots img{display:block;width:auto;max-width:100%;border:1px solid var(--line)}
+.drives{font-weight:500;margin-top:10px}
+ol{margin:18px 0 0;padding:0;list-style:none;counter-reset:none}
+ol li{display:grid;grid-template-columns:38px minmax(0,1fr);gap:8px;padding:9px 0;border-top:1px solid var(--line);margin:0}
+ol li>b:first-child{font-family:"Red Hat Display";font-size:18px;font-variant-numeric:tabular-nums}
+.ui{font-weight:700}
+.watch{border-left:0;background:color-mix(in srgb,var(--dock) 20%,var(--bg));padding:12px 16px;margin-top:16px;max-width:none}
+pre{background:var(--field);padding:14px 16px;margin:12px 0 0;overflow-x:auto;font:14px/1.5 ui-monospace,Consolas,monospace}
+.tint pre{background:var(--bg)}
+.scroll{overflow-x:auto}
+button{font:500 15px "Red Hat Text",system-ui;color:var(--ink);background:none;border:1px solid var(--mut);padding:9px 14px;min-height:44px;cursor:pointer;margin-top:10px}
+button:hover{background:var(--field)}
+button:focus-visible,a:focus-visible{outline:3px solid var(--free);outline-offset:2px}
+@media(max-width:860px){.menu{grid-template-columns:minmax(0,1fr)}.top{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.stills{grid-template-columns:repeat(2,minmax(0,1fr))}.three,.two{grid-template-columns:minmax(0,1fr)}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{border:0;padding:3px 0}.stack td:first-child{font-weight:700}}
+</style>
+
+<div class="band"><div class="in">
+ <div class="top">
+  <h1>EF-Tu demo script: a protein cycle, driven from six menus</h1>
+  <p>Two bacterial proteins wander, meet, change shape and part. Nothing is hand-animated. The presenter sets up who they are and when they change, then presses Simulate.</p>
+ </div>
+ <div class="stills">
+  <figure><img src="img/f001.webp" alt="All four EF-Tu grey, all four EF-Ts light blue"><figcaption><b>Frame 1.</b> Everyone wanders</figcaption></figure>
+  <figure><img src="img/f120.webp" alt="One EF-Tu is yellow next to a dark blue EF-Ts"><figcaption><b>Frame 120.</b> First pair docked</figcaption></figure>
+  <figure><img src="img/f185.webp" alt="One EF-Tu green, another yellow"><figcaption><b>Frame 185.</b> First let go and is On; second pair docked</figcaption></figure>
+  <figure><img src="img/f245.webp" alt="One EF-Tu green, the rest grey"><figcaption><b>Frame 245.</b> First is back to Off; second is On</figcaption></figure>
+ </div>
+ <div class="lanes" id="lanes"></div>
+ <div class="key">
+  <span><i class="sw" style="background:var(--off)"></i>EF-Tu Off</span><span><i class="sw" style="background:var(--dock)"></i>EF-Tu Docked</span><span><i class="sw" style="background:var(--on)"></i>EF-Tu On</span><span><i class="sw" style="background:var(--free)"></i>EF-Ts Free</span><span><i class="sw" style="background:var(--busy)"></i>EF-Ts Busy</span>
+ </div>
+ <p style="margin-top:12px;font-size:14px;color:var(--mut)">The timeline is the actual run: seed 1, four of each, 24 nm box. Colors start changing at each edge and finish 12 frames later. Stills use the same view of the proteins without the box.</p>
+ <nav aria-label="Sections"><a href="#before">Before you start</a><a href="#what">What we simulate</a><a href="#map">How the UI drives it</a><a href="#import">Build it</a><a href="#run">Run it</a><a href="#live">Change it live</a><a href="#limits">Limits</a></nav>
+</div></div>
+
+<div class="band tint" id="before"><div class="in">
+ <h2>Before you start</h2>
+ <div class="two">
+  <div><h3>Open this build</h3>
+   <p>Paste into PowerShell. The proteins download live, so you need internet.</p>
+   <pre id="cmd">cd &lt;path to your ProteinBlender checkout&gt;
+&amp; "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --factory-startup --python dev_register.py</pre>
+   <button id="copy" type="button">Copy commands</button></div>
+  <div><h3>Two ways to run the demo</h3>
+   <ul><li><b>From scratch (recommended for this audience):</b> steps 1 to 23 below. Rehearse it once for time.</li>
+   <li><b>Fallback:</b> in Agents, click <b>Load EF-Tu Example</b>. It runs the same setup in about 5 seconds, then you explain what each menu now holds.</li>
+   <li>Keep the fallback open in a second Blender window in case a download fails.</li></ul></div>
+ </div>
+</div></div>
+
+<div class="band" id="what"><div class="in">
+ <h2>What we are simulating</h2>
+ <p>EF-Tu carries tRNAs to the ribosome, where bacteria build proteins. It works as a switch: with GDP it is off, with GTP it is on. GDP leaves slowly by itself, so a helper, EF-Ts, binds EF-Tu and speeds its release. GTP then takes its place and EF-Ts leaves.</p>
+ <div class="say"><b>Say</b>“This is a molecular switch and the protein that resets it. We are going to teach the software what each one looks like in each state, and what makes it change. Then we let them find each other.”</div>
+ <div class="three">
+  <div class="rule" style="border-color:var(--off)"><h3>Off</h3><img src="img/off.webp" alt="EF-Tu surface in its Off shape, grey"><p>GDP-bound EF-Tu, from PDB 1EFC chain A. Residues 8 to 393. Waits until it meets a free EF-Ts.</p></div>
+  <div class="rule" style="border-color:var(--dock)"><h3>Docked</h3><img src="img/docked.webp" alt="EF-Tu surface in its Docked shape, yellow"><p>EF-Tu held by EF-Ts, from PDB 1EFU chains A and B. Domains 2 and 3 have turned about 16° against domain 1. Lasts 60 frames.</p></div>
+  <div class="rule" style="border-color:var(--on)"><h3>On</h3><img src="img/on.webp" alt="EF-Tu surface in its On shape, green and more compact"><p>EF-Tu with a GTP look-alike, from PDB 1OB2 chain A. The same parts have turned about 95°. Lasts 80 frames, then back to Off.</p></div>
+ </div>
+ <div class="two">
+  <div><h3>What makes it move</h3>
+   <ul><li>Brownian motion only: every step is a random shift and a random turn, sized for each protein.</li>
+   <li>Nothing attracts, steers or pulls. Walls keep agents in the box and they cannot walk into each other.</li>
+   <li>A pair binds only when the two are close and their binding sites face each other. It then stays exactly where the walk brought it and drifts as one.</li></ul></div>
+  <div><h3>What is simplified</h3>
+   <ul><li>Two rigid parts per EF-Tu (domain 1, domains 2 and 3) and one rigid EF-Ts.</li>
+   <li>GDP and GTP are not drawn. The color stands for them.</li>
+   <li>In the cell the ribosome ends the On state. Here a timer does, and the wait lengths are chosen for viewing.</li>
+   <li>The 1OB2 structure also holds a tRNA and an antibiotic, so On is a stand-in.</li></ul></div>
+ </div>
+</div></div>
+
+<div class="band tint" id="map"><div class="in">
+ <h2>Each menu answers one question</h2>
+ <p>Read the right-hand column top to bottom and you have the order of work. The first four exist today in ProteinBlender; Agents and Simulation are new.</p>
+ <div class="scroll"><table class="stack">
+  <thead><tr><th>Menu</th><th>Question it answers</th><th>In this demo</th><th>What it hands on</th></tr></thead>
+  <tbody>
+  <tr><td>Protein Import</td><td>Which structures?</td><td>1EFC, 1EFU, 1OB2</td><td>Chains in the outliner</td></tr>
+  <tr><td>PB Outliner</td><td>Which parts move?</td><td>Split chain A after residue 204</td><td>Two rigid parts</td></tr>
+  <tr><td>Protein Puppet Maker</td><td>What is one thing?</td><td>EF-Tu (two parts), EF-Ts (one chain)</td><td>Two puppets</td></tr>
+  <tr><td>Protein Pose Library</td><td>What shapes can it take?</td><td>Off; Free and Busy</td><td>Saved poses</td></tr>
+  <tr><td>Agents</td><td>What state is it in, and why does it change?</td><td>Off, Docked, On and three transitions</td><td>The brain</td></tr>
+  <tr><td>Simulation</td><td>How many, where, for how long?</td><td>4 + 4, 24 nm box, 250 frames</td><td>Keyframes</td></tr>
+  </tbody></table></div>
+ <div class="say"><b>Say</b>“The menus separate what a protein is, how it behaves, and the experiment. You can change the experiment without touching the protein.”</div>
+</div></div>
+
+<div class="band" id="import"><div class="in menu">
+ <div><h2>Protein Import and PB Outliner</h2>
+  <p class="drives">Drives: the raw material. The outliner is where you decide which pieces can move on their own.</p>
+  <ol>
+   <li><b>1</b><span>Method <span class="ui">PDB</span>, PDB ID <span class="ui">1EFC</span>, click <span class="ui">Download</span>.</span></li>
+   <li><b>2</b><span>In PB Outliner, click the <span class="ui">pencil</span> on <span class="ui">1EFC Chain A</span>. The dialog shows the valid range, 8 to 393.</span></li>
+   <li><b>3</b><span>Set <span class="ui">Number of Domains</span> to 2. Set the first row’s <span class="ui">End</span> to 204; the second becomes 205 to 393. Click OK.</span></li>
+  </ol>
+  <div class="say"><b>Say</b>“EF-Tu’s domain 1 and domains 2 and 3 swing against each other. Splitting here tells the software where the hinge is.”</div>
+  <p class="watch">After the split, the first part shows as “Chain A: 8-204” even if you type a name. That is a known naming bug.</p></div>
+ <div class="shots"><img src="img/import.png" alt="Protein Import menu above the PB Outliner listing 1EFC chains A and B"></div>
+</div></div>
+
+<div class="band tint" id="puppet"><div class="in menu">
+ <div><h2>Protein Puppet Maker</h2>
+  <p class="drives">Drives: identity. A puppet is the group of parts that will become one agent. The simulation copies it and leaves the original alone.</p>
+  <ol>
+   <li><b>4</b><span>Expand Chain A and tick both of its parts. Click <span class="ui">Create New Puppet</span>, name it <span class="ui">EF-Tu</span>.</span></li>
+   <li><b>5</b><span>Untick them. Save EF-Tu’s first pose now (step 6) before making another puppet.</span></li>
+  </ol>
+  <div class="say"><b>Say</b>“From here on we work with EF-Tu as one thing, the way a puppeteer does.”</div></div>
+ <div class="shots"><img src="img/puppet.png" alt="Both parts of chain A ticked in the outliner, with Create New Puppet below"></div>
+</div></div>
+
+<div class="band" id="poses"><div class="in menu">
+ <div><h2>Protein Pose Library</h2>
+  <p class="drives">Drives: the shapes a brain can choose from. Each saved pose becomes a state.</p>
+  <ol>
+   <li><b>6</b><span><span class="ui">Create Pose</span>, name it <span class="ui">Off</span>, OK.</span></li>
+   <li><b>7</b><span>Download <span class="ui">1EFU</span>. Tick its <span class="ui">Chain B</span>, create a puppet named <span class="ui">EF-Ts</span>, then untick.</span></li>
+   <li><b>8</b><span><span class="ui">Create Pose</span> <span class="ui">Free</span>, with EF-Tu unticked in the dialog.</span></li>
+   <li><b>9</b><span><span class="ui">Create Pose</span> <span class="ui">Busy</span>, again with EF-Tu unticked. Same shape; it will get its own color.</span></li>
+   <li><b>10</b><span>Download <span class="ui">1OB2</span>. It supplies the On shape; no puppet needed.</span></li>
+  </ol>
+  <p class="watch">Create Pose ticks every puppet by default. If EF-Tu stays ticked, Free and Busy will also become EF-Tu states.</p></div>
+ <div class="shots"><img src="img/poses.png" alt="Pose Library with Create Pose and pose cards"></div>
+</div></div>
+
+<div class="band tint" id="agents"><div class="in">
+ <div class="menu"><div><h2>Agents: states</h2>
+  <p class="drives">Drives: behavior. Making a puppet an agent gives it a brain, and fills in one state for each of its poses.</p>
+  <ol>
+   <li><b>11</b><span><span class="ui">Make Agent from Puppet</span>: EF-Ts. Give Free a light blue and Busy a dark blue.</span></li>
+   <li><b>12</b><span><span class="ui">Make Agent from Puppet</span>: EF-Tu. Keep it selected.</span></li>
+   <li><b>13</b><span><span class="ui">Pose from Structure</span>: 1EFU, chain A, name <span class="ui">Docked</span>.</span></li>
+   <li><b>14</b><span><span class="ui">Pose from Structure</span>: 1OB2, chain A, name <span class="ui">On</span>.</span></li>
+   <li><b>15</b><span>Click a state, then <span class="ui">Show on Puppet</span> to preview its shape and color.</span></li>
+   <li><b>16</b><span>Click the <span class="ui">eyedropper</span> beside Binding Site. Choose complex <span class="ui">1EFU</span>, this agent’s chain A, binds EF-Ts, its chain B.</span></li>
+  </ol>
+  <div class="say"><b>Say</b>“I never posed this by hand. The software lined up each part with a published structure and saved the result as a state. And it read the binding surfaces off the real complex: 43 residues on EF-Tu, 33 on EF-Ts.”</div>
+  <p class="watch">The eyedropper opens on 1EFC. Change it to 1EFU, or the sites will be wrong. The state at the top of the list is the start state.</p></div>
+  <div class="shots"><img src="img/agents_states.png" alt="Agents menu with EF-Tu selected and its three colored states"><img src="img/dlg_pose.png" alt="Pose from Structure dialog"><img src="img/dlg_sites.png" alt="Binding Sites from Complex dialog"></div></div>
+</div></div>
+
+<div class="band" id="rules"><div class="in menu">
+ <div><h2>Agents: transitions</h2>
+  <p class="drives">Drives: the story. Each line reads as a sentence: from, to, and why.</p>
+  <ol>
+   <li><b>17</b><span>Click <span class="ui">+</span> three times. The states link up in list order: Off → Docked → On → Off.</span></li>
+   <li><b>18</b><span><span class="ui">Off → Docked</span>: When <span class="ui">Touches another agent</span>. Agent EF-Ts, in state Free, partner becomes Busy. Keep Within 0.60 nm and Stick together. Tick <span class="ui">Only if binding sites face each other</span>.</span></li>
+   <li><b>19</b><span><span class="ui">Docked → On</span>: After a time, 60 frames. Tick <span class="ui">Let go of partner</span>, partner EF-Ts, becomes Free.</span></li>
+   <li><b>20</b><span><span class="ui">On → Off</span>: After a time, 80 frames.</span></li>
+  </ol>
+  <table class="stack"><thead><tr><th>Control</th><th>What it changes on screen</th></tr></thead><tbody>
+   <tr><td>Within (nm)</td><td>How close counts as touching. Smaller is tighter and rarer</td></tr>
+   <tr><td>Facing within</td><td>How squarely the two sites must point at each other</td></tr>
+   <tr><td>Partner becomes</td><td>One meeting changes both proteins</td></tr>
+   <tr><td>Random</td><td>Makes the wait an average, so copies do not change together</td></tr>
+   <tr><td>Change over (on a state)</td><td>Frames spent morphing shape and color, 12 by default</td></tr>
+   <tr><td>Speed (on an agent)</td><td>1 is natural for its size</td></tr></tbody></table>
+  <div class="say"><b>Say</b>“This is the brain. A timer moves it along, or a meeting does. Orientation matters: if it bumps the wrong side, nothing happens.”</div></div>
+ <div class="shots"><img src="img/rule_touch.png" alt="Off to Docked transition set to Touches another agent"><img src="img/rule_timer.png" alt="Docked to On transition set to After a time, 60 frames"></div>
+</div></div>
+
+<div class="band tint" id="run"><div class="in menu">
+ <div><h2>Simulation</h2>
+  <p class="drives">Drives: the experiment. How many of each, how much room, and how long to watch.</p>
+  <ol>
+   <li><b>21</b><span>Set EF-Ts to 4 and EF-Tu to 4. Click <span class="ui">Add Box</span>; Box Size 24 nm. Tick <span class="ui">Skip the Wait</span>.</span></li>
+   <li><b>22</b><span>Point at the checklist: it names what is missing, and Simulate stays off until it is empty. Click <span class="ui">Simulate</span> (about 2 seconds).</span></li>
+   <li><b>23</b><span>Click <span class="ui">Play</span>. The menu should read “9 state changes, 2 bindings, 2 releases”.</span></li>
+  </ol>
+  <table class="stack"><thead><tr><th>Pause at</th><th>Point out</th></tr></thead><tbody>
+   <tr><td>Frame 88</td><td>First meeting. EF-Tu starts to yellow, EF-Ts darkens</td></tr>
+   <tr><td>Frame 148</td><td>It lets go. EF-Tu folds into the green On shape</td></tr>
+   <tr><td>Frame 161</td><td>A second pair binds, independently</td></tr>
+   <tr><td>Frame 228</td><td>The first EF-Tu starts back to Off: full cycle</td></tr></tbody></table>
+  <div class="say"><b>Say</b>“Skip the Wait ran 189 frames of the same unguided walk out of sight, and says so. These are ordinary Blender keyframes now: scrub, render or save them.”</div></div>
+ <div class="shots"><img src="img/sim_before.png" alt="Simulation menu with checklist: Press Add Box"><img src="img/sim_after.png" alt="Simulation menu after running: 9 state changes, 2 bindings, 2 releases"></div>
+</div></div>
+
+<div class="band" id="live"><div class="in">
+ <h2>Change it live: this is the point</h2>
+ <p>Each edit shows “Out of date: simulate again” in the Simulation menu. Simulate Again replaces only the last run’s copies. Puppets and poses stay as they were.</p>
+ <div class="scroll"><table class="stack"><thead><tr><th>Change</th><th>Where</th><th>What to show</th></tr></thead><tbody>
+  <tr><td>Seed 1 → 2</td><td>Simulation</td><td>Same brains, different meetings. Seeds 1 to 3 each gave two bindings</td></tr>
+  <tr><td>Within 0.60 → 0.20</td><td>Agents, Off → Docked</td><td>Pickier binding. Seed 1 still gives two bindings, after 132 skipped frames, and the pair sits closer</td></tr>
+  <tr><td>Docked color</td><td>Agents, states</td><td>The color belongs to the state, not to a copy</td></tr>
+  <tr><td>Docked wait 60 → 30</td><td>Agents, Docked → On</td><td>Pairs hold on half as long</td></tr>
+ </tbody></table></div>
+ <p style="margin-top:12px;font-size:14px;color:var(--mut)">The seed and Within results were run for this script. The color and wait edits were not; rehearse them.</p>
+</div></div>
+
+<div class="band tint" id="limits"><div class="in">
+ <h2>Limits, and how to answer for them</h2>
+ <div class="two">
+  <div><h3>If someone asks</h3><ul>
+   <li><b>“Is that the real docked position?”</b> No. They bind where the walk brings them. At the default setting the drawn surfaces sit 0.8 to 0.9 nm apart; at Within 0.20, 0.5 to 0.7 nm on seed 1.</li>
+   <li><b>“Why bind at all from there?”</b> We chose not to pull them in. Snapping to the crystal position would be hidden steering.</li>
+   <li><b>“Are the rates real?”</b> No. Motion uses each protein’s size; the waits are chosen for viewing.</li>
+   <li><b>“Can I use my own protein?”</b> The menus are not specific to EF-Tu, but this is the only pair tested end to end.</li>
+   <li><b>“Where is the node editor?”</b> Planned. The list came first.</li></ul></div>
+  <div><h3>Avoid on stage</h3><ul>
+   <li>Scaling the box with the scale tool; it scales the proteins too. Use Box Size.</li>
+   <li>Renaming a pose after it is a state; the link breaks.</li>
+   <li>Close-ups of a docked pair or of a shape change; parts can briefly overlap.</li>
+   <li>Promising element colors; each part is one solid color.</li>
+   <li>Rendering live; final renders and playback speed are not tested.</li></ul></div>
+ </div>
+ <p style="margin-top:22px;font-size:14px;color:var(--mut)">Steps 1 to 23 were run in Blender 5.2 through the operations the buttons call, and the run matched the timeline above. Nobody has timed a person clicking through them yet. Structures: <a href="https://www.rcsb.org/structure/1EFC">1EFC</a>, <a href="https://www.rcsb.org/structure/1EFU">1EFU</a>, <a href="https://www.rcsb.org/structure/1OB2">1OB2</a>.</p>
+</div></div>
+<script>
+{
+const lanes=[["EF-Tu A",[["dock",88,148],["on",148,228]]],["EF-Ts A",[["free",1,88],["busy",88,148],["free",148,250]]],["EF-Tu B",[["dock",161,221],["on",221,250]]],["EF-Ts B",[["free",1,161],["busy",161,221],["free",221,250]]]];
+const x=f=>(f-1)/249*100;
+const ticks=[1,88,148,161,228];
+document.getElementById("lanes").innerHTML=lanes.map(([n,s])=>`<div class="lane"><span>${n}</span><div class="bar" role="img" aria-label="${n}: ${s.map(q=>q[0]+' frames '+q[1]+' to '+q[2]).join(', ')}">${s.map(([c,a,b])=>`<i style="left:${x(a)}%;width:${x(b)-x(a)}%;background:var(--${c})"></i>`).join("")}</div></div>`).join("")+`<div class="lane"><span>Frame</span><div class="axis">${ticks.map(f=>`<span style="left:${x(f)}%;${f===148?'transform:translateX(-100%)':f===161?'transform:none':f===1?'transform:none':''}">${f}</span>`).join("")}</div></div>`;
+const b=document.getElementById("copy");
+b.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(document.getElementById("cmd").textContent);b.textContent="Copied"}catch(e){b.textContent="Select the text to copy"}});
+}
+</script>

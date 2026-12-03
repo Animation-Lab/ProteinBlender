@@ -1,0 +1,149 @@
+<title>Bump Demo Script</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;700&family=Red+Hat+Text:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a short presenter's card
+   IDEA the same cue sheet as the EF-Tu script, cut to one screen of story and one list of clicks
+   PICTURE four stills of the actual run in a row, touching at the second
+   COLOUR white, blue ink, the two proteins' blue and grey, bump yellow
+   TYPE Red Hat Display + Red Hat Text
+   LAYOUT title, stills full width, two-button quick path; then steps beside screenshots */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0c1426);--ink:light-dark(#122044,#e9eefb);--mut:light-dark(#4c5878,#aab6d3);--line:light-dark(#d3d9e8,#2b3856);--field:light-dark(#eaf0fb,#15203b);--say:light-dark(#122044,#1d2c54);--sayink:#f3f6ff;--bump:light-dark(#d9ab1f,#dcb23a);--blue:#6f9fe0}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:16px/1.55 "Red Hat Text",system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,54px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.in{max-width:1240px;margin:0 auto}
+.tint{background:var(--field)}
+h1,h2,h3{font-family:"Red Hat Display",system-ui,sans-serif;line-height:1.08;letter-spacing:-.02em;margin:0;text-wrap:balance}
+h1{font-size:clamp(32px,4.6vw,50px)}
+h2{font-size:clamp(26px,3.2vw,36px)}
+h3{font-size:20px}
+p{margin:10px 0 0;max-width:68ch}
+.stills{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-top:22px;border-bottom:2px solid var(--line)}
+figure{margin:0}
+.stills img{display:block;width:100%}
+figcaption{font-size:14px;color:var(--mut);padding:6px 0 12px}
+figcaption b{color:var(--ink);white-space:nowrap}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:26px 56px;margin-top:22px;align-items:start}
+.menu{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:24px 56px;align-items:start}
+.shots{display:grid;gap:14px;justify-items:start}
+.shots img,.two img{display:block;width:auto;max-width:100%;border:1px solid var(--line)}
+ol{margin:16px 0 0;padding:0;list-style:none}
+ol li{display:grid;grid-template-columns:38px minmax(0,1fr);gap:8px;padding:9px 0;border-top:1px solid var(--line)}
+ol li>b{font-family:"Red Hat Display";font-size:18px;font-variant-numeric:tabular-nums}
+.ui{font-weight:700}
+.say{background:var(--say);color:var(--sayink);padding:14px 20px;margin-top:18px;max-width:none}
+.say b{display:block;font-size:14px;margin-bottom:2px}
+.watch{background:color-mix(in srgb,var(--bump) 20%,var(--bg));padding:12px 16px;margin-top:16px;max-width:none}
+pre{background:var(--field);padding:14px 16px;margin:12px 0 0;overflow-x:auto;font:14px/1.5 ui-monospace,Consolas,monospace}
+.tint pre{background:var(--bg)}
+table{border-collapse:collapse;width:100%;font-size:15px;margin-top:16px}
+th,td{text-align:left;vertical-align:top;padding:9px 14px 9px 0;border-bottom:1px solid var(--line)}
+button{font:500 15px "Red Hat Text",system-ui;color:var(--ink);background:none;border:1px solid var(--mut);padding:9px 14px;min-height:44px;cursor:pointer;margin-top:10px}
+button:hover{background:var(--field)}
+button:focus-visible,a:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+a{color:inherit}
+@media(max-width:860px){.menu,.two{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.stills{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style>
+<div class="band"><div class="in">
+ <h1>Two proteins bump, and both change color</h1>
+ <p>The simplest agent demo: one lysozyme, one ubiquitin, one box. They wander at random. When they touch, both turn yellow, then calm down. It is not a real biological event; it shows how the menus drive a simulation.</p>
+ <div class="stills">
+  <figure><img src="img/f040.webp" alt="Blue lysozyme and grey ubiquitin apart"><figcaption><b>Frame 40.</b> Wandering</figcaption></figure>
+  <figure><img src="img/f088.webp" alt="The two proteins touching"><figcaption><b>Frame 88.</b> Bump</figcaption></figure>
+  <figure><img src="img/f100.webp" alt="Both proteins yellow"><figcaption><b>Frame 100.</b> Both yellow</figcaption></figure>
+  <figure><img src="img/f149.webp" alt="Both proteins back to their own colors, near each other"><figcaption><b>Frame 149.</b> Calm again, and the second bump</figcaption></figure>
+ </div>
+</div></div>
+
+<div class="band tint"><div class="in">
+ <h2>The easy way: one button</h2>
+ <div class="two">
+  <div>
+   <ol>
+    <li><b>1</b><span>Close any Blender you already have open, then run the commands below in PowerShell. You need internet.</span></li>
+    <li><b>2</b><span>In the right column, scroll to <span class="ui">Agents</span> and click <span class="ui">Load Bump Example</span>.</span></li>
+    <li><b>3</b><span>Scroll to <span class="ui">Simulation</span>. Click <span class="ui">Simulate</span>, then <span class="ui">Play</span>. Each takes about a second.</span></li>
+   </ol>
+   <pre id="cmd">cd &lt;path to your ProteinBlender checkout&gt;
+&amp; "C:\Program Files\Blender Foundation\Blender 5.2\blender.exe" --factory-startup --python dev_register.py</pre>
+   <button id="copy" type="button">Copy commands</button>
+  </div>
+  <img src="img/auto.png" alt="Agents menu with Load Bump Example">
+ </div>
+ <div class="say"><b>Say</b>“Two proteins, wandering at random. Nothing pulls them together. I told them one thing: if you touch, change color.”</div>
+</div></div>
+
+<div class="band"><div class="in menu">
+ <div><h2>Build it yourself, part 1: two puppets</h2>
+  <p>A puppet is the thing we are going to control.</p>
+  <ol>
+   <li><b>1</b><span>Method <span class="ui">PDB</span>, PDB ID <span class="ui">1AKI</span>, click <span class="ui">Download</span>.</span></li>
+   <li><b>2</b><span>In PB Outliner, tick 1AKI’s <span class="ui">Chain A</span>. Click <span class="ui">Create New Puppet</span>, name it <span class="ui">Lysozyme</span>, OK. Untick Chain A.</span></li>
+   <li><b>3</b><span>Change PDB ID to <span class="ui">1UBQ</span>, click <span class="ui">Download</span>.</span></li>
+   <li><b>4</b><span>Tick 1UBQ’s <span class="ui">Chain A</span>. <span class="ui">Create New Puppet</span>, name it <span class="ui">Ubiquitin</span>, OK. Untick it.</span></li>
+  </ol>
+  <div class="say"><b>Say</b>“I download two proteins and make each one a puppet.”</div></div>
+ <div class="shots"><img src="img/import.png" alt="1AKI downloaded and Chain A ticked, with Create New Puppet below"></div>
+</div></div>
+
+<div class="band tint"><div class="in menu">
+ <div><h2>Part 2: Lysozyme gets a brain</h2>
+  <p>Agents menu. A brain is a list of states and what moves it between them.</p>
+  <ol>
+   <li><b>5</b><span><span class="ui">Make Agent from Puppet</span>: Lysozyme. Its first state and pose are made for you.</span></li>
+   <li><b>6</b><span>Double-click the state, name it <span class="ui">Calm</span>. Set its Color to blue.</span></li>
+   <li><b>7</b><span>Click <span class="ui">+</span> beside the states. Name the new one <span class="ui">Bumped</span>. It is already yellow.</span></li>
+   <li><b>8</b><span>Under Transitions, click <span class="ui">+</span>. Set From <span class="ui">Bumped</span>, To <span class="ui">Calm</span>. Leave the 48 frames.</span></li>
+  </ol>
+  <div class="say"><b>Say</b>“Lysozyme has two states. When it has been bumped, it calms down after 48 frames.”</div></div>
+ <div class="shots"><img src="img/lyso.png" alt="Lysozyme with Calm and Bumped states and the Bumped to Calm transition"></div>
+</div></div>
+
+<div class="band"><div class="in menu">
+ <div><h2>Part 3: Ubiquitin gets the bump rule</h2>
+  <p>One rule, on one protein, changes both.</p>
+  <ol>
+   <li><b>9</b><span><span class="ui">Make Agent from Puppet</span>: Ubiquitin. Name its state <span class="ui">Calm</span>; leave it grey.</span></li>
+   <li><b>10</b><span>Click <span class="ui">+</span> beside the states. Name the new one <span class="ui">Bumped</span>.</span></li>
+   <li><b>11</b><span>Under Transitions, click <span class="ui">+</span>. It reads Calm → Bumped. Set When <span class="ui">Touches another agent</span>, Agent <span class="ui">Lysozyme</span>, Partner becomes <span class="ui">Bumped</span>. Untick <span class="ui">Stick together</span>.</span></li>
+   <li><b>12</b><span>Click <span class="ui">+</span> again. It fills in Bumped → Calm.</span></li>
+  </ol>
+  <div class="say"><b>Say</b>“This sentence is the whole simulation: Calm becomes Bumped on touching Lysozyme.”</div></div>
+ <div class="shots"><img src="img/rule.png" alt="Calm to Bumped on touching Lysozyme, Stick together off"></div>
+</div></div>
+
+<div class="band tint"><div class="in menu">
+ <div><h2>Part 4: run it</h2>
+  <p>Simulation menu. One of each is already filled in.</p>
+  <ol>
+   <li><b>13</b><span>Click <span class="ui">Add Box</span>. Set Box Size to <span class="ui">14</span>. Tick <span class="ui">Skip the Wait</span>.</span></li>
+   <li><b>14</b><span>Click <span class="ui">Simulate</span>. It should say “2 bumps. Skipped 120 frames of waiting”, on two lines.</span></li>
+   <li><b>15</b><span>Click <span class="ui">Play</span>. Pause at frame 88 for the bump.</span></li>
+  </ol>
+  <p class="watch">A different result means a step differs, usually the agent order, the box size or the seed (1). It still runs; only the frames change.</p></div>
+ <div class="shots"><img src="img/sim0.png" alt="Simulation menu before: Press Add Box"><img src="img/sim1.png" alt="Simulation menu after: 2 bumps"></div>
+</div></div>
+
+<div class="band"><div class="in">
+ <h2>Then change one thing</h2>
+ <p>Edit, click Simulate Again, click Play. These are the numbers you should see.</p>
+ <table><thead><tr><th>Change</th><th>Where</th><th>Result</th></tr></thead><tbody>
+  <tr><td>Seed 1 → 3</td><td>Simulation</td><td>2 bumps, at frames 51 and 108</td></tr>
+  <tr><td>Seed 1 → 2</td><td>Simulation</td><td>4 bumps, the first at frame 13. Surfaces overlap in places, so avoid close-ups</td></tr>
+ </tbody></table>
+ <div class="two">
+  <div><h3>If asked</h3><p>The proteins walk at random, sized to each one. Nothing attracts them. Skip the Wait runs 120 frames of that same walk out of sight and says so.</p></div>
+  <div><h3>Keep in mind</h3><p>A bump means the surfaces come within about a nanometer; in this run they are 0.1 to 0.2 nm apart. Change the box with Box Size, not the scale tool.</p></div>
+ </div>
+ <p style="font-size:14px;color:var(--mut);margin-top:22px">Steps 1 to 15 were run in Blender 5.2 through the operations the buttons call, and gave this run. Structures: <a href="https://www.rcsb.org/structure/1AKI">1AKI</a>, <a href="https://www.rcsb.org/structure/1UBQ">1UBQ</a>. The fuller <a href="https://claude.ai/artifact/SC9FYw9KmRhxe4P3yRgvba">EF-Tu script</a> is unchanged.</p>
+</div></div>
+<script>
+{
+const b=document.getElementById("copy");
+b.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(document.getElementById("cmd").textContent);b.textContent="Copied"}catch(e){b.textContent="Select the text to copy"}});
+}
+</script>
