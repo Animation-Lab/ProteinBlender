@@ -15,6 +15,7 @@ from contextlib import contextmanager
 import logging
 import math
 import os
+import sys
 import tempfile
 import uuid
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
@@ -881,10 +882,27 @@ def _preserve_render_slot():
             pass
 
 
+def _preferred_render_engines() -> Tuple[str, ...]:
+    """Return render engines in priority order for thumbnail capture.
+
+    In headless Linux ``--background`` sessions, EEVEE either aborts the
+    process with SIGABRT (when no display server exists) or falls back to CPU
+    software OpenGL (llvmpipe under Xvfb, ~25-30s per 512px thumbnail). Cycles
+    CPU renders the same thumbnail in ~1s with no GPU/display dependency.
+    Interactive GUI sessions (and Windows/macOS) continue to prefer EEVEE.
+    """
+    override = os.environ.get("PB_THUMBNAIL_ENGINE", "").strip().upper()
+    if override in ("CYCLES", "BLENDER_EEVEE"):
+        return (override,)
+    if sys.platform.startswith("linux") and bpy.app.background:
+        return ("CYCLES",)
+    return ("BLENDER_EEVEE", "CYCLES")
+
+
 def _render_to_rgba(context, tmp_scene, png_path: str, resolution: int) -> np.ndarray:
     """Render ``tmp_scene`` to ``png_path`` and load as ``(H, W, 4)`` float32."""
     tmp_scene.render.filepath = png_path
-    engines = ("BLENDER_EEVEE", "CYCLES")
+    engines = _preferred_render_engines()
     last_exc = None
     with _preserve_render_slot():
         for eng in engines:

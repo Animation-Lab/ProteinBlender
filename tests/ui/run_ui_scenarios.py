@@ -770,7 +770,11 @@ def edit_pivot_click_away_applies_and_closes():
     window = active_window()
     view = next(area for area in window.screen.areas if area.type == "VIEW_3D")
     region = next(r for r in view.regions if r.type == "WINDOW")
-    x, y = region.x + 8, region.y + region.height // 2
+    # Clear the overlapping left-hand TOOLS shelf (T-panel) so the click lands
+    # on open 3D viewport space instead of a toolbar button at 1x UI scale.
+    tools = next((r for r in view.regions if r.type == "TOOLS"), None)
+    x = region.x + (tools.width if tools else 0) + 24
+    y = region.y + region.height // 2
     window.event_simulate(type="MOUSEMOVE", value="NOTHING", x=x, y=y)
     window.event_simulate(type="LEFTMOUSE", value="PRESS", x=x, y=y)
     window.event_simulate(type="LEFTMOUSE", value="RELEASE", x=x, y=y)

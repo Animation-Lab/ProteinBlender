@@ -745,3 +745,26 @@ def test_active_illustration_preset_does_not_flatten_or_mutate_shared_materials(
             node = next(n for n in mat.node_tree.nodes
                         if n.get(illustration.TAG) == "bypass")
             assert float(node.inputs[0].default_value) == bypass_before[mat.name]
+
+
+def test_preferred_render_engines_uses_cycles_on_headless_linux(monkeypatch):
+    """Headless Linux background mode must skip EEVEE (which SIGABRTs without
+    a display or crawls on software llvmpipe) and use Cycles CPU directly."""
+    import types
+
+    mod = _thumbnail_module()
+    monkeypatch.delenv("PB_THUMBNAIL_ENGINE", raising=False)
+
+    monkeypatch.setattr(mod.sys, "platform", "linux")
+    monkeypatch.setattr(mod, "bpy", types.SimpleNamespace(app=types.SimpleNamespace(background=True)))
+    assert mod._preferred_render_engines() == ("CYCLES",)
+
+    monkeypatch.setattr(mod, "bpy", types.SimpleNamespace(app=types.SimpleNamespace(background=False)))
+    assert mod._preferred_render_engines() == ("BLENDER_EEVEE", "CYCLES")
+
+    monkeypatch.setattr(mod.sys, "platform", "win32")
+    monkeypatch.setattr(mod, "bpy", types.SimpleNamespace(app=types.SimpleNamespace(background=True)))
+    assert mod._preferred_render_engines() == ("BLENDER_EEVEE", "CYCLES")
+
+    monkeypatch.setenv("PB_THUMBNAIL_ENGINE", "CYCLES")
+    assert mod._preferred_render_engines() == ("CYCLES",)

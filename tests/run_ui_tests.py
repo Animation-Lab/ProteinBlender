@@ -170,6 +170,10 @@ def main():
             raise SystemExit("UI Blender exited without producing a report")
         report_text = report.read_text(encoding="utf-8")
         print(report_text)
+        if args.keep_report:
+            target = ROOT / "ui-test-report.json"
+            target.write_text(report_text, encoding="utf-8")
+            print(f"[ui] copied report to {target}")
         report_data = json.loads(report_text)
         if report_data.get("ok") is not True:
             raise SystemExit("one or more foreground UI scenarios failed")
@@ -177,10 +181,6 @@ def main():
         bad = ("Traceback (most recent call last)", "Error: Python:")
         if any(token in output for token in bad):
             raise SystemExit("Blender reported a Python/draw exception during UI scenarios")
-        if args.keep_report:
-            target = ROOT / "ui-test-report.json"
-            target.write_text(report_text, encoding="utf-8")
-            print(f"[ui] copied report to {target}")
 
 
 if __name__ == "__main__":

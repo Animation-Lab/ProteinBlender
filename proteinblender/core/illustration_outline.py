@@ -78,13 +78,49 @@ def _silhouette(tree, source, width, scene_depth, image_source=None):
         _link(tree, result, 0, name, index)
 
 
+def get_compositor_node_group(scene):
+    """Return the active scene compositor node tree (Blender 5.0–5.4+).
+
+    Blender 5.4 deprecated ``Scene.compositing_node_group`` (for removal in
+    6.0) in favor of ``Scene.compositor_effects``.
+    """
+    effects = getattr(scene, "compositor_effects", None)
+    if effects is not None:
+        active = effects.active
+        return active.node_group if active is not None else None
+    return scene.compositing_node_group
+
+
+def set_compositor_node_group(scene, tree):
+    """Assign the active scene compositor node tree without deprecated RNA."""
+    effects = getattr(scene, "compositor_effects", None)
+    if effects is not None:
+        active = effects.active
+        if tree is None:
+            if active is not None:
+                active.node_group = None
+            return
+        if active is None:
+            active = effects.new("Scene Effect")
+            effects.active = active
+        active.node_group = tree
+        return
+    scene.compositing_node_group = tree
+
+
 def restore(scene):
     """Restore only state owned by this effect; never replace a user edit."""
     owned = scene.get(OWNED)
     if not owned:
         return
-    if scene.compositing_node_group == owned:
-        scene.compositing_node_group = scene.get(PREVIOUS)
+    if get_compositor_node_group(scene) == owned:
+        previous = scene.get(PREVIOUS)
+        effects = getattr(scene, "compositor_effects", None)
+        if previous is None and effects is not None:
+            if effects.active is not None:
+                effects.remove(effects.active)
+        else:
+            set_compositor_node_group(scene, previous)
     for record in scene.get('pb_lighting_depth_passes', ()):
         layer = scene.view_layers.get(record['layer'])
         if layer:
@@ -101,7 +137,7 @@ def configure(scene, enabled, width=1, radius=1):
     restore(scene)
     if not enabled:
         return
-    previous = scene.compositing_node_group
+    previous = get_compositor_node_group(scene)
     if previous:
         scene[PREVIOUS] = previous
         tree = previous.copy()
@@ -134,5 +170,5 @@ def configure(scene, enabled, width=1, radius=1):
         layer_source = _new(tree, 'CompositorNodeRLayers', 'PB Silhouette Input Depth')
         for image_source in inputs:
             _silhouette(tree, layer_source, width, 2 * 1.01 * radius, image_source)
-    scene.compositing_node_group = tree
+    set_compositor_node_group(scene, tree)
     scene.render.use_compositing = True
