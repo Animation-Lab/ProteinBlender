@@ -188,7 +188,11 @@ def reset_scene():
     importlib.import_module(PKG + '.core.illustration_outline').restore(scene)
     importlib.import_module(PKG + '.core.lighting')._illustration_display(
         bpy.context, False, False, False)
-    scene.compositing_node_group = None
+    effects = getattr(scene, 'compositor_effects', None)
+    if effects is not None:
+        effects.clear()
+    else:
+        scene.compositing_node_group = None
     for key in list(scene.keys()):
         # pb_rt_*: what a save/load builder records for its own verifier.
         # Left behind, the next builder's file carries it and its verifier

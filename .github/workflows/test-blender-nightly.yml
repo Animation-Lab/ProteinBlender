@@ -16,17 +16,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macos-13 was the Intel leg. GitHub retired those runners, so the label
-        # no longer resolves to anything: the job never gets picked up and sits
-        # queued until Actions cancels it at the 24h ceiling. `timeout-minutes`
-        # does not help, because it only starts counting once a job is running.
-        # That one dead label kept the whole nightly "in progress" for a day and
-        # reported the run as failed. Intel-mac artifact coverage is dropped
-        # until a replacement label is verified to schedule.
-        os: [ubuntu-latest, windows-latest, macos-14]
+        # macos-13 (Intel) and macos-14 were retired by GitHub Actions;
+        # macos-latest currently maps to macos-26 whose arm64 pool frequently
+        # hits the 15-minute acquisition timeout under peak capacity. Use
+        # macos-15 (Apple Silicon arm64) until macos-26 pool capacity stabilizes.
+        os: [ubuntu-latest, windows-latest, macos-15]
     steps:
-      - uses: actions/checkout@v4
-      - uses: bradyajohnston/setup-blender@v4
+      - uses: actions/checkout@v7
+      - uses: bradyajohnston/setup-blender@v5
         with:
           version: "5.2"
       - name: Artifact lifecycle
@@ -38,8 +35,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 50
     steps:
-      - uses: actions/checkout@v4
-      - uses: bradyajohnston/setup-blender@v4
+      - uses: actions/checkout@v7
+      - uses: bradyajohnston/setup-blender@v5
         with:
           version: daily
       - name: Bootstrap pytest in Blender
@@ -47,15 +44,17 @@ jobs:
       - name: Run offline suite against daily Blender
         env:
           BLENDER_PATH: blender
-        run: python tests/run_tests.py -m "not network" -v --strict-markers
+        # EEVEE render tests (pose thumbnails, lighting, illustration) abort
+        # with SIGABRT on headless Linux when no X11/EGL display exists.
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python tests/run_tests.py -m "not network" -v --strict-markers
 
   network-contract:
     name: External data provider contract
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: bradyajohnston/setup-blender@v4
+      - uses: actions/checkout@v7
+      - uses: bradyajohnston/setup-blender@v5
         with:
           version: "5.2"
       - name: Bootstrap pytest in Blender
@@ -70,8 +69,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: bradyajohnston/setup-blender@v4
+      - uses: actions/checkout@v7
+      - uses: bradyajohnston/setup-blender@v5
         with:
           version: "5.2"
       - name: Bootstrap pytest in Blender
@@ -79,4 +78,4 @@ jobs:
       - name: Run lifecycle regressions one Blender process at a time
         env:
           PB_STRICT_CONTEXT: "1"
-        run: python tests/run_isolated_tests.py --blender blender
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python tests/run_isolated_tests.py --blender blender

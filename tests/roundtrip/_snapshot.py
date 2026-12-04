@@ -678,7 +678,12 @@ def _reachable_node_groups():
             if slot is not None and slot.node_tree is not None:
                 walk(slot.node_tree)
     for scene in bpy.data.scenes:
-        walk(scene.compositing_node_group)
+        effects = getattr(scene, "compositor_effects", None)
+        if effects is not None:
+            for effect in effects:
+                walk(effect.node_group)
+        else:
+            walk(scene.compositing_node_group)
     return sorted(seen)
 
 
@@ -847,12 +852,19 @@ def scene_snapshot(include_registry=True):
     materials = {name: _serialize_material(bpy.data.materials[name])
                  for name in used_materials if name in bpy.data.materials}
 
+    effects = getattr(scene, "compositor_effects", None)
+    if effects is not None:
+        active_effect = effects.active
+        compositor_tree = active_effect.node_group if active_effect is not None else None
+    else:
+        compositor_tree = scene.compositing_node_group
+
     snapshot = {
         "scene": scene_state,
         "lighting_state": {key: _plain(scene[key]) for key in sorted(scene.keys())
                            if key.startswith('pb_lighting_') or key == 'pb_scene_lighting'},
-        "compositor": (_serialize_node_tree(scene.compositing_node_group)
-                       if scene.compositing_node_group else None),
+        "compositor": (_serialize_node_tree(compositor_tree)
+                       if compositor_tree else None),
         "compositing_enabled": scene.render.use_compositing,
         "depth_passes": {v.name: v.use_pass_z for v in scene.view_layers},
         "color_management": {key: getattr(scene.view_settings, key) for key in

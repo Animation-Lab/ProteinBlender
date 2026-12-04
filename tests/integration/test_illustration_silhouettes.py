@@ -9,7 +9,10 @@ pytestmark = [pytest.mark.integration, pytest.mark.visual]
 
 @pytest.fixture(autouse=True)
 def restore_scene(scene):
-    previous = scene.compositing_node_group
+    from proteinblender.core.illustration_outline import (
+        get_compositor_node_group, restore, set_compositor_node_group,
+    )
+    previous = get_compositor_node_group(scene)
     engine, world = scene.render.engine, scene.world
     film = scene.render.film_transparent
     display = {name: getattr(scene.view_settings, name) for name in
@@ -17,11 +20,14 @@ def restore_scene(scene):
     compositing = scene.render.use_compositing
     passes = {v.name: v.use_pass_z for v in scene.view_layers}
     yield
-    from proteinblender.core.illustration_outline import restore
     from proteinblender.core.lighting import _illustration_display
     restore(scene)
     _illustration_display(bpy.context, False, False, False)
-    scene.compositing_node_group = previous
+    effects = getattr(scene, 'compositor_effects', None)
+    if previous is None and effects is not None:
+        effects.clear()
+    else:
+        set_compositor_node_group(scene, previous)
     scene.render.engine, scene.world = engine, world
     scene.render.film_transparent = film
     for name, value in display.items():
@@ -92,7 +98,8 @@ def test_outlines_mark_depth_steps_on_front_facing_surfaces(scene, tmp_path, eng
         tree.nodes.new('NodeGroupInput').name = 'Input'
         tree.nodes.new('NodeGroupOutput').name = 'Output'
         tree.links.new(tree.nodes['Input'].outputs[0], tree.nodes['Output'].inputs[0])
-        scene.compositing_node_group = tree
+        from proteinblender.core.illustration_outline import set_compositor_node_group
+        set_compositor_node_group(scene, tree)
     # Neither plane has a grazing normal. Their visible depth step still needs
     # a silhouette on the farther (blue) side, as in ChimeraX's depth rule.
     for name, vertices, rgba in [
@@ -164,17 +171,20 @@ def test_existing_compositor_and_pass_settings_survive_repeated_apply(scene):
     tree.nodes['Artist exposure'].inputs['Exposure'].default_value = .75
     tree.links.new(tree.nodes['Layers'].outputs['Image'], tree.nodes['Artist exposure'].inputs['Image'])
     tree.links.new(tree.nodes['Artist exposure'].outputs[0], tree.nodes['Output'].inputs[0])
-    scene.compositing_node_group = tree
+    from proteinblender.core.illustration_outline import (
+        get_compositor_node_group, set_compositor_node_group,
+    )
+    set_compositor_node_group(scene, tree)
     scene.render.use_compositing = False
     bpy.context.view_layer.use_pass_z = False
     apply(outlines=True)
-    assert scene.compositing_node_group != tree
+    assert get_compositor_node_group(scene) != tree
     assert len(tree.nodes) == 3 and len(tree.links) == 2
     count = len(bpy.data.node_groups)
     apply(outlines=True)
     assert len(bpy.data.node_groups) == count
     apply(outlines=False)
-    assert scene.compositing_node_group == tree
+    assert get_compositor_node_group(scene) == tree
     assert not bpy.context.view_layer.use_pass_z
     assert not scene.render.use_compositing
     assert tree.nodes['Artist exposure'].inputs['Exposure'].default_value == .75
