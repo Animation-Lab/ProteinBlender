@@ -1,44 +1,44 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2026-12-02T21:35:26+00:00",
+  "generated_at": "2026-12-04T01:00:40+00:00",
   "summary": {
-    "views": 61,
-    "visitors": 29,
-    "clones": 516,
-    "cloners": 187
+    "views": 60,
+    "visitors": 27,
+    "clones": 589,
+    "cloners": 211
   },
   "all_time": {
-    "views": 1431,
-    "visitors": 721,
-    "clones": 6539,
-    "cloners": 2710,
-    "days_tracked": 260
+    "views": 1434,
+    "visitors": 722,
+    "clones": 6624,
+    "cloners": 2742,
+    "days_tracked": 261
   },
   "current_day": {
+    "date": "2026-12-02",
+    "views": 3,
+    "visitors": 1,
+    "clones": 85,
+    "cloners": 32
+  },
+  "previous_day": {
     "date": "2026-12-01",
     "views": 6,
     "visitors": 5,
     "clones": 60,
     "cloners": 30
   },
-  "previous_day": {
-    "date": "2026-11-30",
-    "views": 9,
-    "visitors": 1,
-    "clones": 120,
-    "cloners": 47
-  },
   "delta_since_previous_day": {
     "views": -3,
-    "visitors": 4,
-    "clones": -60,
-    "cloners": -17
+    "visitors": -4,
+    "clones": 25,
+    "cloners": 2
   },
   "referrers": [
     {
       "referrer": "animation-lab.github.io",
-      "count": 18,
-      "uniques": 11
+      "count": 16,
+      "uniques": 10
     },
     {
       "referrer": "github.com",
@@ -66,14 +66,14 @@
     {
       "path": "/Animation-Lab/ProteinBlender/releases",
       "title": "/releases",
-      "count": 9,
+      "count": 8,
       "uniques": 4
     },
     {
       "path": "/Animation-Lab/ProteinBlender/releases/tag/1.1.0",
       "title": "/releases/tag/1.1.0",
-      "count": 4,
-      "uniques": 3
+      "count": 5,
+      "uniques": 4
     },
     {
       "path": "/Animation-Lab/ProteinBlender/releases/tag/alpha-1.2.6",
