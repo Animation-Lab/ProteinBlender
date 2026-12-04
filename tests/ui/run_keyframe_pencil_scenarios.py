@@ -36,8 +36,9 @@ data = {}
 #: Where the G X -0.5 move puts the peptide, relative to its frame-60 key.
 MOVE = np.array((-0.5, 0.0, 0.0))
 #: Where each puppet stands at each of its keys, relative to the file.
+#: The peptide starts well above the receptor and comes down onto it.
 KEYS = {
-    'peptide': {60: (0.6, 0.0, 0.6), 126: (0.2, 0.0, 0.25), 150: (0.0, 0.0, 0.0)},
+    'peptide': {60: (0.0, 0.0, 1.0), 126: (0.0, 0.0, 0.4), 150: (0.0, 0.0, 0.0)},
     'receptor': {100: (0.0, 0.0, 0.0), 150: (0.0, 0.0, 0.05)},
 }
 
@@ -163,6 +164,10 @@ def prepare():
                 row.is_selected = row.item_id == member.item_id
             assert bpy.ops.proteinblender.create_puppet(
                 'EXEC_DEFAULT', puppet_name=name) == {'FINISHED'}
+        # Told apart at a glance, and drawn in their colors.
+        ecd.row_color = (0.72, 0.62, 0.95, 1.0)
+        peptide.row_color = (0.85, 0.15, 0.65, 1.0)
+        area_region('VIEW_3D')[0].spaces.active.shading.type = 'MATERIAL'
     rest = {name: controller(name).location.copy() for name in KEYS}
     for frame in sorted({f for keys in KEYS.values() for f in keys}):
         scene.frame_set(frame)
