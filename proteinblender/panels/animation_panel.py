@@ -276,7 +276,13 @@ class PROTEINBLENDER_OT_edit_keyframe(bpy.types.Operator):
         # stored metadata for that frame, so it has to be set BEFORE we
         # invoke. Calling with 'INVOKE_DEFAULT' makes it pop its dialog
         # exactly like clicking the tools row's "Edit Keyframe" button.
-        context.scene.frame_set(self.frame)
+        #
+        # Only when the playhead is elsewhere: frame_set() replays the keys,
+        # which overwrites every change not keyed yet. On the frame already
+        # shown that wiped the very move the dialog was opened to key, and OK
+        # then keyed the old position again.
+        if context.scene.frame_current != self.frame:
+            context.scene.frame_set(self.frame)
         if self.skip_dialog:
             return {'FINISHED'}
         return bpy.ops.proteinblender.create_keyframe('INVOKE_DEFAULT')

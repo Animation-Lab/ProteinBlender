@@ -363,6 +363,100 @@ def test_create_keyframe_at_a_later_frame_keeps_the_dragged_deformer(scene, sm):
         f"frame 1 should still be the rest shape, got x={node.location.x:.5f}"
 
 
+def _key_puppet(puppet, controller, frame):
+    """Press OK in the Create Keyframe dialog with one puppet row ticked and
+    every channel on (Pose, Location, Rotation, Scale, Color), the dialog's
+    defaults for a puppet."""
+    return bpy.ops.proteinblender.create_keyframe(
+        'EXEC_DEFAULT',
+        frame_number=frame,
+        puppet_items=[{
+            "name": puppet.name,  # required by bpy.ops collection conversion
+            "puppet_id": puppet.item_id,
+            "puppet_name": puppet.name,
+            "controller_object_name": controller.name,
+            "item_kind": "PUPPET",
+            "use_puppet": True,
+            "keyframe_location": True,
+            "keyframe_rotation": True,
+            "keyframe_scale": True,
+            "keyframe_pose": True,
+            "keyframe_color": True,
+            "brownian_enabled": False,
+        }],
+    )
+
+
+@pytest.mark.integration
+def test_pencil_edit_on_the_current_keyframe_keeps_the_dragged_puppet(scene):
+    """Moving a keyed puppet and pressing a Keyframes row's pencil on the frame
+    already shown must key the puppet where it was dragged.
+
+    Regression: ``proteinblender.edit_keyframe`` (the pencil) called
+    ``scene.frame_set`` even when the playhead was already on that frame.
+    Moving to a frame replays its keys, so the drag - not keyed yet - was wiped
+    the moment the dialog opened, and OK keyed the old position again.
+
+    Ground truth is the constant the test drags the controller by, compared with
+    the atoms Blender actually evaluated for the puppet's chain; neither side
+    comes from the keyframe code.
+    """
+    import numpy as np
+    from mathutils import Vector
+    from proteinblender.operators.keyframe_operators import (
+        get_puppet_member_objects,
+    )
+
+    DRAG = (2.0, 0.0, 0.0)
+
+    mid = H.import_local("4hhb.pdb", "4hhb")
+    H.scene_manager_module().build_outliner_hierarchy(bpy.context)
+    chain = next(it for it in scene.outliner_items
+                 if it.item_type == "CHAIN" and it.parent_id == mid)
+    for it in scene.outliner_items:
+        it.is_selected = it.item_id == chain.item_id
+    bpy.ops.proteinblender.create_puppet('EXEC_DEFAULT', puppet_name="peptide")
+    puppet = next(p for p in scene.outliner_items
+                  if p.item_type == "PUPPET" and p.name == "peptide")
+    controller = bpy.data.objects[puppet.controller_object_name]
+    members = get_puppet_member_objects(bpy.context, puppet.item_id)
+
+    def drawn_centroid():
+        bpy.context.view_layer.update()
+        return H.evaluated_atom_positions(members).mean(axis=0)
+
+    # Two keyed positions, so frame 60 has animation to replay.
+    scene.frame_set(60)
+    assert _key_puppet(puppet, controller, 60) == {'FINISHED'}
+    scene.frame_set(100)
+    controller.location.x += 1.0
+    assert _key_puppet(puppet, controller, 100) == {'FINISHED'}
+
+    scene.frame_set(60)
+    keyed = drawn_centroid()
+
+    # Drag the puppet on frame 60, press the pencil on the "Frame 60" row (the
+    # dialog itself cannot open headless), then OK.
+    controller.location += Vector(DRAG)
+    assert bpy.ops.proteinblender.edit_keyframe(
+        'EXEC_DEFAULT', frame=60, skip_dialog=True) == {'FINISHED'}
+    shown = drawn_centroid() - keyed
+    assert np.allclose(shown, DRAG, atol=1e-3), (
+        f"opening the editor moved the puppet by {np.round(shown, 4)} from "
+        f"its key; it should still be dragged by {DRAG}"
+    )
+    assert _key_puppet(puppet, controller, 60) == {'FINISHED'}
+
+    # Scrub away and back: frame 60 has to play the dragged position.
+    scene.frame_set(100)
+    scene.frame_set(60)
+    played = drawn_centroid() - keyed
+    assert np.allclose(played, DRAG, atol=1e-3), (
+        f"frame 60 plays the puppet moved by {np.round(played, 4)}; "
+        f"it was dragged by {DRAG} before the edit"
+    )
+
+
 @pytest.mark.integration
 def test_re_editing_a_dna_strand_preserves_its_bend_animation(scene, sm):
     """Re-opening the DNA dialog on an animated strand and pressing OK must

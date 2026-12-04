@@ -844,6 +844,14 @@ on a membrane whose typical gap was 0.28 nm.
   Fixed with `utils.animation.capture_unkeyed_edits` / `restore_unkeyed_edits`: any animated value that differs from its own F-curve at the current frame is a pending user edit and is carried across the frame change. Applies to every keyframe target (puppet controllers and members, DNA bend rigs, membrane holes and lattice `co_deform`), not just DNA.
   Guarded by `test_keyframes.py::test_create_keyframe_at_a_later_frame_keeps_the_dragged_deformer` (ground truth is the constant the test drags the node to; verified red pre-fix - frame 60 keyed x=0.0 instead of 0.15).
 
+- **Editing a puppet's keyframe with a Keyframes row's pencil threw away the move being keyed.**
+  Symptom: a keyed puppet moved on one of its keyframes jumps back the moment that row's pencil is clicked, and OK keeps the old position.
+  `proteinblender.edit_keyframe` (the pencil) called `scene.frame_set` before opening Create Keyframe even when the playhead was already on that frame.
+  Moving to a frame replays its keys, so the move, not keyed yet, vanished the moment the dialog opened, and OK keyed the old position again.
+  The tools row's Edit Keyframe button opens the same dialog with no frame change, so only the pencil lost the move.
+  Fixed by moving the playhead only when it stands on another frame.
+  Guarded by `test_keyframes.py::test_pencil_edit_on_the_current_keyframe_keeps_the_dragged_puppet` (ground truth is the drag constant against the atoms Blender evaluated; verified red pre-fix - the puppet stood 0 from its key instead of the 2.0 drag) and by `--scenario keyframe-pencil`, which keys 6B3J's receptor domain and peptide as two puppets, moves the peptide with G, clicks the real pencil and OK, and scrubs the Dope Sheet away and back in a real window (red pre-fix: the peptide stood 0 from its key with the dialog open instead of the -0.5 move).
+
 - **Re-editing a DNA strand silently deleted its bend animation.**
   Same report. The strand's edit dialog rebuilds the molecule on OK, and `reattach_after_rebuild` recreates the control-node Empties from scratch, so every F-curve keyed against the old strand object and old nodes was destroyed.
   The bend *curve* survives the rebuild as the same object and keeps its keys, so `get_keyframe_frames` still listed the frames - the Animate panel showed keyframes that no longer animated anything, which is what made this read as "not recorded" rather than "deleted".
