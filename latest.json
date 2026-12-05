@@ -1,38 +1,38 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2026-12-04T01:00:40+00:00",
+  "generated_at": "2026-12-05T07:35:55+00:00",
   "summary": {
-    "views": 60,
-    "visitors": 27,
-    "clones": 589,
-    "cloners": 211
+    "views": 77,
+    "visitors": 29,
+    "clones": 684,
+    "cloners": 224
   },
   "all_time": {
-    "views": 1434,
-    "visitors": 722,
-    "clones": 6624,
-    "cloners": 2742,
-    "days_tracked": 261
+    "views": 1456,
+    "visitors": 731,
+    "clones": 6769,
+    "cloners": 2774,
+    "days_tracked": 263
   },
   "current_day": {
-    "date": "2026-12-02",
-    "views": 3,
-    "visitors": 1,
-    "clones": 85,
-    "cloners": 32
+    "date": "2026-12-04",
+    "views": 8,
+    "visitors": 2,
+    "clones": 102,
+    "cloners": 15
   },
   "previous_day": {
-    "date": "2026-12-01",
-    "views": 6,
-    "visitors": 5,
-    "clones": 60,
-    "cloners": 30
+    "date": "2026-12-03",
+    "views": 14,
+    "visitors": 7,
+    "clones": 43,
+    "cloners": 17
   },
   "delta_since_previous_day": {
-    "views": -3,
-    "visitors": -4,
-    "clones": 25,
-    "cloners": 2
+    "views": -6,
+    "visitors": -5,
+    "clones": 59,
+    "cloners": -2
   },
   "referrers": [
     {
@@ -42,8 +42,8 @@
     },
     {
       "referrer": "github.com",
-      "count": 6,
-      "uniques": 5
+      "count": 8,
+      "uniques": 6
     },
     {
       "referrer": "Google",
@@ -52,7 +52,7 @@
     },
     {
       "referrer": "cea.talkspirit.com",
-      "count": 1,
+      "count": 2,
       "uniques": 1
     }
   ],
@@ -61,19 +61,19 @@
       "path": "/Animation-Lab/ProteinBlender",
       "title": "Overview",
       "count": 32,
-      "uniques": 24
+      "uniques": 22
     },
     {
       "path": "/Animation-Lab/ProteinBlender/releases",
       "title": "/releases",
-      "count": 8,
-      "uniques": 4
+      "count": 18,
+      "uniques": 6
     },
     {
       "path": "/Animation-Lab/ProteinBlender/releases/tag/1.1.0",
       "title": "/releases/tag/1.1.0",
       "count": 5,
-      "uniques": 4
+      "uniques": 3
     },
     {
       "path": "/Animation-Lab/ProteinBlender/releases/tag/alpha-1.2.6",
@@ -112,8 +112,8 @@
       "uniques": 1
     },
     {
-      "path": "/Animation-Lab/ProteinBlender/issues",
-      "title": "/issues",
+      "path": "/Animation-Lab/ProteinBlender/discussions/categories/general",
+      "title": "/discussions/categories/general",
       "count": 1,
       "uniques": 1
     }
