@@ -8,41 +8,6 @@
       "name": "ProteinBlender",
       "version": "1.3.0",
       "tagline": "Visualize proteins in Blender",
-      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/1.3.0/proteinblender-1.3.0-linux_x64.zip",
-      "archive_size": 309013546,
-      "archive_hash": "sha256:f75d3a9800e3e918f5a780a2659fae58bc722a53ec7f042e212bbcccd9f96cb4",
-      "blender_version_min": "5.0.0",
-      "type": "add-on",
-      "maintainer": "Dillon Lee <dlee123@gmail.com>",
-      "license": [
-        "SPDX:GPL-3.0-or-later"
-      ],
-      "website": "https://github.com/Animation-Lab/ProteinBlender",
-      "platforms": [
-        "linux-x64"
-      ],
-      "python_versions": [
-        "3.11",
-        "3.13"
-      ],
-      "tags": [
-        "Geometry Nodes",
-        "Import-Export"
-      ],
-      "permissions": {
-        "network": "Downloading structural data from the PDB and AFPDB",
-        "files": "Importing data files from disk and caching downloads"
-      },
-      "copyright": [
-        "2024-2025 Dillon Lee"
-      ]
-    },
-    {
-      "schema_version": "1.0.0",
-      "id": "proteinblender",
-      "name": "ProteinBlender",
-      "version": "1.3.0",
-      "tagline": "Visualize proteins in Blender",
       "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/1.3.0/proteinblender-1.3.0-macos_arm64.zip",
       "archive_size": 229985753,
       "archive_hash": "sha256:32c8040dc55282227a3d8c50d7ddd6eaa02f734b7baefdab4e3c2015e67a7429",
@@ -125,6 +90,41 @@
       "website": "https://github.com/Animation-Lab/ProteinBlender",
       "platforms": [
         "windows-x64"
+      ],
+      "python_versions": [
+        "3.11",
+        "3.13"
+      ],
+      "tags": [
+        "Geometry Nodes",
+        "Import-Export"
+      ],
+      "permissions": {
+        "network": "Downloading structural data from the PDB and AFPDB",
+        "files": "Importing data files from disk and caching downloads"
+      },
+      "copyright": [
+        "2024-2025 Dillon Lee"
+      ]
+    },
+    {
+      "schema_version": "1.0.0",
+      "id": "proteinblender",
+      "name": "ProteinBlender",
+      "version": "1.3.0",
+      "tagline": "Visualize proteins in Blender",
+      "archive_url": "https://github.com/Animation-Lab/ProteinBlender/releases/download/1.3.0/proteinblender-1.3.0-linux_x64.zip",
+      "archive_size": 309013546,
+      "archive_hash": "sha256:f75d3a9800e3e918f5a780a2659fae58bc722a53ec7f042e212bbcccd9f96cb4",
+      "blender_version_min": "5.0.0",
+      "type": "add-on",
+      "maintainer": "Dillon Lee <dlee123@gmail.com>",
+      "license": [
+        "SPDX:GPL-3.0-or-later"
+      ],
+      "website": "https://github.com/Animation-Lab/ProteinBlender",
+      "platforms": [
+        "linux-x64"
       ],
       "python_versions": [
         "3.11",
