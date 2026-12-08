@@ -371,6 +371,425 @@ def cleanup_bend_curve(dna_obj):
 
 
 # ---------------------------------------------------------------------------
+# Pose capture & restore (spline bending)
+# ---------------------------------------------------------------------------
+
+
+def dna_molecules_drawn_by(objects):
+    """Return ``[(molecule_id, dna_obj), ...]`` for DNA/RNA builder strands
+    present among ``objects``."""
+    from ..utils.scene_manager import ProteinBlenderScene
+
+    names = {obj.name for obj in objects if obj is not None}
+    if not names:
+        return []
+    found = []
+    seen = set()
+    for molecule_id, molecule in ProteinBlenderScene.get_instance().molecules.items():
+        try:
+            obj = molecule.object
+        except ReferenceError:
+            continue
+        if (obj is None or obj.name not in names
+                or not obj.get("pb_is_nucleic_acid", False)
+                or molecule_id in seen):
+            continue
+        seen.add(molecule_id)
+        found.append((molecule_id, obj))
+    return found
+
+
+def _curve_hooks_by_point(curve_obj):
+    """Return ``{point_index: hook_modifier}`` for Hook modifiers on ``curve_obj``."""
+    if curve_obj is None:
+        return {}
+    by_point = {}
+    for mod in curve_obj.modifiers:
+        if mod.type != "HOOK" or mod.object is None:
+            continue
+        indices = list(mod.vertex_indices)
+        if not indices:
+            continue
+        by_point[indices[0] // 3] = mod
+    return by_point
+
+
+def _get_hook_node_delta(curve_obj, hook):
+    """Curve-local deformation matrix applied by ``hook`` to its Bezier point.
+
+    When ``hook.object`` is parented to ``curve_obj`` (the standard bend rig),
+    ``curve_obj.matrix_world`` cancels out algebraically so moving or rotating a
+    parent puppet controller introduces zero floating-point roundtrip noise
+    (which would otherwise flip a straight +Z curve's Frenet normal by 180°).
+    """
+    node = hook.object
+    if node.parent == curve_obj:
+        return node.matrix_parent_inverse @ node.matrix_basis @ hook.matrix_inverse
+    return curve_obj.matrix_world.inverted() @ node.matrix_world @ hook.matrix_inverse
+
+
+def _set_hook_node_delta(curve_obj, hook, h_mat):
+    """Set ``hook.object``'s transform so ``hook`` applies curve-local matrix ``h_mat``."""
+    node = hook.object
+    if node.parent == curve_obj:
+        node.matrix_basis = (
+            node.matrix_parent_inverse.inverted() @ h_mat @ hook.matrix_inverse.inverted()
+        )
+    else:
+        node.matrix_world = curve_obj.matrix_world @ h_mat @ hook.matrix_inverse.inverted()
+
+
+def _matrix_to_list(mat):
+    return [[float(v) for v in row] for row in mat]
+
+
+def _matrices_close(mat_a, mat_b, tol=1e-4):
+    for r in range(4):
+        for c in range(4):
+            if abs(float(mat_a[r][c]) - float(mat_b[r][c])) > tol:
+                return False
+    return True
+
+
+def _base_points_of_curve(curve_obj):
+    if curve_obj is None or curve_obj.data is None or not curve_obj.data.splines:
+        return []
+    spline = curve_obj.data.splines[0]
+    if spline.type != "BEZIER":
+        return []
+    return [
+        {
+            "co": [float(v) for v in bp.co],
+            "hl": [float(v) for v in bp.handle_left],
+            "hr": [float(v) for v in bp.handle_right],
+        }
+        for bp in spline.bezier_points
+    ]
+
+
+def _points_match(pts_a, pts_b, tol=1e-4):
+    if len(pts_a) != len(pts_b):
+        return False
+    for a, b in zip(pts_a, pts_b):
+        for key in ("co", "hl", "hr"):
+            va, vb = a.get(key), b.get(key)
+            if not va or not vb or len(va) != 3 or len(vb) != 3:
+                return False
+            if any(abs(float(x) - float(y)) > tol for x, y in zip(va, vb)):
+                return False
+    return True
+
+
+def _base_points_are_straight(base_points, tol=1e-4):
+    """True if every Bezier point and handle lies on the +Z axis (X == Y == 0)."""
+    if len(base_points) < 2:
+        return True
+    for pt in base_points:
+        for key in ("co", "hl", "hr"):
+            v = pt.get(key)
+            if not v or len(v) != 3:
+                return False
+            if abs(float(v[0])) > tol or abs(float(v[1])) > tol:
+                return False
+    return True
+
+
+def capture_pose_state(dna_obj):
+    """Capture a DNA/RNA strand's pivot and spline bend state as plain JSON-able data.
+
+    Returns a dict for every valid nucleic-acid object (even when unbent), so
+    applying an unbent pose to a strand that later gained a bend rig straightens
+    the curve and compensates for the bottom-pivot shift.
+    """
+    if dna_obj is None or not dna_obj.get("pb_is_nucleic_acid", False):
+        return None
+    bpy.context.view_layer.update()
+    pivot = domain_space.get_pivot(dna_obj)
+    curve_obj = get_bend_curve(dna_obj)
+    has_bend = (
+        curve_obj is not None
+        and _CURVE_MOD in dna_obj.modifiers
+        and curve_obj.data is not None
+        and len(curve_obj.data.splines) > 0
+        and curve_obj.data.splines[0].type == "BEZIER"
+        and len(curve_obj.data.splines[0].bezier_points) >= 2
+    )
+    state = {
+        "pivot": [float(pivot.x), float(pivot.y), float(pivot.z)],
+        "has_bend": bool(has_bend),
+    }
+    if not has_bend:
+        return state
+
+    spline = curve_obj.data.splines[0]
+    base_points = _base_points_of_curve(curve_obj)
+    effective = bend_rig.effective_bezier_points(curve_obj)
+    bezier_points = []
+    for idx, (co, hl, hr) in enumerate(effective):
+        bp = spline.bezier_points[idx]
+        bezier_points.append({
+            "co": [float(v) for v in co],
+            "hl": [float(v) for v in hl],
+            "hr": [float(v) for v in hr],
+            "hl_type": str(bp.handle_left_type),
+            "hr_type": str(bp.handle_right_type),
+            "tilt": float(bp.tilt),
+        })
+
+    hooks_by_pt = _curve_hooks_by_point(curve_obj)
+    nodes = []
+    for idx, node in enumerate(get_bend_nodes(dna_obj)):
+        hook = hooks_by_pt.get(idx)
+        if hook is not None and hook.object == node:
+            hook_delta = _get_hook_node_delta(curve_obj, hook)
+        else:
+            hook_delta = None
+        nodes.append({
+            "name": node.name,
+            "matrix_basis": _matrix_to_list(node.matrix_basis),
+            "hook_delta": _matrix_to_list(hook_delta) if hook_delta is not None else None,
+        })
+
+    state.update({
+        "curve_name": curve_obj.name,
+        "base_points": base_points,
+        "bezier_points": bezier_points,
+        "nodes": nodes,
+    })
+    return state
+
+
+def bend_state_differs(state_a, state_b, tol=1e-4) -> bool:
+    """True when two captured DNA/RNA bend states produce different strand shapes."""
+    from mathutils import Matrix
+
+    a = state_a or {}
+    b = state_b or {}
+    a_bent = bool(a.get("has_bend", False))
+    b_bent = bool(b.get("has_bend", False))
+    if not a_bent and not b_bent:
+        return False
+
+    ident = Matrix.Identity(4)
+
+    def _is_nontrivially_bent(st):
+        if not st.get("has_bend", False):
+            return False
+        pts = st.get("bezier_points") or []
+        if not _base_points_are_straight(pts, tol=tol):
+            return True
+        for pt in pts:
+            if abs(float(pt.get("tilt", 0.0))) > tol:
+                return True
+        for nd in st.get("nodes") or ():
+            hd = nd.get("hook_delta")
+            if hd is not None and not _matrices_close(Matrix(hd), ident, tol=tol):
+                return True
+        return False
+
+    if a_bent != b_bent:
+        return _is_nontrivially_bent(a if a_bent else b)
+
+    pts_a = a.get("bezier_points") or []
+    pts_b = b.get("bezier_points") or []
+    if not _points_match(pts_a, pts_b, tol=tol):
+        return True
+    for pa, pb in zip(pts_a, pts_b):
+        if abs(float(pa.get("tilt", 0.0)) - float(pb.get("tilt", 0.0))) > tol:
+            return True
+
+    nodes_a = a.get("nodes") or []
+    nodes_b = b.get("nodes") or []
+    if len(nodes_a) != len(nodes_b):
+        return True
+    for na, nb in zip(nodes_a, nodes_b):
+        hda, hdb = na.get("hook_delta"), nb.get("hook_delta")
+        if hda is not None and hdb is not None:
+            if not _matrices_close(Matrix(hda), Matrix(hdb), tol=tol):
+                return True
+        elif (hda is None) != (hdb is None):
+            return True
+    return False
+
+
+def _replace_curve_spline_points(curve_obj, bezier_points):
+    """Overwrite ``curve_obj``'s first Bezier spline from serialized point dicts."""
+    curve_data = curve_obj.data
+    if curve_data is None or not bezier_points:
+        return
+    if curve_data.splines:
+        curve_data.splines.remove(curve_data.splines[0])
+    spline = curve_data.splines.new("BEZIER")
+    triples = [
+        (Vector(p["co"]), Vector(p["hl"]), Vector(p["hr"]))
+        for p in bezier_points
+    ]
+    bend_rig.set_bezier_points(spline, triples)
+    for bp, p in zip(spline.bezier_points, bezier_points):
+        hl_type = p.get("hl_type")
+        hr_type = p.get("hr_type")
+        if hl_type:
+            bp.handle_left_type = hl_type
+        if hr_type:
+            bp.handle_right_type = hr_type
+        bp.tilt = float(p.get("tilt", 0.0))
+    curve_data.update_tag()
+
+
+def _apply_node_twist_deltas(curve_obj, saved_nodes, saved_bezier_points):
+    """Apply residual rotational/scale twist from ``saved_nodes`` onto freshly
+    created hook nodes (whose rest positions already match ``saved_bezier_points``)."""
+    from mathutils import Matrix
+
+    hooks_by_pt = _curve_hooks_by_point(curve_obj)
+    for idx, node_rec in enumerate(saved_nodes or ()):
+        hd = node_rec.get("hook_delta")
+        if hd is None or idx >= len(saved_bezier_points):
+            continue
+        hook = hooks_by_pt.get(idx)
+        if hook is None or hook.object is None:
+            continue
+        h_mat = Matrix(hd)
+        lin = h_mat.to_3x3().to_4x4()
+        if _matrices_close(lin, Matrix.Identity(4), tol=1e-4):
+            continue
+        co_eff = Vector(saved_bezier_points[idx]["co"])
+        h_twist = Matrix.Translation(co_eff) @ lin @ Matrix.Translation(-co_eff)
+        _set_hook_node_delta(curve_obj, hook, h_twist)
+
+
+def apply_pose_state(dna_obj, state, *, compensate_pivot: bool = True) -> bool:
+    """Restore a captured DNA/RNA spline bend state onto ``dna_obj``.
+
+    Handles:
+    - Same bend rig (fast path: updates hook node transforms directly via exact
+      curve-local hook deformation matrices — works at any puppet location/rotation
+      and preserves node twist/scale without rebuilding hooks or breaking F-curves).
+    - Pose captured before Add Bend applied to a strand that now has a bend rig
+      (straightens hooks to zero deformation and compensates for bottom-pivot shift).
+    - Pose captured at a different bend-node resolution or after rig rebuild
+      (restores saved Bezier points and rebuilds hook nodes to match).
+    - Bent pose applied after Remove Bend (re-creates the bend rig from saved points).
+    """
+    from mathutils import Matrix
+
+    if not state or dna_obj is None or not dna_obj.get("pb_is_nucleic_acid", False):
+        return False
+
+    bpy.context.view_layer.update()
+
+    # 1. Compensate for any pivot shift between capture time and current live
+    #    pivot (e.g. Pose 1 captured before Add Bend, Pose 2 after Add Bend).
+    #    Done BEFORE any rig rebuild so shift_origin_to_bottom preserves atoms.
+    saved_pivot_raw = state.get("pivot")
+    if compensate_pivot and saved_pivot_raw and len(saved_pivot_raw) == 3:
+        saved_pivot = Vector(saved_pivot_raw)
+        current_pivot = domain_space.get_pivot(dna_obj)
+        delta_pivot = current_pivot - saved_pivot
+        if delta_pivot.length > 1e-6:
+            dna_obj.matrix_world = dna_obj.matrix_world @ Matrix.Translation(delta_pivot)
+            bpy.context.view_layer.update()
+
+    want_bend = bool(state.get("has_bend", False))
+    curve_obj = get_bend_curve(dna_obj)
+    has_live_bend = (
+        curve_obj is not None
+        and _CURVE_MOD in dna_obj.modifiers
+        and curve_obj.data is not None
+        and len(curve_obj.data.splines) > 0
+        and curve_obj.data.splines[0].type == "BEZIER"
+        and len(curve_obj.data.splines[0].bezier_points) >= 2
+    )
+
+    # 2. Target pose is UNBENT.
+    if not want_bend:
+        if not has_live_bend:
+            return True
+        live_base = _base_points_of_curve(curve_obj)
+        hooks_by_pt = _curve_hooks_by_point(curve_obj)
+        n_pts = len(live_base)
+        if _base_points_are_straight(live_base) and len(hooks_by_pt) == n_pts:
+            # Fast path: zero every hook's deformation without rebuilding the rig.
+            ident = Matrix.Identity(4)
+            for idx in range(n_pts):
+                _set_hook_node_delta(curve_obj, hooks_by_pt[idx], ident)
+            for bp in curve_obj.data.splines[0].bezier_points:
+                bp.tilt = 0.0
+            curve_obj.data.update_tag()
+            bpy.context.view_layer.update()
+            return True
+        # Fallback: underlying spline points were baked bent — straighten & rebuild.
+        extent = _strand_z_extent(dna_obj)
+        height = (extent[1] - extent[0]) if extent is not None else 1.0
+        straight = [
+            {"co": list(co), "hl": list(hl), "hr": list(hr)}
+            for co, hl, hr in bend_rig.straight_points(max(height, 1e-4), n=max(n_pts, RES_MIN))
+        ]
+        _remove_bend_nodes(dna_obj)
+        _replace_curve_spline_points(curve_obj, straight)
+        _create_bend_nodes(dna_obj, curve_obj, len(straight))
+        bpy.context.view_layer.update()
+        return True
+
+    # 3. Target pose is BENT.
+    saved_bezier = state.get("bezier_points") or []
+    saved_base = state.get("base_points") or []
+    saved_nodes = state.get("nodes") or []
+    if len(saved_bezier) < 2:
+        return False
+
+    # 3a. Strand currently has no bend rig — re-create it from the saved spline.
+    if not has_live_bend:
+        shift_origin_to_bottom(dna_obj)
+        bpy.context.view_layer.update()
+        triples = [
+            (Vector(p["co"]), Vector(p["hl"]), Vector(p["hr"]))
+            for p in saved_bezier
+        ]
+        curve_obj = bend_rig.create_curve(
+            SPEC, dna_obj, f"{dna_obj.name}{SPEC.curve_suffix}", triples
+        )
+        for bp, p in zip(curve_obj.data.splines[0].bezier_points, saved_bezier):
+            bp.tilt = float(p.get("tilt", 0.0))
+        _add_curve_modifier(dna_obj, curve_obj)
+        dna_obj[BEND_CURVE_PROP] = curve_obj.name
+        _create_bend_nodes(dna_obj, curve_obj, len(triples))
+        _apply_node_twist_deltas(curve_obj, saved_nodes, saved_bezier)
+        bpy.context.view_layer.update()
+        return True
+
+    # 3b. Strand already has a bend rig — check if underlying base_points & hooks match.
+    live_base = _base_points_of_curve(curve_obj)
+    hooks_by_pt = _curve_hooks_by_point(curve_obj)
+    can_fast_apply = (
+        len(saved_base) == len(live_base)
+        and len(saved_nodes) == len(live_base)
+        and len(hooks_by_pt) == len(live_base)
+        and _points_match(live_base, saved_base)
+        and all(nd.get("hook_delta") is not None for nd in saved_nodes)
+    )
+    if can_fast_apply:
+        spline = curve_obj.data.splines[0]
+        for idx, node_rec in enumerate(saved_nodes):
+            hook = hooks_by_pt[idx]
+            h_mat = Matrix(node_rec["hook_delta"])
+            _set_hook_node_delta(curve_obj, hook, h_mat)
+            if idx < len(saved_bezier):
+                spline.bezier_points[idx].tilt = float(saved_bezier[idx].get("tilt", 0.0))
+        curve_obj.data.update_tag()
+        bpy.context.view_layer.update()
+        return True
+
+    # 3c. Fallback: resolution or baked base_points changed — restore spline & rebuild nodes.
+    _remove_bend_nodes(dna_obj)
+    _replace_curve_spline_points(curve_obj, saved_bezier)
+    _create_bend_nodes(dna_obj, curve_obj, len(saved_bezier))
+    _apply_node_twist_deltas(curve_obj, saved_nodes, saved_bezier)
+    bpy.context.view_layer.update()
+    return True
+
+
+# ---------------------------------------------------------------------------
 # Operators
 # ---------------------------------------------------------------------------
 

@@ -9,8 +9,9 @@ def is_component(item):
     if item.item_type == 'HETERO':
         # One ligand, or a protein's ions or water.
         return bool(item.object_name)
-    # A Morphset owns its source chains and generated geometry as one unit.
-    return item.item_type in {'CHAIN', 'DOMAIN', 'MORPHSET'}
+    # A Morphset owns its source chains and generated geometry as one unit;
+    # a DNA/RNA Builder strand has no chain domains and moves as one unit.
+    return item.item_type in {'CHAIN', 'DOMAIN', 'MORPHSET', 'DNA_RNA'}
 
 
 def component_objects(item):
@@ -32,8 +33,8 @@ def validate_members(scene, ids, puppet_id=''):
     for uid in dict.fromkeys(ids):
         item = by_id.get(uid)
         if item is None:
-            raise ValueError('Choose chains, domains, ligands, ions, water or whole Morphsets '
-                             'as puppet members.')
+            raise ValueError('Choose chains, domains, DNA/RNA, ligands, ions, water or whole '
+                             'Morphsets as puppet members.')
         objects = component_objects(item)
         if not objects:
             raise ValueError(f'{item.name}: no objects available.')

@@ -60,7 +60,7 @@ class FrozenPiece:
 
 @dataclass
 class MemberSnapshot:
-    """One articulated member of a puppet (chain, split domain, ligand, or morphset)."""
+    """One articulated member of a puppet (chain, split domain, ligand, morphset, or DNA/RNA)."""
 
     member_index: int
     object_name: str
@@ -71,6 +71,11 @@ class MemberSnapshot:
     beads_in_member_nm: np.ndarray     # (M_m, 3) float64 in member frame (nm)
     snapshot_rel_to_ctrl: Matrix       # 4x4 BU transform of member relative to controller
     raw_index: int = 0                 # index in get_puppet_member_objects for #index slot fallback
+    # Optional per-pose deformed geometry & beads (e.g. DNA/RNA spline-bent poses).
+    # Empty for rigid members.
+    pose_pieces: List[List[FrozenPiece]] = field(default_factory=list)
+    pose_beads_in_member_nm: List[np.ndarray] = field(default_factory=list)
+    deforms_across_poses: bool = False
 
 
 @dataclass
@@ -743,6 +748,8 @@ def release_frozen_datablocks(datablocks: Sequence[object]) -> None:
             if db.users > 0:
                 continue
             if isinstance(db, bpy.types.Mesh):
+                if db.shape_keys is not None and db.shape_keys.animation_data is not None:
+                    db.shape_keys.animation_data_clear()
                 bpy.data.meshes.remove(db)
             elif hasattr(bpy.types, "PointCloud") and isinstance(db, bpy.types.PointCloud):
                 bpy.data.pointclouds.remove(db)
@@ -1051,13 +1058,127 @@ def _transform_points_nm(pts_nm: np.ndarray, mat_bu: Matrix) -> np.ndarray:
     return pts_nm @ m[:3, :3].T + m[:3, 3] * NM_PER_BU
 
 
+def _parse_pose_dna_bend_states(pose) -> Dict[str, dict]:
+    raw = getattr(pose, "dna_bend_states", "") if pose is not None else ""
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _dna_member_molecule_ids(member_objs: Sequence) -> Dict[int, str]:
+    """Map member index -> molecule_id for DNA/RNA builder strands in ``member_objs``."""
+    from ..utils.scene_manager import ProteinBlenderScene
+
+    by_obj_name = {}
+    for mid, mol in ProteinBlenderScene.get_instance().molecules.items():
+        try:
+            obj = mol.object
+        except ReferenceError:
+            continue
+        if obj is not None and obj.get("pb_is_nucleic_acid", False):
+            by_obj_name[obj.name] = mid
+
+    found: Dict[int, str] = {}
+    for idx, obj in enumerate(member_objs):
+        if obj is not None and obj.get("pb_is_nucleic_acid", False):
+            mid = by_obj_name.get(obj.name)
+            if mid:
+                found[idx] = mid
+    return found
+
+
+def _compute_tracked_pose_beads(
+    pts_per_pose_bu: Sequence[np.ndarray],
+    rad_per_pose_bu: Sequence[np.ndarray],
+    beads_0_nm: np.ndarray,
+    bead_radius_nm: float,
+    inset_small: bool,
+) -> List[np.ndarray]:
+    """Compute per-pose local beads (nm) with exact 1-to-1 correspondence across bends.
+
+    When all poses share the same evaluated vertex/point count (e.g. Ball & Stick,
+    Cartoon, Sticks, Spheres), each Pose-0 Voronoi vertex cluster is tracked by
+    index across every pose so linear bead interpolation matches Shape Keys 1:1.
+    When vertex counts differ (e.g. Style Surface marching cubes), each pose is
+    re-clustered to the same ``k_m`` and matched to Pose 0 via linear assignment.
+    """
+    k_m = len(beads_0_nm)
+    n_poses = len(pts_per_pose_bu)
+    if k_m == 0 or n_poses == 0:
+        return [np.zeros((0, 3), dtype=np.float64) for _ in range(n_poses)]
+
+    pts0_nm = np.asarray(pts_per_pose_bu[0], dtype=np.float64) * NM_PER_BU
+    n0 = len(pts0_nm)
+    if n0 == 0:
+        return [beads_0_nm.copy() for _ in range(n_poses)]
+
+    # Deterministic stride subsample on Pose 0 (shared indices across matching poses).
+    max_pts = 4000
+    if n0 > max_pts:
+        sub_idx = np.linspace(0, n0 - 1, max_pts, dtype=np.int64)
+    else:
+        sub_idx = np.arange(n0, dtype=np.int64)
+
+    sub0 = pts0_nm[sub_idx]
+    d2 = np.sum((sub0[:, None, :] - beads_0_nm[None, :, :]) ** 2, axis=2)
+    assign = np.argmin(d2, axis=1)
+    nearest_pt_for_bead = np.argmin(d2, axis=0)
+
+    cluster_indices: List[np.ndarray] = []
+    for b_idx in range(k_m):
+        members_b = sub_idx[assign == b_idx]
+        if len(members_b) == 0:
+            members_b = np.array([int(sub_idx[nearest_pt_for_bead[b_idx]])], dtype=np.int64)
+        cluster_indices.append(members_b)
+
+    beads_0_tracked = np.vstack([pts0_nm[idxs].mean(axis=0) for idxs in cluster_indices]).astype(np.float64)
+    out: List[np.ndarray] = [beads_0_tracked]
+
+    for p_idx in range(1, n_poses):
+        pts_p_nm = np.asarray(pts_per_pose_bu[p_idx], dtype=np.float64) * NM_PER_BU
+        if len(pts_p_nm) == n0:
+            beads_p = np.vstack([pts_p_nm[idxs].mean(axis=0) for idxs in cluster_indices]).astype(np.float64)
+            out.append(beads_p)
+        elif len(pts_p_nm) > 0:
+            rad_p_nm = np.asarray(rad_per_pose_bu[p_idx], dtype=np.float64) * NM_PER_BU
+            raw_b, _, _ = cluster_points_to_beads(
+                pts_p_nm,
+                radii_nm=rad_p_nm,
+                target_k=k_m,
+                bead_radius_nm=bead_radius_nm,
+                inset_small=inset_small,
+            )
+            if len(raw_b) == k_m:
+                try:
+                    from scipy.optimize import linear_sum_assignment
+                    cost = np.linalg.norm(beads_0_tracked[:, None, :] - raw_b[None, :, :], axis=2)
+                    _r, col_ind = linear_sum_assignment(cost)
+                    raw_b = raw_b[col_ind]
+                except Exception:
+                    pass
+                out.append(raw_b.astype(np.float64))
+            else:
+                out.append(beads_0_tracked.copy())
+        else:
+            out.append(beads_0_tracked.copy())
+    return out
+
+
 def build_puppet_shape(
     context,
     puppet_id: str,
     pose_uids: Optional[Sequence[str]] = None,
     display_name: Optional[str] = None,
 ) -> PuppetShape:
-    """Evaluate and freeze ``puppet_id`` once, then derive consistent per-pose beads & transforms."""
+    """Evaluate and freeze ``puppet_id`` (including per-pose DNA/RNA bends),
+    then derive consistent per-pose beads & transforms."""
+    from ..core import domain_space
+    from ..dna_builder import bender
+
     scene = context.scene
     backfill_pose_uids(scene)
 
@@ -1072,6 +1193,45 @@ def build_puppet_shape(
     if not member_objs:
         raise ValueError(f"Puppet '{name}' has no drawable member objects.")
 
+    # Resolve list of poses up front so we can evaluate per-pose DNA/RNA spline bends.
+    if pose_uids is None:
+        resolved_poses = poses_for_puppet(scene, puppet_id)
+        uid_list = [p.uid for p in resolved_poses]
+    else:
+        uid_list = list(pose_uids)
+
+    if not uid_list:
+        # Synthesize a single default pose from the live snapshot state.
+        uid_list = [""]
+
+    poses_resolved = [find_pose_by_uid(scene, uid) if uid else None for uid in uid_list]
+
+    # Detect any DNA/RNA builder members with saved bend states across poses.
+    dna_mol_by_m_idx = _dna_member_molecule_ids(member_objs)
+    dna_states_per_pose: List[Dict[int, dict]] = []
+    for pose in poses_resolved:
+        p_states = _parse_pose_dna_bend_states(pose)
+        per_m: Dict[int, dict] = {}
+        for m_idx, mol_id in dna_mol_by_m_idx.items():
+            if mol_id in p_states:
+                per_m[m_idx] = p_states[mol_id]
+        dna_states_per_pose.append(per_m)
+
+    has_dna_bend_data = any(bool(d) for d in dna_states_per_pose)
+    live_dna_restore: List[Tuple[object, Optional[dict], Matrix, Matrix, bool]] = []
+    if has_dna_bend_data:
+        for m_idx in dna_mol_by_m_idx:
+            obj = member_objs[m_idx]
+            live_state = bender.capture_pose_state(obj)
+            had_bend = bool(live_state and live_state.get("has_bend", False))
+            live_dna_restore.append((
+                obj,
+                live_state,
+                obj.matrix_basis.copy(),
+                obj.matrix_parent_inverse.copy(),
+                had_bend,
+            ))
+
     # Track raw member indices matching pose_library_panel.capture_puppet ordering.
     raw_idx_by_name: Dict[str, int] = {}
     try:
@@ -1084,9 +1244,162 @@ def build_puppet_shape(
     except Exception:
         pass
 
-    pieces_per_member, pts_per_member_bu, rad_per_member_bu, frozen_dbs = snapshot_evaluated_members(
-        context, member_objs, owner_to_member_idx, all_owners
-    )
+    frozen_dbs: List[object] = []
+    dna_deform_pieces: Dict[int, List[List[FrozenPiece]]] = {}
+    dna_deform_pts_bu: Dict[int, List[np.ndarray]] = {}
+    dna_deform_rad_bu: Dict[int, List[np.ndarray]] = {}
+    dna_pivot_deltas: Dict[Tuple[int, int], Vector] = {}  # (p_idx, m_idx) -> current_pivot - saved_pivot
+
+    try:
+        # Apply Pose 0's DNA bend shape (if any) before taking the primary snapshot,
+        # so Pose 0's frozen mesh, centroid, and beads reflect Pose 0 even when the
+        # viewport was left showing a different pose.
+        if dna_states_per_pose[0]:
+            dna_objs_to_unhide = [member_objs[m_idx] for m_idx in dna_states_per_pose[0]]
+            with temporary_unhide(context, dna_objs_to_unhide, sim_hidden_only=True):
+                for m_idx, st0 in dna_states_per_pose[0].items():
+                    bender.apply_pose_state(member_objs[m_idx], st0, compensate_pivot=False)
+                context.view_layer.update()
+
+        pieces_per_member, pts_per_member_bu, rad_per_member_bu, base_dbs = snapshot_evaluated_members(
+            context, member_objs, owner_to_member_idx, all_owners
+        )
+        frozen_dbs.extend(base_dbs)
+        snapshot_member_worlds = [obj.matrix_world.copy() for obj in member_objs]
+
+        # Record Pose 0's pivot compensation for any DNA member whose live pivot
+        # differs from Pose 0's saved pivot (e.g. Pose 0 captured before Add Bend).
+        for m_idx, st0 in dna_states_per_pose[0].items():
+            saved_p = st0.get("pivot")
+            if saved_p and len(saved_p) == 3:
+                cur_p = domain_space.get_pivot(member_objs[m_idx])
+                delta = cur_p - Vector(saved_p)
+                if delta.length > 1e-6:
+                    dna_pivot_deltas[(0, m_idx)] = delta
+
+        # Snapshot subsequent poses for any DNA/RNA member whose spline bend varies.
+        if len(uid_list) > 1 and dna_mol_by_m_idx:
+            # Check which DNA members actually change bend shape across poses.
+            deforming_dna_indices = []
+            for m_idx in dna_mol_by_m_idx:
+                st0 = dna_states_per_pose[0].get(m_idx)
+                for p_idx in range(1, len(uid_list)):
+                    stp = dna_states_per_pose[p_idx].get(m_idx)
+                    if stp is not None and bender.bend_state_differs(st0, stp):
+                        deforming_dna_indices.append(m_idx)
+                        break
+
+            # Still compute pivot deltas for non-deforming DNA members whose pivot differed.
+            for m_idx in dna_mol_by_m_idx:
+                if m_idx in deforming_dna_indices:
+                    continue
+                cur_p = domain_space.get_pivot(member_objs[m_idx])
+                for p_idx in range(1, len(uid_list)):
+                    stp = dna_states_per_pose[p_idx].get(m_idx)
+                    saved_p = stp.get("pivot") if stp else None
+                    if saved_p and len(saved_p) == 3:
+                        delta = cur_p - Vector(saved_p)
+                        if delta.length > 1e-6:
+                            dna_pivot_deltas[(p_idx, m_idx)] = delta
+
+            if deforming_dna_indices:
+                # Seed Pose 0 snapshots for each deforming DNA member.
+                for m_idx in deforming_dna_indices:
+                    dna_deform_pieces[m_idx] = [list(pieces_per_member[m_idx])]
+                    dna_deform_pts_bu[m_idx] = [pts_per_member_bu[m_idx].copy()]
+                    dna_deform_rad_bu[m_idx] = [rad_per_member_bu[m_idx].copy()]
+
+                # Track previously snapshotted states per member (along with the pivot
+                # that was active during that snapshot) so identical bend states across
+                # poses reuse the exact same frozen datablocks with accurate pivot deltas.
+                snap_history: Dict[int, List[Tuple[Optional[dict], int, Vector]]] = {
+                    m_idx: [(
+                        dna_states_per_pose[0].get(m_idx),
+                        0,
+                        domain_space.get_pivot(member_objs[m_idx]).copy(),
+                    )]
+                    for m_idx in deforming_dna_indices
+                }
+
+                for p_idx in range(1, len(uid_list)):
+                    need_snap: List[int] = []
+                    reused: Dict[int, Tuple[int, Vector]] = {}
+                    for m_idx in deforming_dna_indices:
+                        stp = dna_states_per_pose[p_idx].get(m_idx)
+                        matched_prev = None
+                        for prev_st, prev_p, prev_piv in snap_history[m_idx]:
+                            if not bender.bend_state_differs(prev_st, stp):
+                                matched_prev = (prev_p, prev_piv)
+                                break
+                        if matched_prev is not None:
+                            reused[m_idx] = matched_prev
+                        else:
+                            need_snap.append(m_idx)
+
+                    for m_idx, (prev_p, prev_piv) in reused.items():
+                        dna_deform_pieces[m_idx].append(list(dna_deform_pieces[m_idx][prev_p]))
+                        dna_deform_pts_bu[m_idx].append(dna_deform_pts_bu[m_idx][prev_p].copy())
+                        dna_deform_rad_bu[m_idx].append(dna_deform_rad_bu[m_idx][prev_p].copy())
+                        stp = dna_states_per_pose[p_idx].get(m_idx)
+                        saved_p = stp.get("pivot") if stp else None
+                        if saved_p and len(saved_p) == 3:
+                            delta = prev_piv - Vector(saved_p)
+                            if delta.length > 1e-6:
+                                dna_pivot_deltas[(p_idx, m_idx)] = delta
+
+                    if need_snap:
+                        sub_objs = [member_objs[m_idx] for m_idx in need_snap]
+                        with temporary_unhide(context, sub_objs, sim_hidden_only=True):
+                            for m_idx in need_snap:
+                                stp = dna_states_per_pose[p_idx].get(m_idx)
+                                if stp is not None:
+                                    bender.apply_pose_state(
+                                        member_objs[m_idx], stp, compensate_pivot=False
+                                    )
+                            context.view_layer.update()
+
+                        sub_o2m = {obj.name: i for i, obj in enumerate(sub_objs)}
+                        sub_pieces, sub_pts, sub_rad, sub_dbs = snapshot_evaluated_members(
+                            context, sub_objs, sub_o2m, sub_objs
+                        )
+                        frozen_dbs.extend(sub_dbs)
+
+                        for sub_i, m_idx in enumerate(need_snap):
+                            cur_p = domain_space.get_pivot(member_objs[m_idx]).copy()
+                            dna_deform_pieces[m_idx].append(sub_pieces[sub_i])
+                            dna_deform_pts_bu[m_idx].append(sub_pts[sub_i])
+                            dna_deform_rad_bu[m_idx].append(sub_rad[sub_i])
+                            snap_history[m_idx].append((
+                                dna_states_per_pose[p_idx].get(m_idx),
+                                p_idx,
+                                cur_p,
+                            ))
+                            stp = dna_states_per_pose[p_idx].get(m_idx)
+                            saved_p = stp.get("pivot") if stp else None
+                            if saved_p and len(saved_p) == 3:
+                                delta = cur_p - Vector(saved_p)
+                                if delta.length > 1e-6:
+                                    dna_pivot_deltas[(p_idx, m_idx)] = delta
+    finally:
+        # Always restore live DNA/RNA bend state & transforms before leaving snapshot phase.
+        if live_dna_restore:
+            restore_objs = [rec[0] for rec in live_dna_restore]
+            with temporary_unhide(context, restore_objs, sim_hidden_only=True):
+                for obj, live_state, orig_basis, orig_mpi, had_bend in live_dna_restore:
+                    try:
+                        if not had_bend and bender.get_bend_curve(obj) is not None:
+                            bender.cleanup_bend_curve(obj)
+                            bender.restore_origin_to_centre(obj)
+                        elif live_state is not None:
+                            bender.apply_pose_state(obj, live_state, compensate_pivot=False)
+                        obj.matrix_parent_inverse = orig_mpi
+                        obj.matrix_basis = orig_basis
+                    except Exception as exc:
+                        logger.warning("Could not restore live DNA bend on '%s': %s", obj.name, exc)
+                try:
+                    context.view_layer.update()
+                except Exception:
+                    pass
 
     try:
         ctrl_world = ctrl.matrix_world.copy() if ctrl is not None else Matrix.Identity(4)
@@ -1098,11 +1411,11 @@ def build_puppet_shape(
         world_pts_list = []
         world_rad_list = []
         snapshot_rels: List[Matrix] = []
-        for idx, obj in enumerate(member_objs):
-            rel = ctrl_inv @ obj.matrix_world.copy()
+        for idx, m_world in enumerate(snapshot_member_worlds):
+            rel = ctrl_inv @ m_world
             snapshot_rels.append(rel)
             if len(pts_per_member_bu[idx]) > 0:
-                m = np.array(obj.matrix_world, dtype=np.float64)
+                m = np.array(m_world, dtype=np.float64)
                 linear = m[:3, :3]
                 w_pts = pts_per_member_bu[idx] @ linear.T + m[:3, 3]
                 # Scale member-frame PointCloud radii by the member-to-world mean scale factor.
@@ -1187,6 +1500,21 @@ def build_puppet_shape(
             else:
                 beads_m = np.zeros((0, 3), dtype=np.float64)
 
+            deforms = idx in dna_deform_pieces and len(dna_deform_pieces[idx]) == len(uid_list)
+            p_pieces: List[List[FrozenPiece]] = []
+            p_beads: List[np.ndarray] = []
+            if deforms:
+                p_pieces = dna_deform_pieces[idx]
+                p_beads = _compute_tracked_pose_beads(
+                    dna_deform_pts_bu[idx],
+                    dna_deform_rad_bu[idx],
+                    beads_m,
+                    bead_radius_nm=bead_radius_nm,
+                    inset_small=(span_nm < SMALL_PROTEIN_SPAN_NM),
+                )
+                if p_beads:
+                    beads_m = p_beads[0]
+
             members.append(
                 MemberSnapshot(
                     member_index=idx,
@@ -1198,32 +1526,23 @@ def build_puppet_shape(
                     beads_in_member_nm=beads_m,
                     snapshot_rel_to_ctrl=snapshot_rels[idx],
                     raw_index=r_idx,
+                    pose_pieces=p_pieces,
+                    pose_beads_in_member_nm=p_beads,
+                    deforms_across_poses=deforms,
                 )
             )
-
-        # Resolve list of poses to bake for this cast type.
-        if pose_uids is None:
-            resolved_poses = poses_for_puppet(scene, puppet_id)
-            uid_list = [p.uid for p in resolved_poses]
-        else:
-            uid_list = list(pose_uids)
-
-        if not uid_list:
-            # Synthesize a single default pose from the live snapshot state.
-            uid_list = [""]
 
         shape_warnings: List[str] = []
         raw_mats_per_pose: List[List[Matrix]] = []
 
-        for uid in uid_list:
-            pose = find_pose_by_uid(scene, uid) if uid else None
+        for p_idx, pose in enumerate(poses_resolved):
             pose_pids = (
                 [p for p in (pose.puppet_ids or "").split(",") if p]
                 if pose is not None
                 else []
             )
             mats_for_pose: List[Matrix] = []
-            for m in members:
+            for m_idx, m in enumerate(members):
                 if pose is not None:
                     t = _match_member_transform(
                         pose,
@@ -1236,6 +1555,9 @@ def build_puppet_shape(
                     )
                     if t is not None:
                         rel_to_ctrl = _pose_transform_matrix(t)
+                        p_delta = dna_pivot_deltas.get((p_idx, m_idx))
+                        if p_delta is not None:
+                            rel_to_ctrl = rel_to_ctrl @ Matrix.Translation(p_delta)
                     else:
                         rel_to_ctrl = m.snapshot_rel_to_ctrl
                         if puppet_id in pose_pids:
@@ -1272,24 +1594,39 @@ def build_puppet_shape(
                 res_inv = residual.inverted()
                 for p_idx in range(len(raw_mats_per_pose)):
                     raw_mats_per_pose[p_idx][m_idx] = raw_mats_per_pose[p_idx][m_idx] @ res_inv
-                new_pieces: List[FrozenPiece] = []
-                for piece in m.pieces:
-                    comb = residual @ piece.local_in_member
-                    baked_db = _bake_transform_into_datablock(piece.data, comb, frozen_dbs)
-                    if piece.object_material_slots and hasattr(baked_db, "materials"):
-                        max_slot = max(idx for idx, _mat in piece.object_material_slots)
-                        while len(baked_db.materials) <= max_slot:
-                            baked_db.materials.append(None)
-                    new_pieces.append(
-                        FrozenPiece(
-                            data=baked_db,
-                            local_in_member=Matrix.Identity(4),
-                            object_material_slots=piece.object_material_slots,
-                            is_pointcloud=piece.is_pointcloud,
-                            source_name=piece.source_name,
+
+                baked_cache: Dict[Tuple[int, Tuple[float, ...]], object] = {}
+
+                def _bake_piece_list(p_list: Sequence[FrozenPiece]) -> List[FrozenPiece]:
+                    out_pieces: List[FrozenPiece] = []
+                    for piece in p_list:
+                        comb = residual @ piece.local_in_member
+                        ckey = (
+                            piece.data.as_pointer(),
+                            tuple(round(float(comb[r][c]), 6) for r in range(4) for c in range(4)),
                         )
-                    )
-                m.pieces = new_pieces
+                        baked_db = baked_cache.get(ckey)
+                        if baked_db is None:
+                            baked_db = _bake_transform_into_datablock(piece.data, comb, frozen_dbs)
+                            if piece.object_material_slots and hasattr(baked_db, "materials"):
+                                max_slot = max(idx for idx, _mat in piece.object_material_slots)
+                                while len(baked_db.materials) <= max_slot:
+                                    baked_db.materials.append(None)
+                            baked_cache[ckey] = baked_db
+                        out_pieces.append(
+                            FrozenPiece(
+                                data=baked_db,
+                                local_in_member=Matrix.Identity(4),
+                                object_material_slots=piece.object_material_slots,
+                                is_pointcloud=piece.is_pointcloud,
+                                source_name=piece.source_name,
+                            )
+                        )
+                    return out_pieces
+
+                m.pieces = _bake_piece_list(m.pieces)
+                if m.deforms_across_poses and m.pose_pieces:
+                    m.pose_pieces = [_bake_piece_list(pl) for pl in m.pose_pieces]
                 res_np = np.array(residual, dtype=np.float64)
                 res_lin = res_np[:3, :3]
                 res_scale = float(np.linalg.norm(res_lin, axis=1).mean())
@@ -1299,6 +1636,11 @@ def build_puppet_shape(
                     m.local_radii_bu = m.local_radii_bu * res_scale
                 if len(m.beads_in_member_nm) > 0:
                     m.beads_in_member_nm = _transform_points_nm(m.beads_in_member_nm, residual)
+                if m.deforms_across_poses and m.pose_beads_in_member_nm:
+                    m.pose_beads_in_member_nm = [
+                        _transform_points_nm(pb, residual) if len(pb) > 0 else pb
+                        for pb in m.pose_beads_in_member_nm
+                    ]
 
         pose_member_transforms = []
         beads_per_pose: List[np.ndarray] = []
@@ -1310,19 +1652,30 @@ def build_puppet_shape(
                 mat_in_root = raw_mats_per_pose[p_idx][m_idx]
                 tf = _rigid_decompose(mat_in_root)
                 member_tf_list.append(tf)
-                if len(m.beads_in_member_nm) > 0:
+                local_beads = (
+                    m.pose_beads_in_member_nm[p_idx]
+                    if (m.deforms_across_poses and p_idx < len(m.pose_beads_in_member_nm))
+                    else m.beads_in_member_nm
+                )
+                if len(local_beads) > 0:
                     # Transform beads using the exact TRS matrix written to Blender F-curves.
                     trs_mat = _trs_matrix(*tf)
-                    pose_bead_chunks.append(_transform_points_nm(m.beads_in_member_nm, trs_mat))
+                    pose_bead_chunks.append(_transform_points_nm(local_beads, trs_mat))
 
             pose_member_transforms.append(member_tf_list)
             if not pose_bead_chunks:
                 raise ValueError(f"Puppet '{name}' produced no collision beads for pose index {p_idx}.")
             beads_per_pose.append(np.concatenate(pose_bead_chunks, axis=0).astype(np.float64))
 
-        bead_m_idx, m_local_beads, m_pose_loc, m_pose_quat = _build_articulated_bead_data(
-            members, pose_member_transforms
-        )
+        any_deforms = any(m.deforms_across_poses for m in members)
+        if any_deforms:
+            # Deforming members (e.g. spline-bent DNA/RNA) use per-pose beads directly
+            # so engine linear bead blends match Blender Shape Key interpolation 1:1.
+            bead_m_idx, m_local_beads, m_pose_loc, m_pose_quat = None, None, [], []
+        else:
+            bead_m_idx, m_local_beads, m_pose_loc, m_pose_quat = _build_articulated_bead_data(
+                members, pose_member_transforms
+            )
 
         return PuppetShape(
             puppet_id=puppet_id,
@@ -1410,17 +1763,25 @@ def build_split_product_shape(
             tf = _rigid_decompose(mat_in_sub_root)
             member_tfs.append(tf)
             m_snap = sub_members[sub_idx]
-            if len(m_snap.beads_in_member_nm) > 0:
-                bead_chunks.append(_transform_points_nm(m_snap.beads_in_member_nm, _trs_matrix(*tf)))
+            local_beads = (
+                m_snap.pose_beads_in_member_nm[pose_idx]
+                if (m_snap.deforms_across_poses and pose_idx < len(m_snap.pose_beads_in_member_nm))
+                else m_snap.beads_in_member_nm
+            )
+            if len(local_beads) > 0:
+                bead_chunks.append(_transform_points_nm(local_beads, _trs_matrix(*tf)))
 
         pose_member_transforms.append(member_tfs)
         if not bead_chunks:
             raise ValueError(f"Split product '{name}' has no collision beads in pose index {pose_idx}.")
         beads_per_pose.append(np.concatenate(bead_chunks, axis=0).astype(np.float64))
 
-    bead_m_idx, m_local_beads, m_pose_loc, m_pose_quat = _build_articulated_bead_data(
-        sub_members, pose_member_transforms
-    )
+    if any(m.deforms_across_poses for m in sub_members):
+        bead_m_idx, m_local_beads, m_pose_loc, m_pose_quat = None, None, [], []
+    else:
+        bead_m_idx, m_local_beads, m_pose_loc, m_pose_quat = _build_articulated_bead_data(
+            sub_members, pose_member_transforms
+        )
 
     return PuppetShape(
         puppet_id=parent_shape.puppet_id,

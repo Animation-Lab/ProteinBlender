@@ -199,6 +199,8 @@ def _puppet_molecule_id(scene, puppet_id):
         m = by_id.get(mid)
         if m is None:
             continue
+        if m.item_type == "DNA_RNA":
+            return m.item_id
         if m.item_type == "DOMAIN" and m.parent_id:
             parent = by_id.get(m.parent_id)
             if parent is not None and parent.parent_id:
@@ -1508,6 +1510,9 @@ def _apply_pose_transforms_only(context, pose, puppet_ids):
             obj.rotation_euler = tuple(t.rotation_euler)
             obj.scale = Vector(t.scale)
     context.view_layer.update()
+    apply_dna_bends = getattr(pose_library_panel, "apply_dna_bends", None)
+    if apply_dna_bends is not None:
+        apply_dna_bends(pose, puppet_ids=wanted)
 
 
 # Back-compat alias.
@@ -1562,8 +1567,24 @@ def enter_dock_edit(
         if o.name not in seen:
             seen.add(o.name)
             unique_objs.append(o)
-    snapshot_records = _snapshot_objects(unique_objs, vl)
-    muted_records = _collect_mute_records(unique_objs)
+    # Also snapshot & mute any DNA/RNA bend curves and control nodes belonging
+    # to these puppets so Cancel restores spline bends cleanly without forcing
+    # hidden guide curves/nodes visible during Dock Edit.
+    bend_rig_objs = []
+    bend_rig_seen = set()
+    try:
+        from ..dna_builder import bender
+        for o in list(unique_objs):
+            if o.get("pb_is_nucleic_acid", False):
+                for bo in [bender.get_bend_curve(o), *bender.get_bend_nodes(o)]:
+                    if (bo is not None and bo.name in scene.objects
+                            and bo.name not in seen and bo.name not in bend_rig_seen):
+                        bend_rig_seen.add(bo.name)
+                        bend_rig_objs.append(bo)
+    except Exception:
+        pass
+    snapshot_records = _snapshot_objects(unique_objs + bend_rig_objs, vl)
+    muted_records = _collect_mute_records(unique_objs + bend_rig_objs)
     hidden_records = _collect_isolation(scene, vl, seen)
     selection = _collect_selection(vl)
     gizmo_move, gizmo_rotate = _collect_gizmos()

@@ -280,10 +280,12 @@ def create_curve(spec: BendRigSpec, owner, name: str, points,
     spline = curve_data.splines.new("BEZIER")
     set_bezier_points(spline, points)
 
+    bpy.context.view_layer.update()
+    owner_world = owner.matrix_world.copy()
+
     curve_obj = bpy.data.objects.new(name, curve_data)
-    curve_obj.location = owner.location.copy()
     curve_obj.rotation_mode = owner.rotation_mode
-    curve_obj.rotation_euler = owner.rotation_euler.copy()
+    curve_obj.matrix_world = owner_world
     curve_obj.hide_select = True
     curve_obj.hide_render = True
 
@@ -293,11 +295,12 @@ def create_curve(spec: BendRigSpec, owner, name: str, points,
 
     if parent_to_owner:
         # owner -> curve -> nodes, so moving the owner moves the whole rig.
-        # Flush the depsgraph first: the caller may have changed the owner's
-        # location without matrix_world having been recalculated yet.
+        # Set matrix_world from owner's world transform (not local location/euler)
+        # so adding a bend to a strand already parented to a puppet controller
+        # or rotated via quaternions starts aligned with the strand.
         bpy.context.view_layer.update()
         curve_obj.parent = owner
-        curve_obj.matrix_parent_inverse = owner.matrix_world.inverted()
+        curve_obj.matrix_parent_inverse = owner_world.inverted()
 
     owner[spec.curve_prop] = curve_obj.name
     return curve_obj

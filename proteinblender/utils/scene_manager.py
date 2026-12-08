@@ -321,7 +321,7 @@ class ProteinBlenderScene:
 
 
 
-    def delete_molecule(self, identifier: str) -> bool:
+    def delete_molecule(self, identifier: str, *, cleanup_puppets: bool = True) -> bool:
         """Delete a molecule and update the UI list"""
         # Capture state before deletion
         self.refresh_domain_refs_before_destructive_op(identifier)
@@ -363,25 +363,26 @@ class ProteinBlenderScene:
                 # scene.show_domain_preview = False # This relates to a different feature
                 scene.edit_molecule_identifier = ""
 
-            # Deleting a molecule can leave puppets whose members all belonged
-            # to it, plus pose-library entries that still point at those
-            # puppets. The outliner rebuild below drops the orphaned puppet
-            # ROWS but not their poses, so the Protein Pose Library kept listing
-            # poses for puppets/proteins that no longer exist. Clean them up
-            # here, while the puppet rows still exist to be resolved.
-            try:
-                self._cleanup_orphaned_puppets(scene)
-            except Exception as e:
-                print(f"delete_molecule: orphaned-puppet cleanup failed: {e}")
+            if cleanup_puppets:
+                # Deleting a molecule can leave puppets whose members all belonged
+                # to it, plus pose-library entries that still point at those
+                # puppets. The outliner rebuild below drops the orphaned puppet
+                # ROWS but not their poses, so the Protein Pose Library kept listing
+                # poses for puppets/proteins that no longer exist. Clean them up
+                # here, while the puppet rows still exist to be resolved.
+                try:
+                    self._cleanup_orphaned_puppets(scene)
+                except Exception as e:
+                    print(f"delete_molecule: orphaned-puppet cleanup failed: {e}")
 
-            # Rebuild the outliner so chain/domain rows for the deleted
-            # molecule are dropped immediately. Without this the outliner
-            # carries orphan rows until the next sync (e.g. a reload), which
-            # showed up in scenario 07 of the save/load stress test.
-            try:
-                build_outliner_hierarchy(bpy.context)
-            except Exception as e:
-                print(f"delete_molecule: outliner rebuild failed: {e}")
+                # Rebuild the outliner so chain/domain rows for the deleted
+                # molecule are dropped immediately. Without this the outliner
+                # carries orphan rows until the next sync (e.g. a reload), which
+                # showed up in scenario 07 of the save/load stress test.
+                try:
+                    build_outliner_hierarchy(bpy.context)
+                except Exception as e:
+                    print(f"delete_molecule: outliner rebuild failed: {e}")
 
             # Refresh UI
             self._refresh_ui()

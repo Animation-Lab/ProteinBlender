@@ -110,7 +110,7 @@ class PROTEINBLENDER_UL_outliner(UIList):
             row.separator(factor=2.0)
 
         # Check if this is a reference item
-        is_reference = item.item_id.startswith("group_") and "_ref_" in item.item_id
+        is_reference = bool(item.reference_target_id) or "_ref_" in item.item_id
 
         # Expand/collapse for proteins, groups, and chains with domains
         show_expand = False
@@ -167,7 +167,7 @@ class PROTEINBLENDER_UL_outliner(UIList):
     @staticmethod
     def draw_actions(context, row, item, *, menu=False):
         """Use identical targets and operators in the icon row and its menu."""
-        if item.reference_target_id and item.item_type in {'MORPHSET', 'MORPH_MEMBER'}:
+        if item.reference_target_id and item.item_type in {'MORPHSET', 'MORPH_MEMBER', 'DNA_RNA'}:
             item = next((r for r in context.scene.outliner_items
                          if r.item_id == item.reference_target_id), item)
         def action(identifier, **kwargs):
@@ -841,7 +841,8 @@ class PROTEINBLENDER_OT_toggle_visibility(Operator):
                 self._set_chain_visibility(obj, visible, view_layer)
 
         elif item.item_type in ('PROTEIN', 'DNA_RNA'):
-            molecule = scene_manager.molecules.get(item.item_id)
+            target_id = item.reference_target_id or item.item_id
+            molecule = scene_manager.molecules.get(target_id)
             if molecule and molecule.object:
                 self._set_object_visibility(molecule.object, visible, view_layer)
                 # Also set all domain objects

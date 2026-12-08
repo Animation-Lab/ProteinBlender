@@ -26,6 +26,8 @@ def get_puppet_protein_object(context, puppet_id):
         return None
     by_id = {it.item_id: it for it in context.scene.outliner_items
              if "_ref_" not in it.item_id}
+    member_obj_names = {o.name for o in get_puppet_objects(context, puppet_id) if o is not None}
+    ctrl_name = puppet.controller_object_name or ""
     for member_id in filter(None, puppet.puppet_memberships.split(',')):
         candidates = []
         current, seen = by_id.get(member_id), set()
@@ -43,8 +45,17 @@ def get_puppet_protein_object(context, puppet_id):
         candidates.append(member_id.split('_chain_')[0])
         for mol_id in candidates:
             molecule = molecules.get(mol_id)
-            if molecule is not None and molecule.object:
-                return molecule.object
+            mol_obj = molecule.object if molecule is not None else None
+            if mol_obj is None:
+                continue
+            # A DNA/RNA builder strand's molecule.object IS the puppet member
+            # itself (parented to the puppet controller), not an external parent
+            # protein container; returning it would create a circular transform.
+            if mol_obj.name in member_obj_names:
+                continue
+            if ctrl_name and mol_obj.parent is not None and mol_obj.parent.name == ctrl_name:
+                continue
+            return mol_obj
     return None
 
 
@@ -270,16 +281,24 @@ def apply_anchor_relative(context, pose):
 
 
 def capture_controller_transform(context, pose, puppet_id, controller_obj):
-    """Append a pose entry storing the puppet controller RELATIVE TO its parent
-    protein, so applying the pose restores where the controller sits on the
-    protein (the missing half of a pose — the chains relative to the controller
-    are captured separately). No-op if the controller or protein can't be found."""
+    """Append a pose entry for the puppet's CONTROLLER.
+
+    When the puppet belongs to an external parent protein object, stores the
+    controller relative to that protein so Apply Pose restores where the
+    controller sits on the protein. When there is no external parent protein
+    (e.g. a DNA/RNA Builder strand or Morphset-only puppet), still writes the
+    controller entry with an empty ``protein_object_name`` so multi-puppet
+    anchor-relative docking and dock tolerances have a controller slot to live
+    on without introducing circular controller-to-child drift."""
     if not controller_obj:
         return
     protein_obj = get_puppet_protein_object(context, puppet_id)
-    if not protein_obj:
-        return
-    relative_matrix = protein_obj.matrix_world.inverted() @ controller_obj.matrix_world
+    if protein_obj is not None:
+        relative_matrix = protein_obj.matrix_world.inverted() @ controller_obj.matrix_world
+        protein_name = protein_obj.name
+    else:
+        relative_matrix = controller_obj.matrix_world.copy()
+        protein_name = ""
     puppet_name = next((it.name for it in context.scene.outliner_items
                         if it.item_id == puppet_id and it.item_type == 'PUPPET'), puppet_id)
     t = pose.transforms.add()
@@ -288,7 +307,7 @@ def capture_controller_transform(context, pose, puppet_id, controller_obj):
     t.object_name = controller_obj.name
     t.slot_id = controller_slot_id(puppet_id)
     t.is_controller = True
-    t.protein_object_name = protein_obj.name
+    t.protein_object_name = protein_name
     t.location = relative_matrix.to_translation()
     t.rotation_euler = relative_matrix.to_euler()
     t.scale = relative_matrix.to_scale()
@@ -409,10 +428,15 @@ def capture_puppet(context, pose, puppet_id):
             transform.location = obj.location.copy()
             transform.rotation_euler = obj.rotation_euler.copy()
             transform.scale = obj.scale.copy()
-        color = get_object_color(obj)
-        transform.has_color = bool(color)
-        if color:
-            transform.color = color
+        if obj.get("pb_is_nucleic_acid", False):
+            # DNA/RNA builder strands store per-base colors on vertex attributes,
+            # not a uniform GN color node; skip uniform color capture.
+            transform.has_color = False
+        else:
+            color = get_object_color(obj)
+            transform.has_color = bool(color)
+            if color:
+                transform.color = color
     capture_controller_transform(context, pose, puppet_id, controller_obj)
 
 
@@ -537,6 +561,12 @@ def capture_pose_into(context, pose, puppet_ids=None, preserve_other_puppets=Fal
                 if key in old:
                     setattr(t, key, old[key])
     capture_filaments(context, pose)
+    capture_dna_bends(
+        context,
+        pose,
+        target_puppet_ids=targets if kept else None,
+        preserve_other_puppets=bool(kept),
+    )
 
 
 def brain_nodes_using_pose(uid, node_groups=None):
@@ -605,6 +635,75 @@ def apply_filaments(pose) -> int:
     for molecule_id, state in states.items():
         molecule = molecules.get(molecule_id)
         if molecule is not None and filament_animation.apply_state(molecule, state):
+            applied += 1
+    return applied
+
+
+def capture_dna_bends(context, pose, *, target_puppet_ids=None,
+                      preserve_other_puppets=False):
+    """Record the spline-bend state of every DNA/RNA builder strand held by
+    the pose's puppets."""
+    from ..dna_builder import bender
+
+    all_pids = [p for p in (pose.puppet_ids or "").split(',') if p]
+    if preserve_other_puppets and target_puppet_ids is not None:
+        try:
+            states = json.loads(pose.dna_bend_states) if pose.dna_bend_states else {}
+            if not isinstance(states, dict):
+                states = {}
+        except ValueError:
+            states = {}
+        # Drop any molecules no longer owned by any puppet in this pose.
+        all_objects = []
+        for pid in all_pids:
+            all_objects.extend(get_puppet_objects(context, pid))
+        valid_mols = {mid for mid, _obj in bender.dna_molecules_drawn_by(all_objects)}
+        states = {mid: st for mid, st in states.items() if mid in valid_mols}
+        capture_pids = [p for p in target_puppet_ids if p in all_pids]
+    else:
+        states = {}
+        capture_pids = all_pids
+
+    objects = []
+    for puppet_id in capture_pids:
+        objects.extend(get_puppet_objects(context, puppet_id))
+    for molecule_id, dna_obj in bender.dna_molecules_drawn_by(objects):
+        state = bender.capture_pose_state(dna_obj)
+        if state:
+            states[molecule_id] = state
+    pose.dna_bend_states = json.dumps(states) if states else ""
+
+
+def apply_dna_bends(pose, *, puppet_ids=None, compensate_pivot=True) -> int:
+    """Restore the DNA/RNA spline-bend states a pose recorded. Returns how many."""
+    if not getattr(pose, "dna_bend_states", ""):
+        return 0
+    from ..dna_builder import bender
+    from ..utils.scene_manager import ProteinBlenderScene
+
+    try:
+        states = json.loads(pose.dna_bend_states)
+    except ValueError:
+        return 0
+    if not isinstance(states, dict) or not states:
+        return 0
+
+    allowed_mols = None
+    if puppet_ids is not None:
+        objects = []
+        for pid in puppet_ids:
+            objects.extend(get_puppet_objects(bpy.context, pid))
+        allowed_mols = {mid for mid, _obj in bender.dna_molecules_drawn_by(objects)}
+
+    molecules = ProteinBlenderScene.get_instance().molecules
+    applied = 0
+    for molecule_id, state in states.items():
+        if allowed_mols is not None and molecule_id not in allowed_mols:
+            continue
+        molecule = molecules.get(molecule_id)
+        dna_obj = molecule.object if molecule is not None else None
+        if dna_obj is not None and bender.apply_pose_state(
+                dna_obj, state, compensate_pivot=compensate_pivot):
             applied += 1
     return applied
 
@@ -972,13 +1071,16 @@ class PROTEINBLENDER_OT_apply_pose(Operator):
         if not_found:
             print(f"Apply Pose: objects no longer in the scene: {not_found}")
 
-        # Filaments last: their copies are placed along a bend rig that hangs
-        # off the molecule, so the chains must already stand where they will.
+        # Filaments and DNA/RNA bends last: their bend rigs hang off the
+        # molecule object, so the members must already stand where they will.
         context.view_layer.update()
         filaments = apply_filaments(pose)
+        dna_bends = apply_dna_bends(pose)
         message = f"Applied pose '{pose.name}' ({applied_count}/{len(pose.transforms)} objects"
         if filaments:
             message += f", {filaments} filament shape{'s' if filaments > 1 else ''}"
+        if dna_bends:
+            message += f", {dna_bends} DNA/RNA shape{'s' if dna_bends > 1 else ''}"
         self.report({'INFO'}, message + ")")
         return {'FINISHED'}
 

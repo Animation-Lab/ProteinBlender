@@ -408,6 +408,12 @@ def _template_revision_for_puppet(
         if not has_saved_poses:
             rel = ctrl_inv @ obj.matrix_world
             entry["live_rel"] = [round(float(rel[r][c]), 4) for r in range(4) for c in range(4)]
+            if obj.get("pb_is_nucleic_acid", False):
+                try:
+                    from ..dna_builder import bender
+                    entry["dna_bend"] = bender.capture_pose_state(obj)
+                except Exception:
+                    pass
         obj_sigs.append(entry)
 
     return {
@@ -481,6 +487,8 @@ def compute_signature(scene) -> str:
                 "puppet_ids": pose.puppet_ids,
                 "modified": pose.modified_timestamp,
                 "transforms": t_list,
+                "filament_states": str(getattr(pose, "filament_states", "") or ""),
+                "dna_bend_states": str(getattr(pose, "dna_bend_states", "") or ""),
             })
 
         cast_data = []
@@ -1264,6 +1272,83 @@ def _tag_sim_object(obj, cast_uid: int, inst_idx: int, scene_name: str) -> None:
     obj[SCENE_NAME_TAG] = str(scene_name)
 
 
+def _can_shape_key_member(member: geometry.MemberSnapshot) -> bool:
+    """True when every pose of ``member`` has matching Mesh piece counts and vertex counts."""
+    if not member.deforms_across_poses or len(member.pose_pieces) < 2:
+        return False
+    p0 = member.pose_pieces[0]
+    if not p0:
+        return False
+    for p_list in member.pose_pieces[1:]:
+        if len(p_list) != len(p0):
+            return False
+    for k, piece0 in enumerate(p0):
+        if piece0.is_pointcloud or not isinstance(piece0.data, bpy.types.Mesh):
+            return False
+        n_verts = len(piece0.data.vertices)
+        if n_verts == 0:
+            return False
+        for p_list in member.pose_pieces[1:]:
+            pk = p_list[k]
+            if pk.is_pointcloud or not isinstance(pk.data, bpy.types.Mesh):
+                return False
+            if len(pk.data.vertices) != n_verts:
+                return False
+    return True
+
+
+def _instance_visited_poses(
+    pose_col: np.ndarray,
+    bfrom_col: np.ndarray,
+    bu_col: np.ndarray,
+    n_poses: int,
+) -> set:
+    """Set of pose indices visited (or blended from) by one simulated instance."""
+    visited = set()
+    if len(pose_col) == 0 or n_poses <= 0:
+        return visited
+    for p in np.unique(pose_col):
+        visited.add(int(np.clip(int(p), 0, n_poses - 1)))
+    active_blend = (bfrom_col >= 0) & (bu_col < 1.0 - 1e-9)
+    if np.any(active_blend):
+        for p in np.unique(bfrom_col[active_blend]):
+            pi = int(p)
+            if 0 <= pi < n_poses:
+                visited.add(pi)
+    return visited
+
+
+def _populate_piece_shape_keys(
+    piece_obj,
+    pose_pieces_for_slot: Sequence[geometry.FrozenPiece],
+) -> object:
+    """Attach Basis + per-pose Relative Shape Keys onto ``piece_obj``'s private mesh."""
+    piece0 = pose_pieces_for_slot[0]
+    mesh0 = piece_obj.data
+    n_verts = len(mesh0.vertices)
+    inv0 = piece0.local_in_member.inverted()
+
+    piece_obj.shape_key_add(name="Basis", from_mix=False)
+    sk_data = mesh0.shape_keys
+    sk_data.use_relative = True
+    sk_data[geometry.FROZEN_TAG] = True
+
+    buf = np.empty(n_verts * 3, dtype=np.float32)
+    for p_idx in range(1, len(pose_pieces_for_slot)):
+        piece_p = pose_pieces_for_slot[p_idx]
+        kb = piece_obj.shape_key_add(name=f"PB_Pose_{p_idx}", from_mix=False)
+        piece_p.data.vertices.foreach_get("co", buf)
+        if not _is_identity_matrix(inv0 @ piece_p.local_in_member):
+            delta_m = np.array(inv0 @ piece_p.local_in_member, dtype=np.float64)
+            pts = buf.reshape(-1, 3).astype(np.float64)
+            pts_t = pts @ delta_m[:3, :3].T + delta_m[:3, 3]
+            kb.data.foreach_set("co", pts_t.astype(np.float32).ravel())
+        else:
+            kb.data.foreach_set("co", buf)
+        kb.value = 0.0
+    return sk_data
+
+
 def _spawn_instance_hierarchy(
     collection,
     shape: geometry.PuppetShape,
@@ -1271,12 +1356,21 @@ def _spawn_instance_hierarchy(
     cast_uid: int,
     inst_idx: int,
     scene_name: str = "",
-) -> Tuple[object, List[object], List[object], List[Tuple[object, str]]]:
+    inst_pose_set: Optional[set] = None,
+    initial_pose_idx: int = 0,
+    extra_frozen_dbs: Optional[List[object]] = None,
+) -> Tuple[object, List[object], List[object], List[Tuple[object, str]], List[tuple]]:
     """Create unscaled root Empty + articulated member children sharing frozen datablocks.
 
-    Returns ``(root_obj, member_anim_objs, visibility_objs, child_renames)``.
-    ``visibility_objs`` excludes empty-member pivots (from user-hidden members) so
-    React visibility F-curves never unhide user-hidden members.
+    For members with per-pose deformation (e.g. spline-bent DNA/RNA poses), instances
+    that visit multiple poses receive either:
+    - per-instance Shape Keys (smooth morphing for matching-topology meshes), or
+    - per-pose child swap objects (for variable-topology styles such as Surface or Spheres).
+    Instances that hold a single pose share that pose's frozen datablock with zero overhead.
+
+    Returns ``(root_obj, member_anim_objs, visibility_objs, child_renames, deform_bindings)``.
+    ``visibility_objs`` excludes empty-member pivots (from user-hidden members) and
+    swap-variant children (whose pose+active visibility is keyed separately).
     """
     root = bpy.data.objects.new(root_name, None)
     root.empty_display_type = "PLAIN_AXES"
@@ -1289,16 +1383,143 @@ def _spawn_instance_hierarchy(
     member_anim_objs: List[object] = []
     visibility_objs: List[object] = [root]
     child_renames: List[Tuple[object, str]] = []
+    deform_bindings: List[tuple] = []
+
+    n_poses = len(shape.pose_member_transforms)
+    init_p = int(np.clip(initial_pose_idx, 0, max(0, n_poses - 1)))
 
     for m_idx, member in enumerate(shape.members):
-        loc0, quat0, scale0 = shape.pose_member_transforms[0][m_idx]
-        has_pieces = len(member.pieces) > 0
+        loc0, quat0, scale0 = shape.pose_member_transforms[init_p][m_idx]
+
+        # Decide whether this instance needs dynamic per-pose geometry deformation.
+        deforms_here = (
+            member.deforms_across_poses
+            and len(member.pose_pieces) > 1
+            and (inst_pose_set is None or len(inst_pose_set) > 1)
+        )
+
+        # Single-pose optimization for deforming members: share that pose's frozen pieces.
+        if member.deforms_across_poses and not deforms_here and member.pose_pieces:
+            p_only = next(iter(inst_pose_set)) if inst_pose_set else init_p
+            p_only = int(np.clip(p_only, 0, len(member.pose_pieces) - 1))
+            active_pieces = member.pose_pieces[p_only]
+        else:
+            active_pieces = member.pieces
+
+        if deforms_here and _can_shape_key_member(member):
+            p0_pieces = member.pose_pieces[0]
+            single_direct = (
+                len(p0_pieces) == 1
+                and _is_identity_matrix(p0_pieces[0].local_in_member)
+            )
+            if single_direct:
+                piece0 = p0_pieces[0]
+                inst_mesh = piece0.data.copy()
+                inst_mesh.name = f".PB_SimSK_{uuid.uuid4().hex[:6]}"
+                inst_mesh[geometry.FROZEN_TAG] = True
+                if extra_frozen_dbs is not None:
+                    extra_frozen_dbs.append(inst_mesh)
+                suffix = f"_m{m_idx}"
+                m_obj = bpy.data.objects.new(f"{root_name}{suffix}", inst_mesh)
+                m_obj.parent = root
+                m_obj.rotation_mode = "QUATERNION"
+                m_obj.location = loc0
+                m_obj.rotation_quaternion = quat0
+                m_obj.scale = scale0
+                _tag_sim_object(m_obj, cast_uid, inst_idx, scene_name)
+                _apply_object_material_slots(m_obj, piece0.object_material_slots)
+                collection.objects.link(m_obj)
+                sk_data = _populate_piece_shape_keys(
+                    m_obj, [pl[0] for pl in member.pose_pieces]
+                )
+                deform_bindings.append((m_idx, "SHAPE_KEY", sk_data, len(member.pose_pieces)))
+                member_anim_objs.append(m_obj)
+                visibility_objs.append(m_obj)
+                child_renames.append((m_obj, suffix))
+            else:
+                suffix = f"_m{m_idx}"
+                pivot = bpy.data.objects.new(f"{root_name}{suffix}", None)
+                pivot.empty_display_type = "PLAIN_AXES"
+                pivot.empty_display_size = 0.02
+                pivot.parent = root
+                pivot.rotation_mode = "QUATERNION"
+                pivot.location = loc0
+                pivot.rotation_quaternion = quat0
+                pivot.scale = scale0
+                _tag_sim_object(pivot, cast_uid, inst_idx, scene_name)
+                collection.objects.link(pivot)
+                member_anim_objs.append(pivot)
+                visibility_objs.append(pivot)
+                child_renames.append((pivot, suffix))
+
+                for k, piece0 in enumerate(p0_pieces):
+                    inst_mesh = piece0.data.copy()
+                    inst_mesh.name = f".PB_SimSK_{uuid.uuid4().hex[:6]}"
+                    inst_mesh[geometry.FROZEN_TAG] = True
+                    if extra_frozen_dbs is not None:
+                        extra_frozen_dbs.append(inst_mesh)
+                    p_suffix = f"_m{m_idx}_p{k}"
+                    p_obj = bpy.data.objects.new(f"{root_name}{p_suffix}", inst_mesh)
+                    p_obj.parent = pivot
+                    p_obj.matrix_basis = piece0.local_in_member.copy()
+                    _tag_sim_object(p_obj, cast_uid, inst_idx, scene_name)
+                    _apply_object_material_slots(p_obj, piece0.object_material_slots)
+                    if getattr(piece0, "hide_render", False):
+                        p_obj.hide_render = True
+                        p_obj["pb_sim_authored_hide_render"] = True
+                    collection.objects.link(p_obj)
+                    sk_data = _populate_piece_shape_keys(
+                        p_obj, [pl[k] for pl in member.pose_pieces]
+                    )
+                    deform_bindings.append((m_idx, "SHAPE_KEY", sk_data, len(member.pose_pieces)))
+                    visibility_objs.append(p_obj)
+                    child_renames.append((p_obj, p_suffix))
+            continue
+
+        if deforms_here:
+            # Variable-topology / PointCloud fallback: one child variant per pose.
+            suffix = f"_m{m_idx}"
+            pivot = bpy.data.objects.new(f"{root_name}{suffix}", None)
+            pivot.empty_display_type = "PLAIN_AXES"
+            pivot.empty_display_size = 0.02
+            pivot.parent = root
+            pivot.rotation_mode = "QUATERNION"
+            pivot.location = loc0
+            pivot.rotation_quaternion = quat0
+            pivot.scale = scale0
+            _tag_sim_object(pivot, cast_uid, inst_idx, scene_name)
+            collection.objects.link(pivot)
+            member_anim_objs.append(pivot)
+            visibility_objs.append(pivot)
+            child_renames.append((pivot, suffix))
+
+            variant_objs_by_pose: List[List[object]] = []
+            for p_idx, p_list in enumerate(member.pose_pieces):
+                v_objs: List[object] = []
+                for k, piece in enumerate(p_list):
+                    p_suffix = f"_m{m_idx}_s{p_idx}_p{k}"
+                    p_obj = bpy.data.objects.new(f"{root_name}{p_suffix}", piece.data)
+                    p_obj.parent = pivot
+                    p_obj.matrix_basis = piece.local_in_member.copy()
+                    _tag_sim_object(p_obj, cast_uid, inst_idx, scene_name)
+                    _apply_object_material_slots(p_obj, piece.object_material_slots)
+                    if getattr(piece, "hide_render", False):
+                        p_obj.hide_render = True
+                        p_obj["pb_sim_authored_hide_render"] = True
+                    collection.objects.link(p_obj)
+                    v_objs.append(p_obj)
+                    child_renames.append((p_obj, p_suffix))
+                variant_objs_by_pose.append(v_objs)
+            deform_bindings.append((m_idx, "SWAP_OBJECTS", variant_objs_by_pose))
+            continue
+
+        has_pieces = len(active_pieces) > 0
         single_direct = (
-            len(member.pieces) == 1
-            and _is_identity_matrix(member.pieces[0].local_in_member)
+            len(active_pieces) == 1
+            and _is_identity_matrix(active_pieces[0].local_in_member)
         )
         if single_direct:
-            piece = member.pieces[0]
+            piece = active_pieces[0]
             suffix = f"_m{m_idx}"
             m_obj = bpy.data.objects.new(f"{root_name}{suffix}", piece.data)
             m_obj.parent = root
@@ -1332,7 +1553,7 @@ def _spawn_instance_hierarchy(
                 visibility_objs.append(pivot)
             child_renames.append((pivot, suffix))
 
-            for p_idx, piece in enumerate(member.pieces):
+            for p_idx, piece in enumerate(active_pieces):
                 p_suffix = f"_m{m_idx}_p{p_idx}"
                 p_obj = bpy.data.objects.new(f"{root_name}{p_suffix}", piece.data)
                 p_obj.parent = pivot
@@ -1346,7 +1567,7 @@ def _spawn_instance_hierarchy(
                 visibility_objs.append(p_obj)
                 child_renames.append((p_obj, p_suffix))
 
-    return root, member_anim_objs, visibility_objs, child_renames
+    return root, member_anim_objs, visibility_objs, child_renames, deform_bindings
 
 
 def _write_visibility_keys(
@@ -1408,6 +1629,14 @@ def _collect_cast_template_objects(context) -> List[object]:
         members, _o2m, owners = geometry.resolve_puppet_drawables(context, item.puppet_id)
         for m in members:
             _add(m)
+            if m.get("pb_is_nucleic_acid", False):
+                try:
+                    from ..dna_builder import bender
+                    _add(bender.get_bend_curve(m))
+                    for bn in bender.get_bend_nodes(m):
+                        _add(bn)
+                except Exception:
+                    pass
         for o in owners:
             _add(o)
     return objs
@@ -1614,16 +1843,13 @@ def _purge_unused_managed_datablocks(
     keep_actions = keep_actions or set()
     keep_datablocks = keep_datablocks or set()
 
-    for act in list(bpy.data.actions):
-        if act.get(ACTION_TAG) and act.name not in keep_actions and act.users == 0:
-            try:
-                bpy.data.actions.remove(act)
-            except RuntimeError:
-                pass
-
+    # Remove unused frozen meshes and pointclouds BEFORE actions so any action
+    # referenced by a per-instance Shape Key datablock drops to 0 users cleanly.
     for mesh in list(bpy.data.meshes):
         if mesh.get(geometry.FROZEN_TAG) and mesh.name not in keep_datablocks and mesh.users == 0:
             try:
+                if mesh.shape_keys is not None and mesh.shape_keys.animation_data is not None:
+                    mesh.shape_keys.animation_data_clear()
                 bpy.data.meshes.remove(mesh)
             except RuntimeError:
                 pass
@@ -1635,6 +1861,13 @@ def _purge_unused_managed_datablocks(
                     bpy.data.pointclouds.remove(pc)
                 except RuntimeError:
                     pass
+
+    for act in list(bpy.data.actions):
+        if act.get(ACTION_TAG) and act.name not in keep_actions and act.users == 0:
+            try:
+                bpy.data.actions.remove(act)
+            except RuntimeError:
+                pass
 
 
 def _remove_collection_tree(
@@ -2050,8 +2283,23 @@ def simulate(context) -> SimResult:
             clean_root_name = f"{shape.name}_{copy_num:02d}"
             stage_root_name = f"__pb_stage_{stage_tok}_{clean_root_name}"
 
-            root, member_anim_objs, vis_objs, child_renames = _spawn_instance_hierarchy(
-                t_coll, shape, stage_root_name, c_uid, inst_idx, scene_name=scene.name
+            pose_col = result.pose_index[:, inst_idx]
+            bfrom_col = result.pose_blend_from[:, inst_idx]
+            bu_col = result.pose_blend_u[:, inst_idx]
+            n_poses = len(shape.pose_member_transforms)
+            inst_pose_set = _instance_visited_poses(pose_col, bfrom_col, bu_col, n_poses)
+            init_pose = int(np.clip(int(pose_col[0]), 0, max(0, n_poses - 1))) if n_frames > 0 else 0
+
+            root, member_anim_objs, vis_objs, child_renames, deform_bindings = _spawn_instance_hierarchy(
+                t_coll,
+                shape,
+                stage_root_name,
+                c_uid,
+                inst_idx,
+                scene_name=scene.name,
+                inst_pose_set=inst_pose_set,
+                initial_pose_idx=init_pose,
+                extra_frozen_dbs=meta["frozen_datablocks"],
             )
             clean_instance_names.append(clean_root_name)
             staged_roots.append((root, clean_root_name, child_renames))
@@ -2098,11 +2346,7 @@ def simulate(context) -> SimResult:
             root.rotation_quaternion = tuple(float(v) for v in quat_world[0])
 
             # 2. Sparse articulated member keyframes (pose holds & blend endpoints).
-            pose_col = result.pose_index[:, inst_idx]
-            bfrom_col = result.pose_blend_from[:, inst_idx]
-            bu_col = result.pose_blend_u[:, inst_idx]
             key_indices = _sparse_pose_key_indices(pose_col, bfrom_col, bu_col)
-            n_poses = len(shape.pose_member_transforms)
 
             if key_indices and n_poses > 1:
                 sparse_frames = np.array([frame_start + fi for fi in key_indices], dtype=np.float64)
@@ -2136,6 +2380,52 @@ def simulate(context) -> SimResult:
                     if np.max(np.abs(scales - 1.0)) > 1e-4:
                         for axis in range(3):
                             _write_fcurve_bulk(action, m_obj, "scale", sparse_frames, scales[:, axis], index=axis)
+
+                # 2b. Per-pose geometry deformation keys (DNA/RNA spline-bend morphs).
+                for binding in deform_bindings:
+                    mode = binding[1]
+                    if mode == "SHAPE_KEY":
+                        sk_data = binding[2]
+                        sk_n_poses = binding[3]
+                        for p_k in range(1, sk_n_poses):
+                            weights = np.zeros(len(key_indices), dtype=np.float64)
+                            for k_i, f_i in enumerate(key_indices):
+                                p_to = int(np.clip(pose_col[f_i], 0, sk_n_poses - 1))
+                                p_from = int(bfrom_col[f_i])
+                                u = float(bu_col[f_i])
+                                if 0 <= p_from < sk_n_poses and p_from != p_to and 0.0 <= u < 1.0:
+                                    w = (1.0 - u if p_from == p_k else 0.0) + (u if p_to == p_k else 0.0)
+                                else:
+                                    w = 1.0 if p_to == p_k else 0.0
+                                weights[k_i] = w
+                            kb_name = f"PB_Pose_{p_k}"
+                            _write_fcurve_bulk(
+                                action,
+                                sk_data,
+                                f'key_blocks["{kb_name}"].value',
+                                sparse_frames,
+                                weights,
+                            )
+                            kb = sk_data.key_blocks.get(kb_name)
+                            if kb is not None:
+                                kb.value = float(weights[0])
+                    elif mode == "SWAP_OBJECTS":
+                        variant_objs_by_pose = binding[2]
+                        active_col = result.active[:, inst_idx]
+                        eff_pose = np.empty(n_frames, dtype=np.int32)
+                        for fi in range(n_frames):
+                            p_to = int(np.clip(pose_col[fi], 0, len(variant_objs_by_pose) - 1))
+                            p_from = int(bfrom_col[fi])
+                            u = float(bu_col[fi])
+                            if 0 <= p_from < len(variant_objs_by_pose) and p_from != p_to and u < 0.5:
+                                eff_pose[fi] = p_from
+                            else:
+                                eff_pose[fi] = p_to
+                        for p_k, v_objs in enumerate(variant_objs_by_pose):
+                            if not v_objs:
+                                continue
+                            shown_col = active_col & (eff_pose == p_k)
+                            _write_visibility_keys(action, v_objs, shown_col, frame_start)
 
             # 3. React Split/Swap visibility keys (CONSTANT interpolation on visible objects).
             _write_visibility_keys(action, vis_objs, result.active[:, inst_idx], frame_start)

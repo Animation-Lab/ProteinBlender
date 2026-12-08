@@ -130,6 +130,11 @@ class ScenePose(PropertyGroup):
     # each one's bend rig and the numbers its copies are placed from
     # (core.filament_animation.capture_state). Neither is a chain transform.
     filament_states: StringProperty(name="Filament States", default="")
+
+    # Shapes of DNA/RNA builder strands these puppets hold, as JSON keyed by
+    # molecule id: pivot, bend-rig presence, spline Bezier points, and control
+    # node hook deformations (dna_builder.bender.capture_pose_state).
+    dna_bend_states: StringProperty(name="DNA/RNA Bend States", default="")
     
     # Stable identity: pose names repeat ("Pose 1" again after a delete), so
     # anything keyed per pose (its thumbnail image's name) uses this instead.

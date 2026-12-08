@@ -444,6 +444,10 @@ def _target_owned_object_names(context, obj, kind, item_id):
         for o in get_puppet_member_objects(context, item_id):
             if o is not None:
                 names.add(o.name)
+                if o.get("pb_is_nucleic_acid", False):
+                    for bo in get_dna_bend_objects(o):
+                        if bo is not None:
+                            names.add(bo.name)
     elif kind == 'MOLECULE':
         for o in get_dna_bend_objects(obj):
             if o is not None:
@@ -754,6 +758,9 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
                 targets.extend(members)
                 targets.extend(o for molecule in filament_animation.filaments_drawn_by(members)
                                for o in filament_animation.bend_objects(molecule))
+                for m in members:
+                    if m is not None and m.get("pb_is_nucleic_acid", False):
+                        targets.extend(get_dna_bend_objects(m))
             elif item.item_kind == 'MEMBRANE':
                 lattice = get_membrane_lattice(obj)
                 if lattice is not None and lattice.data is not None:
@@ -1334,6 +1341,17 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
                     if filament_animation.keyframe_parameters(molecule, self.frame_number):
                         total_keyframed += 1
 
+            # A puppet that holds a DNA/RNA builder strand keys its bend rig
+            # with its pose too, so bent DNA/RNA poses animate cleanly.
+            if puppet_item.item_kind == 'PUPPET' and puppet_item.keyframe_pose:
+                for domain_obj in domain_objects:
+                    if domain_obj is not None and domain_obj.get("pb_is_nucleic_acid", False):
+                        bend_objs = get_dna_bend_objects(domain_obj)
+                        for bend_obj in bend_objs:
+                            keyframe_transforms(bend_obj, self.frame_number)
+                        if bend_objs:
+                            total_keyframed += 1
+
             # Keyframe domain relative transforms (local space) based on pose checkbox
             for domain_obj in domain_objects:
                 if puppet_item.keyframe_pose:
@@ -1345,8 +1363,11 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
                     delete_transform_keyframes(domain_obj, self.frame_number)
                     print(f"  ✗ Removed domain '{domain_obj.name}' pose keyframes")
                 
-                # Keyframe color if requested
-                if puppet_item.keyframe_color:
+                # Keyframe color if requested (skip DNA/RNA builder strands, whose
+                # per-base colors live in vertex attributes, not a uniform color node).
+                if domain_obj.get("pb_is_nucleic_acid", False):
+                    pass
+                elif puppet_item.keyframe_color:
                     # Keyframe the actual geometry node color inputs
                     if not keyframe_color_properties(domain_obj, self.frame_number):
                         # Try to apply color if it failed (meaning node probably didn't exist)

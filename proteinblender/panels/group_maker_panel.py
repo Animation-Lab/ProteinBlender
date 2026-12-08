@@ -49,6 +49,28 @@ def _strip_puppet_from_pose_library(scene, puppet_id):
             if t.puppet_name:
                 surviving_names.append(t.puppet_name)
         pose.puppet_names = ', '.join(surviving_names)
+        if stripped and getattr(pose, "dna_bend_states", ""):
+            import json
+            try:
+                states = json.loads(pose.dna_bend_states)
+            except ValueError:
+                states = None
+            if isinstance(states, dict) and states:
+                surviving_pids = {pid for pid in (pose.puppet_ids or "").split(',') if pid}
+                if not surviving_pids:
+                    pose.dna_bend_states = ""
+                else:
+                    from ..dna_builder import bender
+                    from ..utils.chain_utils import get_puppet_member_objects
+                    from ..utils.scene_manager import ProteinBlenderScene
+                    sm = ProteinBlenderScene.get_instance()
+                    surviving_objs = []
+                    for it in scene.outliner_items:
+                        if it.item_type == 'PUPPET' and it.item_id in surviving_pids:
+                            surviving_objs.extend(get_puppet_member_objects(scene, sm, it))
+                    keep_mols = {mid for mid, _o in bender.dna_molecules_drawn_by(surviving_objs)}
+                    pruned = {mid: st for mid, st in states.items() if mid in keep_mols}
+                    pose.dna_bend_states = json.dumps(pruned) if pruned else ""
         if stripped and hasattr(pose, "thumbnail_stale"):
             pose.thumbnail_stale = True
 
@@ -73,7 +95,7 @@ class PROTEINBLENDER_OT_create_puppet(Operator):
         valid_items = [item for item in selected_items if cls._is_valid_puppet_item(item)]
         
         if not valid_items:
-            return "Select chains, domains, ligands, ions, water or Morphsets to create a puppet"
+            return "Select chains, domains, DNA/RNA, ligands, ions, water or Morphsets to create a puppet"
         
         # Check for conflicts
         puppet_names_dict = {}
@@ -121,8 +143,8 @@ class PROTEINBLENDER_OT_create_puppet(Operator):
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
         if not valid_items:
-            self.report({'WARNING'}, 'Select chains, domains, ligands, ions, water or whole '
-                                     'Morphsets to create a puppet')
+            self.report({'WARNING'}, 'Select chains, domains, DNA/RNA, ligands, ions, water or '
+                                     'whole Morphsets to create a puppet')
             return {'CANCELLED'}
 
         # Generate default name
@@ -164,8 +186,8 @@ class PROTEINBLENDER_OT_create_puppet(Operator):
             self.report({'ERROR'}, str(exc))
             return {'CANCELLED'}
         if not items_to_puppet:
-            self.report({'WARNING'}, 'Select chains, domains, ligands, ions, water or whole '
-                                     'Morphsets to create a puppet')
+            self.report({'WARNING'}, 'Select chains, domains, DNA/RNA, ligands, ions, water or '
+                                     'whole Morphsets to create a puppet')
             return {'CANCELLED'}
         domain_objects = [obj for item in items_to_puppet for obj in puppet_core.component_objects(item)]
 
@@ -427,7 +449,12 @@ class PROTEINBLENDER_OT_edit_puppet(Operator):
                 item_sel['is_selected'] = item.item_id in current_members
                 item_sel['item_type'] = item.item_type
                 parent = by_id.get(item.parent_id)
-                item_sel['parent_name'] = parent.name if parent else 'Morphsets'
+                if parent:
+                    item_sel['parent_name'] = parent.name
+                elif item.item_type == 'DNA_RNA':
+                    item_sel['parent_name'] = 'DNA / RNA'
+                else:
+                    item_sel['parent_name'] = 'Morphsets'
                 try:
                     puppet_core.validate_members(context.scene, [item.item_id], self.puppet_id)
                     item_sel['reason'] = ''
@@ -486,8 +513,12 @@ class PROTEINBLENDER_OT_edit_puppet(Operator):
                 for item in items:
                     row = col.row(align=True)
                     row.enabled = not item.get('reason', '')
+                    item_type = item.get('item_type')
+                    item_icon = ('RNA' if item_type == 'DNA_RNA'
+                                 else 'IPO_EASE_IN_OUT' if item_type == 'MORPHSET'
+                                 else 'GROUP_VERTEX')
                     row.prop(item, '["is_selected"]', text=item.get('display_name', item.name),
-                             icon='IPO_EASE_IN_OUT' if item.get('item_type') == 'MORPHSET' else 'GROUP_VERTEX')
+                             icon=item_icon)
                     if item.get('reason'):
                         col.label(text=item['reason'], icon='INFO')
                     

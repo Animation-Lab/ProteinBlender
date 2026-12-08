@@ -598,8 +598,13 @@ class PROTEINBLENDER_OT_build_dna(Operator):
         old_visual_center = sum(bbox, Vector()) / 8
 
         old_rot_mode = old_obj.rotation_mode
-        old_rot_euler = old_obj.rotation_euler.copy()
-        old_rot_quat = old_obj.rotation_quaternion.copy()
+        old_world_quat = old_obj.matrix_world.to_quaternion().normalized()
+        from ..core import puppets as puppet_core
+        old_controller = (
+            old_obj.parent
+            if old_obj.parent is not None and puppet_core.CONTROLLER_PROP in old_obj.parent
+            else None
+        )
         bend_curve_name = old_obj.get(_bender.BEND_CURVE_PROP)
         bend_curve_obj = bpy.data.objects.get(bend_curve_name) if bend_curve_name else None
 
@@ -619,7 +624,8 @@ class PROTEINBLENDER_OT_build_dna(Operator):
 
         # Delete the old molecule (object + collection + registry).
         # The bend curve survives because it's a separate object.
-        scene_mgr.delete_molecule(identifier)
+        # Keep any owning puppet intact across this in-place rebuild.
+        scene_mgr.delete_molecule(identifier, cleanup_puppets=False)
 
         # Purge the cached MN_<id> node tree so create_starting_node_tree
         # doesn't early-return and silently ignore a style change.
@@ -637,12 +643,17 @@ class PROTEINBLENDER_OT_build_dna(Operator):
             return {"CANCELLED"}
         new_obj = wrapper.molecule.object
 
-        # Restore rotation (not location yet — reattach_after_rebuild
+        # Restore world rotation (not location yet — reattach_after_rebuild
         # below modifies location via shift_origin_to_bottom).
         if new_obj is not None:
             new_obj.rotation_mode = old_rot_mode
-            new_obj.rotation_euler = old_rot_euler
-            new_obj.rotation_quaternion = old_rot_quat
+            if old_rot_mode == 'QUATERNION':
+                new_obj.rotation_quaternion = old_world_quat
+            elif old_rot_mode == 'AXIS_ANGLE':
+                axis, angle = old_world_quat.to_axis_angle()
+                new_obj.rotation_axis_angle = (angle, axis.x, axis.y, axis.z)
+            else:
+                new_obj.rotation_euler = old_world_quat.to_euler(old_rot_mode)
 
         # Re-establish the bend if there was one.
         if bend_curve_obj is not None and new_obj is not None:
@@ -667,6 +678,11 @@ class PROTEINBLENDER_OT_build_dna(Operator):
             bbox = [new_obj.matrix_world @ Vector(c) for c in new_obj.bound_box]
             new_visual_center = sum(bbox, Vector()) / 8
             new_obj.location += old_visual_center - new_visual_center
+            if old_controller is not None and old_controller.name in bpy.data.objects:
+                context.view_layer.update()
+                puppet_core.attach(new_obj, old_controller)
+                from ..utils.scene_manager import build_outliner_hierarchy
+                build_outliner_hierarchy(context)
 
         # Re-select the new object
         if new_obj:
