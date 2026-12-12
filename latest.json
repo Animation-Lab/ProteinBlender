@@ -1,57 +1,57 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2026-12-11T14:57:02+00:00",
+  "generated_at": "2026-12-12T14:43:13+00:00",
   "summary": {
-    "views": 68,
-    "visitors": 21,
-    "clones": 651,
-    "cloners": 212
+    "views": 51,
+    "visitors": 20,
+    "clones": 675,
+    "cloners": 225
   },
   "all_time": {
-    "views": 1465,
-    "visitors": 738,
-    "clones": 6909,
-    "cloners": 2835,
-    "days_tracked": 268
+    "views": 1466,
+    "visitors": 739,
+    "clones": 6990,
+    "cloners": 2875,
+    "days_tracked": 270
   },
   "current_day": {
-    "date": "2026-12-09",
-    "views": 2,
-    "visitors": 2,
-    "clones": 40,
-    "cloners": 17
-  },
-  "previous_day": {
-    "date": "2026-12-08",
+    "date": "2026-12-11",
     "views": 1,
     "visitors": 1,
-    "clones": 15,
-    "cloners": 5
+    "clones": 41,
+    "cloners": 19
+  },
+  "previous_day": {
+    "date": "2026-12-10",
+    "views": 0,
+    "visitors": 0,
+    "clones": 40,
+    "cloners": 21
   },
   "delta_since_previous_day": {
     "views": 1,
     "visitors": 1,
-    "clones": 25,
-    "cloners": 12
+    "clones": 1,
+    "cloners": -2
   },
   "referrers": [
     {
       "referrer": "animation-lab.github.io",
-      "count": 12,
-      "uniques": 7
+      "count": 7,
+      "uniques": 6
     },
     {
       "referrer": "github.com",
-      "count": 6,
-      "uniques": 4
-    },
-    {
-      "referrer": "cea.talkspirit.com",
-      "count": 2,
-      "uniques": 1
+      "count": 5,
+      "uniques": 3
     },
     {
       "referrer": "Google",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "referrer": "cea.talkspirit.com",
       "count": 1,
       "uniques": 1
     }
@@ -60,19 +60,13 @@
     {
       "path": "/Animation-Lab/ProteinBlender",
       "title": "Overview",
-      "count": 21,
-      "uniques": 12
+      "count": 16,
+      "uniques": 11
     },
     {
       "path": "/Animation-Lab/ProteinBlender/releases",
       "title": "/releases",
-      "count": 19,
-      "uniques": 4
-    },
-    {
-      "path": "/Animation-Lab/ProteinBlender/releases/tag/1.1.0",
-      "title": "/releases/tag/1.1.0",
-      "count": 5,
+      "count": 15,
       "uniques": 3
     },
     {
@@ -82,26 +76,20 @@
       "uniques": 1
     },
     {
-      "path": "/Animation-Lab/ProteinBlender/blob/alpha-1.2.1/docs/morphsets.md",
-      "title": "/blob/alpha-1.2.1/docs/morphsets.md",
+      "path": "/Animation-Lab/ProteinBlender/releases/tag/1.1.0",
+      "title": "/releases/tag/1.1.0",
       "count": 2,
-      "uniques": 1
+      "uniques": 2
     },
     {
-      "path": "/Animation-Lab/ProteinBlender/releases/tag/alpha-1.2.6",
-      "title": "/releases/tag/alpha-1.2.6",
-      "count": 2,
+      "path": "/Animation-Lab/ProteinBlender/blob/alpha-1.2.1/docs/morphsets.md",
+      "title": "/blob/alpha-1.2.1/docs/morphsets.md",
+      "count": 1,
       "uniques": 1
     },
     {
       "path": "/Animation-Lab/ProteinBlender/blob/main/.claude/agents/blender-python-expert.md",
       "title": "/blob/main/.claude/agents/blender-python-expert.md",
-      "count": 1,
-      "uniques": 1
-    },
-    {
-      "path": "/Animation-Lab/ProteinBlender/discussions",
-      "title": "/discussions",
       "count": 1,
       "uniques": 1
     },
@@ -114,6 +102,18 @@
     {
       "path": "/Animation-Lab/ProteinBlender/discussions/categories/ideas",
       "title": "/discussions/categories/ideas",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "path": "/Animation-Lab/ProteinBlender/discussions/categories/planned-updates-and-fixes",
+      "title": "/discussions/categories/planned-updates-and-fixes",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "path": "/Animation-Lab/ProteinBlender/discussions/categories/polls",
+      "title": "/discussions/categories/polls",
       "count": 1,
       "uniques": 1
     }
