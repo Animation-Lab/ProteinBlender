@@ -27,7 +27,11 @@ ProteinBlender is a Blender addon designed for researchers, educators, and scien
 
 Check out our tutorials on our [YouTube channel](https://www.youtube.com/playlist?list=PLkW6xkyq5Q83ix0tGKf4Kdi2sBqND5bA3)!
 
-Installing ProteinBlender:
+Installing ProteinBlender from the Github Repository (recommended method):
+
+[![Installation](https://img.youtube.com/vi/jsoIs0omL3c/0.jpg)](https://www.youtube.com/watch?v=jsoIs0omL3c "Installing ProteinBlender from the Github repository")
+
+Installing ProteinBlender from a downloaded .zip file:
 
 [![Installation](https://img.youtube.com/vi/FpLOwE0MfCk/0.jpg)](https://www.youtube.com/watch?v=FpLOwE0MfCk "ProteinBlender Installation")
 
