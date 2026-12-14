@@ -16,7 +16,7 @@ See [Scene Lighting](lighting.html) for presets and options.
 
 Watch the full tutorial:
 
-[![ProteinBlender Tutorial](https://img.youtube.com/vi/XLPvo1Ax3G4/0.jpg)](https://www.youtube.com/watch?v=XLPvo1Ax3G4 "ProteinBlender Tutorial")
+[![ProteinBlender Tutorial](https://img.youtube.com/vi/JBQLLgStPY0/0.jpg)](https://www.youtube.com/watch?v=JBQLLgStPY0 "ProteinBlender Tutorial")
 
 ## What is Keyframing?
 
