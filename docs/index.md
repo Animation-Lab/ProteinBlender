@@ -29,15 +29,15 @@ Check out our tutorials on our [YouTube channel](https://www.youtube.com/playlis
 
 Installing ProteinBlender from the Github Repository (recommended method):
 
-[![Installation](https://img.youtube.com/vi/jsoIs0omL3c/0.jpg)](https://www.youtube.com/watch?v=jsoIs0omL3c "Installing ProteinBlender from the Github repository")
+[![Installation from Repository](https://img.youtube.com/vi/jsoIs0omL3c/0.jpg)](https://www.youtube.com/watch?v=jsoIs0omL3c "Installing ProteinBlender from the Github repository")
 
 Installing ProteinBlender from a downloaded .zip file:
 
-[![Installation](https://img.youtube.com/vi/FpLOwE0MfCk/0.jpg)](https://www.youtube.com/watch?v=FpLOwE0MfCk "ProteinBlender Installation")
+[![Installation from .zip File](https://img.youtube.com/vi/FpLOwE0MfCk/0.jpg)](https://www.youtube.com/watch?v=FpLOwE0MfCk "ProteinBlender Installation")
 
 Creating a Simple Animation with ProteinBlender:
 
-[![ProteinBlender Tutorial](https://img.youtube.com/vi/JBQLLgStPY0/0.jpg)](https://www.youtube.com/watch?v=JBQLLgStPY0 "ProteinBlender Tutorial (version 1.3.0 update)")
+[![ProteinBlender Tutorial](https://img.youtube.com/vi/JBQLLgStPY0/0.jpg)](https://www.youtube.com/watch?v=JBQLLgStPY0 "ProteinBlender Tutorial - version 1.3.0 update")
 
 Creating a Flexible Linker:
 
