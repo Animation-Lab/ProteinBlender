@@ -37,7 +37,7 @@ Installing ProteinBlender from a downloaded .zip file:
 
 Creating a Simple Animation with ProteinBlender:
 
-[![ProteinBlender Tutorial](https://img.youtube.com/vi/XLPvo1Ax3G4/0.jpg)](https://www.youtube.com/watch?v=XLPvo1Ax3G4 "ProteinBlender Tutorial")
+[![ProteinBlender Tutorial](https://img.youtube.com/vi/JBQLLgStPY0/0.jpg)](https://www.youtube.com/watch?v=JBQLLgStPY0 "ProteinBlender Tutorial (version 1.3.0 update)")
 
 Creating a Flexible Linker:
 
