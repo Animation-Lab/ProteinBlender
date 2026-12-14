@@ -53,6 +53,10 @@ Click **OK** to save.
 
 Blender will now automatically notify you when updates are available.
 
+Click below to watch a tutorial on how to install ProteinBlender from the repository:
+
+[![Installation tutorial video](https://img.youtube.com/vi/jsoIs0omL3c/0.jpg)](https://www.youtube.com/watch?v=jsoIs0omL3c)
+
 ## Option 2: Manual Installation
 
 If you prefer to install manually or are having issues with the repository:
@@ -103,7 +107,7 @@ After restarting Blender:
 
 If you see the panels, installation was successful!
 
-Click below to watch a tutorial on how to install ProteinBlender:
+Click below to watch a tutorial on how to install ProteinBlender from a .zip file:
 
 [![Installation tutorial video](https://img.youtube.com/vi/FpLOwE0MfCk/0.jpg)](https://www.youtube.com/watch?v=FpLOwE0MfCk)
 
