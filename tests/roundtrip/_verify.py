@@ -241,6 +241,32 @@ def main():
         out["snapshot"] = scene_snapshot()
         checkpoint("snapshotted")
 
+        scene = bpy.context.scene
+        if scene.get("pb_rt_pose_colors"):
+            import numpy as np
+            sim = scene.pb_agent_sim
+            waits = [n for n in sim.cast[0].brain.nodes if n.bl_idname == "PBNodeWait"]
+            assert sorted(n.wait_mode for n in waits) == ["FIXED", "RANDOM"]
+            random_wait = next(n for n in waits if n.wait_mode == "RANDOM")
+            assert (random_wait.wait_min_frames, random_wait.wait_max_frames) == (20, 30)
+            nodes = [n for n in sim.cast[0].brain.nodes if n.bl_idname == "PBNodePose"]
+            assert len(nodes) == 2
+            for node in nodes:
+                pose = next(p for p in scene.pose_library if p.uid == node.pose_uid)
+                assert node.color_choice == pose.color_choice == pose.color_variants[0].uid
+                assert pose.color_variants[0].name == ("Inactive" if node.start_here else "Active")
+                assert node.color_transition == ("INSTANT" if node.start_here else "GRADUAL")
+                assert node.color_frames == 6
+            copies = [o for o in sim.output_collection.all_objects if o.type == 'POINTCLOUD']
+            assert len(copies) == 2
+            obj = bpy.data.objects[scene["pb_rt_pose_colors"]]
+            color = obj.modifiers["DomainNodes"].node_group.nodes["Custom Combine Color"]
+            for frame, rgb in [(10, (1, 0, 0)), (7, (.5, 0, .5)), (1, (0, 0, 1))]:
+                scene.frame_set(frame)
+                assert all(np.allclose(o.color[:3], rgb) for o in copies)
+                assert np.allclose([color.inputs[c].default_value for c in ("Red", "Green", "Blue")], rgb)
+            out["pose_colors_checked"] = True
+
         # Saved Morphsets must remain editable through the same Keyframes UI.
         from proteinblender.core import morphsets
         keys = morphsets.keyframes(bpy.context.scene)

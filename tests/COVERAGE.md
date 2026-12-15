@@ -385,6 +385,7 @@ on a membrane whose typical gap was 0.28 nm.
 | `test_proteins.py` | `molecule.import_protein` (network) / offline import, `change_style` across all styles, duplicate, toggle_visibility, center_protein, delete, delete_chain, auto-domain count, critical-attribute import abort + non-critical degrade |
 | `test_domains.py` | `create_domain`, `update_domain_name`, `rename_domain`, `update_domain_color/style`, `copy_domain`, `split_domain` (both idnames), `merge_domains`, set/update parent, `reset_domain_transform`, `snap_pivot_to_residue`, `toggle_domain_expanded` |
 | `test_poses.py` | `molecule.create_pose/apply_pose/update_pose/rename_pose/delete_pose/apply_pose_and_keyframe`; pose-library `apply_pose/delete_pose` |
+| `test_pose_colors.py` | Named per-member colors, Key Color and Create/Edit Keyframe, timed interruptions, Brain references, independent copies, original shading and Cycles pixels for meshes, point clouds and ligands. The agent simulation, foreground UI and fresh-process save/load suites also exercise this workflow. |
 | `test_pose_thumbnails.py` | pose-library `create_pose/capture_pose/delete_pose` thumbnails and `core.pose_thumbnail.render_pose_thumbnail_rgba`: isolation, framing, member visibility, viewport-visibility rules, ligands and linkers, zero scene side effects, copy-on-write images |
 | `test_keyframes.py` | `molecule.keyframe_protein/select_keyframe/edit_keyframe/delete_keyframe`, `jump_to_keyframe` — asserts real F-curves (4.x/5.x shim) |
 | `test_animation.py` | keyframe-selection filter (`get_keyframe_targets`/`get_filtered_keyframe_targets`), `keyframe_select_all/none_puppets` |
@@ -425,6 +426,19 @@ on a membrane whose typical gap was 0.28 nm.
 | `test_outliner_colors.py` | the PB Outliner's row color swatches: seeding from what each item renders with (node graph as ground truth), actual-color palettes for mixed proteins/chains with up to four visible bands, domain-count/overflow tooltips, rebuilding and returning to a solid swatch (including true grey), preview cleanup, and a pick on a protein/chain/domain row recoloring exactly what that row covers |
 
 ## Behaviour regressions (guard against reintroduction)
+
+- **Docking reload** removes only its own callbacks. The membrane force fields' file-load callback survives even though it has the same name.
+- **Random waits** sample every whole-frame delay between the limits uniformly per copy and visit. Engine, Brain and reopen tests cover both endpoints, repeatable seeds, range edits, racing timers with ties, and legacy Fixed and Exponential values.
+- **Wait timing** stays on frame boundaries through hundreds of loops on a fractional clock. Narrow legacy nodes show the median, time and rate separately.
+- **Fixed waits** keep the baked shape and Follow Agent highlight in sync on a 12-frame and 8-frame loop, including backward scrubbing in `test_agent_sim.py`.
+- **Create Pose** stays visible and disabled until the first puppet exists, works with no selection and disables again when the last puppet is removed. The Puppets heading alone does not count.
+- **Back To** keeps the selected pose and color readable across the enum getter in Blender's draw pass. `test_pose_colors.py` checks that the referenced strings stay alive until a label changes.
+- **Split domain swatches** still update the visible color after a pose fade and after undo. `test_outliner_colors.py` captures the new pick in a second pose color and checks that its neighbor stays unchanged.
+- **Re-editing a keyed color** after changing its label's swatches keeps the original target even when confirming a new location in the live keyframe dialog. The target can still be retimed after label deletion. The node dot uses the same display RGB as the picker.
+- **Pose color changes** preserve selection, hand-keyed colors and individual atom colors before the first fade. A switch at the exact end of a fade preserves its incoming ramp. Ligands with blank material slots still bake and keep their other element colors. Stopping a preview also restores partners outside the cast.
+- **Deleting a transform on a ligand's fade endpoint** leaves the color change intact even when the ligand is listed separately and as part of a puppet.
+- **Test on Puppet** restores the original material opacity when an element-colored domain has its own material.
+- **Opacity-only color keys** are identified by their actual socket paths. `test_blender6_deprecations.py` checks that a roughness key stays separate and that the color indicator clears after deletion.
 
 - **Lighting fits evaluated molecular geometry:** GN iteration reuses temporary object pointers and point-cloud object boxes can be stale. Lighting caches by evaluated data identity and reads atom positions/radii. The assembly fit and real render tests caught the original undersized/empty fit before correction; native popup tests cover cancellation and undo/redo, and the save/load lane verifies the persistent rig and original-light references. Workbench switching has a red/green regression for Blender 5's Eevee identifier; lit-versus-unlit renders verify actual light contribution in both Eevee and Cycles.
 
@@ -2026,8 +2040,6 @@ by passing that state directly (no dialog needed):
 
 - **`--scenario assembly-conformations` cannot run on Blender 5.1.** It finds the dialog's source dropdown by hovering and pressing Ctrl+C, and on 5.1 Ctrl+C over a dropdown in a popup copies nothing (number fields and buttons copy as on 5.2), so it fails with "No control showing GENERATED in the dialog".
   Found 2026-10-19; the release commit `30b9adc` fails identically, so the add-on is not involved. The scenario passes on 5.2. Making it run on 5.1 needs another way to find a dropdown.
-
-- **`has_color_keyframe` cannot see an alpha-only keyframe.** It looks for `'Alpha'` in the F-curve `data_path`, but Blender addresses node sockets by index (`nodes["Principled BSDF"].inputs[4].default_value`), so a domain keyed only on alpha reports no color keyframe and the keyframe indicator stays off. The key itself is stored correctly (frame 7, value 0.5, confirmed by evaluating the animation). Found while covering the `use_nodes` cleanup and left alone because fixing it changes visible behaviour. Pinned as a strict xfail: `test_blender6_deprecations.py::test_has_color_keyframe_sees_an_alpha_key`.
 
 - **Three live-lane failures that predate the pivot-mode work.** Confirmed
   pre-existing by installing the branch-point product files into the live

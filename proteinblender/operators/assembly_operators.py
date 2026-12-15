@@ -27,6 +27,8 @@ SYMMETRY_SETTINGS = (
     ("rise", "pb_symmetry_rise", 0.0),
     ("twist", "pb_symmetry_twist", 0.0),
     ("axis", "pb_symmetry_axis", (0.0, 0.0, 1.0)),
+    # Point in Angstrom the symmetry axis passes through, in canonical PDB space.
+    ("centre", "pb_symmetry_centre", (0.0, 0.0, 0.0)),
     # How many strands a filament has and how each stands to the last. The
     # twist between strands is 0 on its control for "evenly round the axis",
     # and None in a settings dict - see symmetry_builder.lattice_settings.
@@ -45,9 +47,10 @@ def symmetry_settings(scene) -> dict:
     values = {}
     for key, prop, default in SYMMETRY_SETTINGS:
         value = getattr(scene, prop, default)
-        # The axis is a FloatVectorProperty, whose bpy_prop_array does not
+        # FloatVectorProperty values return bpy_prop_array, which does not
         # survive being stored or JSON-encoded.
-        values[key] = tuple(float(v) for v in value) if key == "axis" else value
+        values[key] = (tuple(float(v) for v in value)
+                       if key in {"axis", "centre"} else value)
     values.update(symmetry_builder.lattice_settings(values))
     values.update(symmetry_builder.shrink_settings(values))
     return values
@@ -66,6 +69,8 @@ def apply_symmetry_settings(scene, values: dict) -> None:
     # of the microtubule built after it.
     values = {**values, **symmetry_builder.lattice_settings(values),
               **symmetry_builder.shrink_settings(values)}
+    if "centre" not in values:
+        values["centre"] = (0.0, 0.0, 0.0)
     for key, prop, default in SYMMETRY_SETTINGS:
         if key not in values:
             continue
@@ -90,7 +95,10 @@ def built_symmetry_settings(scene, molecule) -> dict:
         settings.update(built)
         settings.update(symmetry_builder.lattice_settings(built))
         settings.update(symmetry_builder.shrink_settings(built))
-    settings["axis"] = tuple(settings["axis"])
+        if "centre" not in built:
+            settings["centre"] = (0.0, 0.0, 0.0)
+    settings["axis"] = tuple(float(v) for v in settings["axis"])
+    settings["centre"] = tuple(float(v) for v in settings.get("centre", (0.0, 0.0, 0.0)))
     return settings
 
 
@@ -136,6 +144,7 @@ def build_generated_symmetry(molecule, settings: dict):
         operators = symmetry_bend.build_operators(
             molecule, kind,
             axis=tuple(settings.get("axis", (0.0, 0.0, 1.0))),
+            centre=tuple(settings.get("centre", (0.0, 0.0, 0.0))),
             **shape)
 
     # A filament whose ends have shrunk into one another has no copies left,
@@ -167,6 +176,8 @@ def build_generated_symmetry(molecule, settings: dict):
     # Leave the settings with the build, so the dialog can reopen on what was
     # actually built rather than on whatever the scene sliders now say.
     assembly_core.record_build_params(molecule, dict(settings))
+    from ..core import symmetry_axis_handle
+    symmetry_axis_handle.sync_axis_handle(molecule, settings)
     return True, symmetry_builder.describe(kind, **shape)
 
 #: Blender does not keep a reference to the strings an EnumProperty items
@@ -278,6 +289,8 @@ class MOLECULE_PB_OT_build_assembly(Operator):
             self.report({"ERROR"}, "Could not build the assembly")
             return {"CANCELLED"}
 
+        from ..core import symmetry_axis_handle
+        symmetry_axis_handle.remove_axis_handle(molecule)
         self.report(
             {"INFO"},
             f"Built assembly {assembly_id}: {len(operators)} copies")
@@ -293,6 +306,8 @@ class MOLECULE_PB_OT_build_assembly(Operator):
         make the panel's default choice look broken.
         """
         removed = assembly_core.clear_assembly(molecule)
+        from ..core import symmetry_axis_handle
+        symmetry_axis_handle.remove_axis_handle(molecule)
         self.report(
             {"INFO"},
             "Showing the asymmetric unit as deposited" if removed
@@ -371,7 +386,9 @@ class MOLECULE_PB_OT_toggle_symmetry_axes(Operator):
             self.report({"WARNING"}, "Could not recover the built operators")
             return {"CANCELLED"}
 
-        created = symmetry_axes.show_symmetry_axes(molecule, operators)
+        centre, reference = _axis_frame_of_built(context, molecule, tag)
+        created = symmetry_axes.show_symmetry_axes(
+            molecule, operators, centre=centre, reference=reference)
         if not created:
             self.report({"INFO"}, "This symmetry has no axes to draw")
             return {"CANCELLED"}
@@ -498,6 +515,8 @@ class MOLECULE_PB_OT_clear_assembly(Operator):
             self.report({"INFO"}, "No assembly was built")
             return {"CANCELLED"}
 
+        from ..core import symmetry_axis_handle
+        symmetry_axis_handle.remove_axis_handle(molecule)
         refresh_symmetry_axes(context, molecule)
         self.report({"INFO"}, "Assembly cleared")
         _set_picker(context, assembly_core.ASYMMETRIC_UNIT_ID)
@@ -528,9 +547,20 @@ def _operators_of_built(context, molecule, tag):
             tag.split(":", 1)[1],
             order=built["order"], count=built["count"],
             rise=built["rise"], twist=built["twist"], axis=built["axis"],
+            centre=built["centre"],
             **symmetry_builder.lattice_settings(built),
         )
     return assembly_core._operators_for(molecule, tag)
+
+
+def _axis_frame_of_built(context, molecule, tag):
+    """``(centre_in_angstrom, reference_obj)`` for showing axes of ``tag``."""
+    from ..core import symmetry_axis_handle
+
+    if tag and str(tag).startswith("generated:"):
+        built = built_symmetry_settings(context.scene, molecule)
+        return built["centre"], symmetry_axis_handle.reference_object(molecule, built)
+    return (0.0, 0.0, 0.0), getattr(molecule, "object", None)
 
 
 def refresh_symmetry_axes(context, molecule) -> None:
@@ -541,14 +571,17 @@ def refresh_symmetry_axes(context, molecule) -> None:
     are switched off from the assembly's own dialog, which a cleared assembly
     no longer has.
     """
-    from ..core import symmetry_axes
+    from ..core import symmetry_axes, symmetry_axis_handle
 
+    symmetry_axis_handle.sync_axis_handle(molecule)
     if not symmetry_axes.symmetry_axis_objects(molecule):
         return
     tag = assembly_core.built_assembly_id(molecule)
     operators = _operators_of_built(context, molecule, tag) if tag else []
     if operators:
-        symmetry_axes.show_symmetry_axes(molecule, operators)
+        centre, reference = _axis_frame_of_built(context, molecule, tag)
+        symmetry_axes.show_symmetry_axes(
+            molecule, operators, centre=centre, reference=reference)
     else:
         symmetry_axes.clear_symmetry_axes(molecule)
 

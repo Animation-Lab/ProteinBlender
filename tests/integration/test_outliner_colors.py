@@ -75,6 +75,40 @@ def _split_first_chain(mid, pieces=2):
     return row_id
 
 
+@pytest.mark.integration
+@pytest.mark.parametrize('rebuild', [False, True])
+def test_domain_swatch_can_supply_a_second_pose_color(scene, monkeypatch, rebuild):
+    """The domain picker must still reach the visible colors after a timed change."""
+    from proteinblender.panels import pose_library_panel
+    monkeypatch.setattr(pose_library_panel, 'capture_pose_preview', lambda *args: False)
+    mid = H.import_local("1ubq.pdb", "colors")
+    _build_outliner()
+    chain_id = _split_first_chain(mid)
+    for it in scene.outliner_items:
+        it.is_selected = it.item_id == chain_id
+    assert bpy.ops.proteinblender.create_puppet(puppet_name="Chain") == {'FINISHED'}
+    pid = next(it.item_id for it in _rows("PUPPET") if it.name == "Chain")
+    assert bpy.ops.proteinblender.create_pose(pose_name="Folded", puppet_ids=pid) == {'FINISHED'}
+    pose = scene.pose_library[0]
+    assert bpy.ops.proteinblender.save_pose_color(
+        pose_index=0, label="Inactive", use_shared_color=True, shared_color=(0, 0, 1, 1)) == {'FINISHED'}
+    members = pose.color_variants[0].members
+    assert len(members) == 2 and all(tuple(m.color) == (0, 0, 1, 1) for m in members)
+    scene.frame_set(1)
+    assert bpy.ops.proteinblender.keyframe_pose_color(
+        pose_index=0, color_transition="GRADUAL", color_frames=6) == {'FINISHED'}
+    scene.frame_set(8)
+    if rebuild:
+        H.scene_manager_module().sync_molecule_list_after_undo()
+    domain = _rows('DOMAIN', parent_id=chain_id)[0]
+    slot = next(t.slot_id for t in pose.transforms if t.object_name == domain.object_name)
+    domain.row_color = (0, 1, 0, 1)
+    assert bpy.ops.proteinblender.save_pose_color(pose_index=0, label="Active") == {'FINISHED'}
+    saved = {m.slot_id: tuple(m.color) for m in pose.color_variants[-1].members}
+    assert saved[slot] == pytest.approx((0, 1, 0, 1))
+    assert next(c for key, c in saved.items() if key != slot) == pytest.approx((0, 0, 1, 1))
+
+
 # --------------------------------------------------------------------------
 # Seeding: the swatch shows what the item looks like
 # --------------------------------------------------------------------------

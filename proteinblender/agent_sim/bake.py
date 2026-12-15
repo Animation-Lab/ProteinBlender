@@ -19,7 +19,8 @@ from bpy.app.handlers import persistent
 import numpy as np
 from mathutils import Matrix, Quaternion, Vector
 
-from . import geometry
+from . import cache, colors, geometry
+from ..core import pose_colors
 from .spec import (
     BoxSpec,
     BrainSpec,
@@ -33,6 +34,7 @@ from .spec import (
     ReactSpec,
     SimConfig,
     SimResult,
+    WAIT_RANDOM,
     WALL_BOUNCE,
     WALL_WRAP,
 )
@@ -165,7 +167,7 @@ def readiness_problems(scene, *, include_placement_preview: bool = True) -> List
     return problems
 
 
-def _serialize_brain_for_sig(tree) -> object:
+def _serialize_brain_for_sig(tree, scene) -> object:
     if tree is None:
         return None
     nodes_data = []
@@ -184,7 +186,9 @@ def _serialize_brain_for_sig(tree) -> object:
             bool(getattr(node, "start_here", False)),
             int(getattr(node, "blend_frames", 0)),
             getattr(node, "wait_mode", ""),
-            round(float(getattr(node, "wait_frames", 0.0)), 4),
+            (node.wait_min_frames, node.wait_max_frames)
+            if getattr(node, "wait_mode", "") == WAIT_RANDOM
+            else round(float(getattr(node, "wait_frames", 0.0)), 4),
             getattr(node, "dock_pose_uid", ""),
             getattr(node, "partner_slot", ""),
             round(float(getattr(node, "capture_offset_nm", 0.0)), 4),
@@ -204,6 +208,13 @@ def _serialize_brain_for_sig(tree) -> object:
             parent_name,
             seq_frames,
         ]
+        if node.bl_idname == "PBNodePose" and node.color_uid != pose_colors.KEEP:
+            pose = geometry.find_pose_by_uid(scene, node.pose_uid)
+            swatches = {}
+            if pose and (node.color_uid == pose_colors.CAPTURED
+                         or pose_colors.variant(pose, node.color_uid)):
+                swatches = pose_colors.palette(pose, node.color_uid)
+            entry.extend([node.color_uid, pose_colors.duration_frames(scene, node), swatches])
         nodes_data.append(entry)
 
     links_data = sorted(
@@ -514,7 +525,7 @@ def compute_signature(scene) -> str:
                 "is_derived": is_derived,
                 "source_cast_uid": int(c.source_cast_uid),
                 "source_members": c.source_member_indices_json,
-                "brain": _serialize_brain_for_sig(c.brain),
+                "brain": _serialize_brain_for_sig(c.brain, scene),
                 "template": tmpl_rev,
             })
 
@@ -1359,6 +1370,7 @@ def _spawn_instance_hierarchy(
     inst_pose_set: Optional[set] = None,
     initial_pose_idx: int = 0,
     extra_frozen_dbs: Optional[List[object]] = None,
+    color_bindings=None,
 ) -> Tuple[object, List[object], List[object], List[Tuple[object, str]], List[tuple]]:
     """Create unscaled root Empty + articulated member children sharing frozen datablocks.
 
@@ -1384,6 +1396,11 @@ def _spawn_instance_hierarchy(
     visibility_objs: List[object] = [root]
     child_renames: List[Tuple[object, str]] = []
     deform_bindings: List[tuple] = []
+
+    def setup_piece(obj, piece):
+        _apply_object_material_slots(obj, piece.object_material_slots)
+        if color_bindings is not None:
+            color_bindings.append((obj, piece.source_name))
 
     n_poses = len(shape.pose_member_transforms)
     init_p = int(np.clip(initial_pose_idx, 0, max(0, n_poses - 1)))
@@ -1427,12 +1444,12 @@ def _spawn_instance_hierarchy(
                 m_obj.rotation_quaternion = quat0
                 m_obj.scale = scale0
                 _tag_sim_object(m_obj, cast_uid, inst_idx, scene_name)
-                _apply_object_material_slots(m_obj, piece0.object_material_slots)
+                setup_piece(m_obj, piece0)
                 collection.objects.link(m_obj)
                 sk_data = _populate_piece_shape_keys(
                     m_obj, [pl[0] for pl in member.pose_pieces]
                 )
-                deform_bindings.append((m_idx, "SHAPE_KEY", sk_data, len(member.pose_pieces)))
+                deform_bindings.append((m_idx, "SHAPE_KEY", sk_data, len(member.pose_pieces), m_obj))
                 member_anim_objs.append(m_obj)
                 visibility_objs.append(m_obj)
                 child_renames.append((m_obj, suffix))
@@ -1463,7 +1480,7 @@ def _spawn_instance_hierarchy(
                     p_obj.parent = pivot
                     p_obj.matrix_basis = piece0.local_in_member.copy()
                     _tag_sim_object(p_obj, cast_uid, inst_idx, scene_name)
-                    _apply_object_material_slots(p_obj, piece0.object_material_slots)
+                    setup_piece(p_obj, piece0)
                     if getattr(piece0, "hide_render", False):
                         p_obj.hide_render = True
                         p_obj["pb_sim_authored_hide_render"] = True
@@ -1471,7 +1488,7 @@ def _spawn_instance_hierarchy(
                     sk_data = _populate_piece_shape_keys(
                         p_obj, [pl[k] for pl in member.pose_pieces]
                     )
-                    deform_bindings.append((m_idx, "SHAPE_KEY", sk_data, len(member.pose_pieces)))
+                    deform_bindings.append((m_idx, "SHAPE_KEY", sk_data, len(member.pose_pieces), p_obj))
                     visibility_objs.append(p_obj)
                     child_renames.append((p_obj, p_suffix))
             continue
@@ -1502,7 +1519,7 @@ def _spawn_instance_hierarchy(
                     p_obj.parent = pivot
                     p_obj.matrix_basis = piece.local_in_member.copy()
                     _tag_sim_object(p_obj, cast_uid, inst_idx, scene_name)
-                    _apply_object_material_slots(p_obj, piece.object_material_slots)
+                    setup_piece(p_obj, piece)
                     if getattr(piece, "hide_render", False):
                         p_obj.hide_render = True
                         p_obj["pb_sim_authored_hide_render"] = True
@@ -1528,7 +1545,7 @@ def _spawn_instance_hierarchy(
             m_obj.rotation_quaternion = quat0
             m_obj.scale = scale0
             _tag_sim_object(m_obj, cast_uid, inst_idx, scene_name)
-            _apply_object_material_slots(m_obj, piece.object_material_slots)
+            setup_piece(m_obj, piece)
             collection.objects.link(m_obj)
             member_anim_objs.append(m_obj)
             visibility_objs.append(m_obj)
@@ -1559,7 +1576,7 @@ def _spawn_instance_hierarchy(
                 p_obj.parent = pivot
                 p_obj.matrix_basis = piece.local_in_member.copy()
                 _tag_sim_object(p_obj, cast_uid, inst_idx, scene_name)
-                _apply_object_material_slots(p_obj, piece.object_material_slots)
+                setup_piece(p_obj, piece)
                 if getattr(piece, "hide_render", False):
                     p_obj.hide_render = True
                     p_obj["pb_sim_authored_hide_render"] = True
@@ -1862,6 +1879,10 @@ def _purge_unused_managed_datablocks(
                 except RuntimeError:
                     pass
 
+    for mat in list(bpy.data.materials):
+        if mat.get(colors.MATERIAL_TAG) and mat.users == 0:
+            bpy.data.materials.remove(mat)
+
     for act in list(bpy.data.actions):
         if act.get(ACTION_TAG) and act.name not in keep_actions and act.users == 0:
             try:
@@ -1993,6 +2014,7 @@ def clear(scene) -> None:
 
     s = props.settings(scene)
     clear_preview(scene)
+    cache.invalidate_memory_cache(scene.name)
 
     coll = s.output_collection
     s.output_collection = None
@@ -2182,8 +2204,15 @@ def _build_event_log(
 # Main simulate() entry point (atomic rebake)
 # ---------------------------------------------------------------------------
 
-def simulate(context) -> SimResult:
-    """Build config, run offline NumPy simulation, and atomically bake slotted Actions."""
+def simulate(context, *, bake_keyframes: bool = False) -> SimResult:
+    """Build config, run offline NumPy simulation, and store a compressed cache.
+
+    By default zero Blender Actions or keyframes are created, keeping the Dope
+    Sheet clean and ``.blend`` files compact; a ``frame_change_pre`` handler
+    evaluates the cached trajectory on integer frames and subframes alike. Pass
+    ``bake_keyframes=True`` (or click Bake Keyframes afterwards) to emit native
+    Blender 5.0+ slotted Actions from the same cache.
+    """
     from . import engine, props
 
     scene = context.scene
@@ -2217,7 +2246,7 @@ def simulate(context) -> SimResult:
 
     stage_tok = uuid.uuid4().hex[:6]
 
-    # Phase 1: Stage new collections, Actions, hierarchies, F-curves, AND ALL metadata
+    # Phase 1: Stage new collections, hierarchies, trajectory cache, AND ALL metadata
     # BEFORE touching old_coll, s.output_collection, originals, timeline, or lighting!
     new_coll = bpy.data.collections.new(f"__pb_stage_{stage_tok}_{COLLECTION_NAME}")
     new_coll[SIM_TAG] = True
@@ -2225,8 +2254,6 @@ def simulate(context) -> SimResult:
     new_coll[SCENE_NAME_TAG] = scene.name
     scene.collection.children.link(new_coll)
 
-    created_actions: List[object] = []
-    staged_action_names: List[Tuple[object, str]] = []
     type_colls: Dict[int, object] = {}
     type_colls_by_uid: Dict[int, object] = {}
     staged_type_coll_names: List[Tuple[object, str]] = []
@@ -2235,15 +2262,12 @@ def simulate(context) -> SimResult:
 
     try:
         n_frames, n_inst, _ = result.position_nm.shape
-        frames_arr = np.arange(frame_start, frame_start + n_frames, dtype=np.float64)
         rot_mat_np = np.array(box_rot.to_matrix(), dtype=np.float64)
         box_loc_np = np.array(box_loc, dtype=np.float64)
         box_half_arr = np.asarray(box_size_nm, dtype=np.float64) * 0.5
         is_wrap_box = config.box.wall_mode == WALL_WRAP
 
-        # Create ONE child collection per cast type (for DP1 PB Outliner per-type eyes)
-        # and ONE slotted Action per cast type.
-        actions_by_type: Dict[int, object] = {}
+        # Create ONE child collection per cast type (for DP1 PB Outliner per-type eyes).
         for t_idx, spec in enumerate(config.cast):
             shape = shapes[t_idx]
             c_uid = cast_uids[t_idx]
@@ -2259,23 +2283,16 @@ def simulate(context) -> SimResult:
             type_colls_by_uid[int(c_uid)] = t_coll
             staged_type_coll_names.append((t_coll, str(shape.name)))
 
-            act = bpy.data.actions.new(name=f"__pb_stage_{stage_tok}_PB_Sim_{spec.name}")
-            act[ACTION_TAG] = True
-            act[SIM_TAG] = True
-            act[GENERATED_TAG] = True
-            act[SCENE_NAME_TAG] = scene.name
-            actions_by_type[t_idx] = act
-            created_actions.append(act)
-            staged_action_names.append((act, f"PB_Sim_{spec.name}"))
-
+        cache_builder = cache.CacheBuilder(frame_start, n_frames, n_inst)
         copy_counters: Dict[int, int] = {}
         clean_instance_names: List[str] = []
+        color_bake = colors.ColorBake(scene, frame_start, n_frames)
 
         for inst_idx in range(n_inst):
             t_idx = int(result.agent_types[inst_idx])
+            spec = config.cast[t_idx]
             shape = shapes[t_idx]
             c_uid = cast_uids[t_idx]
-            action = actions_by_type[t_idx]
             t_coll = type_colls[t_idx]
 
             copy_num = copy_counters.get(t_idx, 0) + 1
@@ -2290,6 +2307,8 @@ def simulate(context) -> SimResult:
             inst_pose_set = _instance_visited_poses(pose_col, bfrom_col, bu_col, n_poses)
             init_pose = int(np.clip(int(pose_col[0]), 0, max(0, n_poses - 1))) if n_frames > 0 else 0
 
+            color_tracks = color_bake.tracks(result.color_changes.get(inst_idx, ()))
+            color_bindings = []
             root, member_anim_objs, vis_objs, child_renames, deform_bindings = _spawn_instance_hierarchy(
                 t_coll,
                 shape,
@@ -2300,11 +2319,12 @@ def simulate(context) -> SimResult:
                 inst_pose_set=inst_pose_set,
                 initial_pose_idx=init_pose,
                 extra_frozen_dbs=meta["frozen_datablocks"],
+                color_bindings=color_bindings if color_tracks else None,
             )
             clean_instance_names.append(clean_root_name)
             staged_roots.append((root, clean_root_name, child_renames))
 
-            # 1. Root world-space trajectory (rigid box_loc + box_rot ONLY — never scaled!).
+            # 1. Root world-space trajectory (rigid box_loc + box_rot ONLY -- never scaled!).
             pos_local_nm = result.position_nm[:, inst_idx, :]
             pos_local_bu = pos_local_nm * geometry.BU_PER_NM
             pos_world_bu = pos_local_bu @ rot_mat_np.T + box_loc_np
@@ -2321,35 +2341,40 @@ def simulate(context) -> SimResult:
                 if np.any(crossed):
                     crossing_indices = [int(i) for i in np.nonzero(crossed)[0]]
 
-            for axis in range(3):
-                _write_fcurve_bulk(
-                    action,
-                    root,
-                    "location",
-                    frames_arr,
-                    pos_world_bu[:, axis],
-                    index=axis,
-                    constant_indices=crossing_indices,
-                )
-            for comp in range(4):
-                _write_fcurve_bulk(
-                    action,
-                    root,
-                    "rotation_quaternion",
-                    frames_arr,
-                    quat_world[:, comp],
-                    index=comp,
-                )
+            active_col = result.active[:, inst_idx]
+            inst_entry = cache_builder.add_instance(
+                inst_idx=inst_idx,
+                root_obj=root,
+                cast_uid=c_uid,
+                type_name=spec.name,
+                pos_world_bu=pos_world_bu,
+                quat_world=quat_world,
+                active_col=active_col,
+                vis_objs=vis_objs,
+                wrap_crossings=crossing_indices,
+            )
 
-            # Set initial transform on frame 0 so frame 0 matches immediately.
+            for piece_obj, source_name in color_bindings:
+                if source_name in color_tracks:
+                    c_frames, c_values, c_holds, c_retain = color_bake.prepare(
+                        piece_obj, source_name, color_tracks[source_name]
+                    )
+                    cache_builder.add_color(
+                        inst_entry, piece_obj, c_retain, c_frames, c_holds, c_values
+                    )
+
+            # Set initial transform & visibility on frame 0 so frame 0 matches immediately.
             root.location = tuple(float(v) for v in pos_world_bu[0])
             root.rotation_quaternion = tuple(float(v) for v in quat_world[0])
+            if n_frames > 0 and not bool(np.all(active_col)):
+                initial_hide = not bool(active_col[0])
+                for v_obj in vis_objs:
+                    cache._set_visibility(v_obj, initial_hide)
 
-            # 2. Sparse articulated member keyframes (pose holds & blend endpoints).
+            # 2. Sparse articulated member tracks (pose holds & blend endpoints).
             key_indices = _sparse_pose_key_indices(pose_col, bfrom_col, bu_col)
 
             if key_indices and n_poses > 1:
-                sparse_frames = np.array([frame_start + fi for fi in key_indices], dtype=np.float64)
                 for m_idx, m_obj in enumerate(member_anim_objs):
                     if not _member_has_motion(shape, m_idx):
                         continue
@@ -2371,22 +2396,19 @@ def simulate(context) -> SimResult:
                         scales[k_i] = s_v
 
                     quats = _hemisphere_continuous(quats)
-                    for axis in range(3):
-                        _write_fcurve_bulk(action, m_obj, "location", sparse_frames, locs[:, axis], index=axis)
-                    for comp in range(4):
-                        _write_fcurve_bulk(
-                            action, m_obj, "rotation_quaternion", sparse_frames, quats[:, comp], index=comp
-                        )
-                    if np.max(np.abs(scales - 1.0)) > 1e-4:
-                        for axis in range(3):
-                            _write_fcurve_bulk(action, m_obj, "scale", sparse_frames, scales[:, axis], index=axis)
+                    has_scale = bool(np.max(np.abs(scales - 1.0)) > 1e-4)
+                    cache_builder.add_member(
+                        inst_entry, m_obj, key_indices, locs, quats,
+                        scales if has_scale else None,
+                    )
 
-                # 2b. Per-pose geometry deformation keys (DNA/RNA spline-bend morphs).
+                # 2b. Per-pose geometry deformation tracks (DNA/RNA spline-bend morphs).
                 for binding in deform_bindings:
                     mode = binding[1]
                     if mode == "SHAPE_KEY":
                         sk_data = binding[2]
                         sk_n_poses = binding[3]
+                        sk_obj = binding[4]
                         for p_k in range(1, sk_n_poses):
                             weights = np.zeros(len(key_indices), dtype=np.float64)
                             for k_i, f_i in enumerate(key_indices):
@@ -2399,19 +2421,14 @@ def simulate(context) -> SimResult:
                                     w = 1.0 if p_to == p_k else 0.0
                                 weights[k_i] = w
                             kb_name = f"PB_Pose_{p_k}"
-                            _write_fcurve_bulk(
-                                action,
-                                sk_data,
-                                f'key_blocks["{kb_name}"].value',
-                                sparse_frames,
-                                weights,
+                            cache_builder.add_shape_key(
+                                inst_entry, sk_obj, kb_name, key_indices, weights
                             )
                             kb = sk_data.key_blocks.get(kb_name)
                             if kb is not None:
                                 kb.value = float(weights[0])
                     elif mode == "SWAP_OBJECTS":
                         variant_objs_by_pose = binding[2]
-                        active_col = result.active[:, inst_idx]
                         eff_pose = np.empty(n_frames, dtype=np.int32)
                         for fi in range(n_frames):
                             p_to = int(np.clip(pose_col[fi], 0, len(variant_objs_by_pose) - 1))
@@ -2425,10 +2442,11 @@ def simulate(context) -> SimResult:
                             if not v_objs:
                                 continue
                             shown_col = active_col & (eff_pose == p_k)
-                            _write_visibility_keys(action, v_objs, shown_col, frame_start)
-
-            # 3. React Split/Swap visibility keys (CONSTANT interpolation on visible objects).
-            _write_visibility_keys(action, vis_objs, result.active[:, inst_idx], frame_start)
+                            cache_builder.add_swap_vis(inst_entry, v_objs, shown_col)
+                            if n_frames > 0:
+                                initial_hide = not bool(shown_col[0])
+                                for v_obj in v_objs:
+                                    cache._set_visibility(v_obj, initial_hide)
 
         # Stage ALL metadata BEFORE swapping output_collection or deleting old_coll!
         all_warnings = list(meta.get("warnings", ())) + list(result.warnings)
@@ -2467,8 +2485,7 @@ def simulate(context) -> SimResult:
         staged_signature = compute_signature(scene)
 
         # Phase 2: Atomic commit! Stage all scene telemetry before dropping old_coll so
-        # any pre-swap failure keeps the previous successful bake 100% intact.
-        keep_action_names = {a.name for a in created_actions}
+        # any pre-swap failure keeps the previous successful simulation 100% intact.
         keep_db_names = {db.name for db in meta["frozen_datablocks"] if db is not None}
 
         if s.hide_originals:
@@ -2486,23 +2503,22 @@ def simulate(context) -> SimResult:
         _LAST_PLACEMENT_SIG[scene.name] = _placement_inputs_sig(scene)
 
         clear_preview(scene)
+        cache.invalidate_memory_cache(scene.name)
         s.output_collection = new_coll
         committed = True
         if old_coll is not None and old_coll != new_coll:
             _remove_collection_tree(
                 scene,
                 old_coll,
-                keep_actions=keep_action_names,
+                keep_actions=set(),
                 keep_datablocks=keep_db_names,
             )
 
-        # Rename staged collections, actions, and roots to clean stable names now that
+        # Rename staged collections and roots to clean stable names now that
         # old_coll's objects/collections/actions have been released!
         new_coll.name = COLLECTION_NAME
         for t_coll, clean_cname in staged_type_coll_names:
             t_coll.name = clean_cname
-        for act, clean_aname in staged_action_names:
-            act.name = clean_aname
 
         actual_instance_names: List[str] = []
         name_mismatch = False
@@ -2514,6 +2530,10 @@ def simulate(context) -> SimResult:
                 name_mismatch = True
             for ch_obj, suffix in child_renames:
                 ch_obj.name = f"{final_rname}{suffix}"
+
+        # Finalize & attach compressed trajectory cache using final object names.
+        decoded_cache = cache_builder.finalize()
+        cache.store_cache(scene, new_coll, decoded_cache)
 
         # If an unrelated scene object held one of our clean names, refresh JSON with actual names.
         if name_mismatch:
@@ -2543,20 +2563,19 @@ def simulate(context) -> SimResult:
         final_sig = compute_signature(scene)
         s.signature = final_sig if final_sig != "__ERROR__" else staged_signature
 
+        if bake_keyframes:
+            cache.bake_keyframes(scene)
+        else:
+            cache.apply_frame(scene, float(frame_start))
+
         context.view_layer.update()
         scene.frame_set(frame_start)
         return result
     except Exception:
         if not committed:
-            # Roll back ONLY the failed staged collection, actions & frozen datablocks
-            # so the previous successful bake remains 100% intact!
+            # Roll back ONLY the failed staged collection & frozen datablocks
+            # so the previous successful simulation remains 100% intact!
             _remove_collection_tree(scene, new_coll)
-            for act in created_actions:
-                try:
-                    if act.users == 0:
-                        bpy.data.actions.remove(act)
-                except (ReferenceError, RuntimeError):
-                    pass
             geometry.release_frozen_datablocks(meta["frozen_datablocks"])
         raise
 
@@ -2572,6 +2591,7 @@ def preview_placement(context) -> Tuple[bool, str]:
     scene = context.scene
     s = props.settings(scene)
     clear_preview(scene)
+    cache.invalidate_memory_cache(scene.name)
 
     config, meta = build_sim_config(context)
     shapes: List[geometry.PuppetShape] = meta["shapes"]
@@ -2698,6 +2718,29 @@ def _is_render_job_running() -> bool:
 
 
 @persistent
+def _on_frame_change_pre(scene, depsgraph=None):
+    """Apply cached simulation state before depsgraph evaluation (viewport + render)."""
+    if scene is None:
+        return
+    try:
+        from ..core.pose_thumbnail import is_thumbnail_rendering
+        if is_thumbnail_rendering():
+            return
+    except Exception:
+        pass
+    try:
+        cache.apply_frame(scene)
+    except Exception:
+        logger.exception("Failed to apply cached agent simulation frame")
+
+
+@persistent
+def _on_load_post(_dummy=None):
+    """Drop stale in-memory trajectory caches when opening a new .blend file."""
+    cache.invalidate_memory_cache()
+
+
+@persistent
 def _on_frame_change_post(scene, depsgraph=None):
     """Update Brain Editor active-node highlight when ``follow_agent_name`` is set."""
     if scene is None or _is_render_job_running():
@@ -2721,16 +2764,26 @@ def _on_frame_change_post(scene, depsgraph=None):
 
 
 def register() -> None:
-    handlers = bpy.app.handlers.frame_change_post
-    if _on_frame_change_post not in handlers:
-        handlers.append(_on_frame_change_post)
+    for handler_list, fn in (
+        (bpy.app.handlers.frame_change_pre, _on_frame_change_pre),
+        (bpy.app.handlers.frame_change_post, _on_frame_change_post),
+        (bpy.app.handlers.load_post, _on_load_post),
+    ):
+        if fn not in handler_list:
+            handler_list.append(fn)
 
 
 def unregister() -> None:
-    handlers = bpy.app.handlers.frame_change_post
-    for h in list(handlers):
-        if h == _on_frame_change_post or getattr(h, "__name__", "") == "_on_frame_change_post":
-            try:
-                handlers.remove(h)
-            except ValueError:
-                pass
+    cache.invalidate_memory_cache()
+    for handler_list, fn, name in (
+        (bpy.app.handlers.frame_change_pre, _on_frame_change_pre, "_on_frame_change_pre"),
+        (bpy.app.handlers.frame_change_post, _on_frame_change_post, "_on_frame_change_post"),
+        (bpy.app.handlers.load_post, _on_load_post, "_on_load_post"),
+    ):
+        for h in list(handler_list):
+            if h == fn or (getattr(h, "__name__", "") == name
+                           and getattr(h, "__module__", "") == __name__):
+                try:
+                    handler_list.remove(h)
+                except ValueError:
+                    pass

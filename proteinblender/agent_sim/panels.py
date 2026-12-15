@@ -295,16 +295,37 @@ class PB_PT_agent_simulation(Panel):
 
     # -- simulate / results -------------------------------------------------
     def _draw_simulate(self, layout, scene, s, editing):
-        baked = bool(s.signature) or s.output_collection is not None
+        from . import cache
+
+        has_sim = bool(s.signature) or s.output_collection is not None
         row = layout.row(align=True)
         row.scale_y = 1.4
         row.enabled = not editing
-        row.operator("pb_sim.simulate", text="Simulate Again" if baked else "Simulate", icon='PLAY')
-        if baked:
+        row.operator("pb_sim.simulate", text="Simulate Again" if has_sim else "Simulate", icon='PLAY')
+        if has_sim:
             row.operator("pb_sim.clear", text="Clear", icon='TRASH')
+
+        has_cache = cache.has_cache(scene)
+        keys_baked = cache.is_baked_keyframes(scene) if s.output_collection is not None else False
+        if s.output_collection is not None and has_cache:
+            krow = layout.row(align=True)
+            krow.enabled = not editing
+            if keys_baked:
+                krow.operator(
+                    "pb_sim.unbake_keyframes",
+                    text="Remove Keyframes (Use Cache)",
+                    icon='KEYFRAME',
+                )
+            else:
+                krow.operator(
+                    "pb_sim.bake_keyframes",
+                    text="Bake Keyframes",
+                    icon='KEYFRAME_HLT',
+                )
+
         if editing:
             layout.label(text="Finish or cancel Dock Edit first", icon='INFO')
-        stale = _out_of_date(scene, s) if baked else False
+        stale = _out_of_date(scene, s) if has_sim else False
         if stale is None:
             warn = layout.row()
             warn.alert = True
@@ -321,6 +342,19 @@ class PB_PT_agent_simulation(Panel):
             for line in s.summary.splitlines()[:12]:
                 if line.strip():
                     _wrap(col, line)
+            if s.output_collection is not None:
+                if keys_baked:
+                    col.label(text="Playback: Baked keyframes", icon='KEYFRAME_HLT')
+                elif has_cache:
+                    nbytes = cache.cache_size_bytes(scene)
+                    if nbytes >= 1024 * 1024:
+                        size_str = f"{nbytes / (1024 * 1024):.1f} MB"
+                    else:
+                        size_str = f"{max(1, round(nbytes / 1024))} KB"
+                    col.label(
+                        text=f"Playback: Cached ({size_str}, no keyframes)",
+                        icon='MEMORY',
+                    )
             warnings = _json_list(s.warnings_json)
             for text in warnings[:6]:
                 _wrap(col, text, icon='ERROR')

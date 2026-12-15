@@ -418,9 +418,10 @@ def build_adk_example(context) -> str:
         tree, "PBNodePose", (0.0, 0.0),
         pose_uid=open_uid, label="ADK Open", start_here=True, blend_frames=8,
     )
+    # Let each eight-frame blend finish before the next change can begin.
     wait_close_name, _ = _add_node(
         tree, "PBNodeWait", (290.0, 0.0),
-        wait_mode="HALF_LIFE", wait_frames=28.0, label="Wait to Close",
+        wait_mode="RANDOM", wait_min_frames=20, wait_max_frames=36, label="Wait to Close",
     )
     closed_name, _ = _add_node(
         tree, "PBNodePose", (550.0, 0.0),
@@ -428,7 +429,7 @@ def build_adk_example(context) -> str:
     )
     wait_open_name, _ = _add_node(
         tree, "PBNodeWait", (840.0, 0.0),
-        wait_mode="HALF_LIFE", wait_frames=22.0, label="Wait to Open",
+        wait_mode="RANDOM", wait_min_frames=14, wait_max_frames=30, label="Wait to Open",
     )
     back_name, _ = _add_node(
         tree, "PBNodeBackTo", (1100.0, 0.0),

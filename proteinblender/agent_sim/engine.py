@@ -14,7 +14,7 @@ Key design guarantees:
 - Multi-bead excluded volume using current/interpolated poses and swept
   anchor-vs-partner + external-neighbor clash detection measured strictly
   beyond ``DockSpec.baseline_overlap_nm`` / ``baseline_pair_overlap``.
-- Continuous subframe Gillespie competing-rate ``WAIT`` arbitration, first-
+- Competing fixed, uniform-frame and continuous exponential ``WAIT`` timers, first-
   passage geometric ``PROXIMITY`` with full 3D rotation (including twist and
   2-fold symmetry) and hysteresis, substep-invariant ``CHANCE`` contact hazard,
   velocity-capped noisy ``BIND`` settle (concurrent + seat-then-close),
@@ -35,6 +35,7 @@ from .spec import (
     BoxSpec,
     BrainSpec,
     CastSpec,
+    ColorChange,
     DockSpec,
     EventRecord,
     NODE_BACK_TO,
@@ -54,7 +55,7 @@ from .spec import (
     SimConfig,
     SimResult,
     WAIT_FIXED,
-    WAIT_HALF_LIFE,
+    WAIT_RANDOM,
     WALL_BOUNCE,
     WALL_WRAP,
 )
@@ -1102,6 +1103,7 @@ class Simulation:
         self.frame = 0
         self.time_ns = 0.0
         self.events: List[EventRecord] = []
+        self.color_changes: Dict[int, List[ColorChange]] = {}
         self.warnings: List[str] = []
         self._warned_keys: set = set()
         self.funnel: Dict[str, Dict[str, int]] = {}
@@ -1265,7 +1267,7 @@ class Simulation:
                 self.pose_blend_duration_ns[i] = 0.0
                 self.node_id[i] = start_node.node_id
                 self._world_cache[i] = None
-                self._on_pose_resting(i, start_node, t_now=0.0, substep_t=0.0, hops=0)
+                self._on_pose_resting(i, start_node, t_now=0.0, substep_t=0.0, hops=0, initial=True)
             else:
                 self.node_id[i] = start_node.node_id
 
@@ -2267,8 +2269,18 @@ class Simulation:
         t_now: float,
         substep_t: float,
         hops: int = 0,
+        initial: bool = False,
     ) -> None:
         """Shared pose-entry dispatcher: arms Wait triggers and fires immediate children if resting."""
+        # The same pose can be entered through several nodes with different
+        # colors. Record successful entries (including completed settles) here,
+        # before a same-frame Release or React can change the held partners.
+        if pose_node.color_uid:
+            change = ColorChange(self.frame, pose_node.pose_uid, pose_node.color_uid,
+                                 0 if initial else pose_node.color_frames)
+            self.color_changes.setdefault(i, []).append(change)
+            for hp in self.held_partners[i]:
+                self.color_changes.setdefault(hp.partner, []).append(change)
         self._arm_pose_triggers(i, pose_node, t_now)
         if self.pose_blend_from[i] < 0 and self._blend_start_state[i] is None:
             self._maybe_fire_immediate_after_blend(i, t_now, substep_t, hops=hops)
@@ -2299,16 +2311,30 @@ class Simulation:
             self._advance_from_node(i, immediate_targets[0], t_now, substep_t, hops=hops)
 
     # ------------------------------------------------------------------
-    # Competing-rate WAIT arbitration
+    # Competing WAIT timers
     # ------------------------------------------------------------------
     def _sample_wait_deadline(self, child, t_now: float) -> float:
-        if child.wait_physical_ns is not None:
-            dur_ns = float(child.wait_physical_ns)
+        if child.wait_mode == WAIT_RANDOM:
+            lo, hi = child.wait_min_frames, child.wait_max_frames
+            if not (1 <= lo <= hi and int(lo) == lo and int(hi) == hi):
+                raise ValueError("Random Wait needs whole frames with 1 <= minimum <= maximum")
+            frames = lo if lo == hi else int(self.brain_rng.integers(lo, hi + 1))
+        elif child.wait_mode == WAIT_FIXED:
+            if child.wait_physical_ns is not None:
+                return t_now + max(0.0, float(child.wait_physical_ns))
+            frames = max(0.0, float(child.wait_frames))
         else:
-            dur_ns = float(child.wait_frames) * self.ns_per_frame
-        if child.wait_mode == WAIT_FIXED or dur_ns <= 1e-12:
-            return t_now + max(0.0, dur_ns)
-        return t_now + float(self.brain_rng.exponential(dur_ns / math.log(2.0)))
+            median_ns = (float(child.wait_physical_ns) if child.wait_physical_ns is not None
+                         else float(child.wait_frames) * self.ns_per_frame)
+            if median_ns <= 1e-12:
+                return t_now + max(0.0, median_ns)
+            return t_now + float(self.brain_rng.exponential(median_ns / math.log(2.0)))
+
+        # Use the same frame boundary as step() so repeated visits cannot
+        # accumulate floating-point error. Preserve subframe entry times.
+        if t_now == self.frame * self.ns_per_frame:
+            return (self.frame + frames) * self.ns_per_frame
+        return t_now + frames * self.ns_per_frame
 
     def _clear_waits(self, i: int) -> None:
         self._wait_schedule[i].clear()
@@ -2328,7 +2354,7 @@ class Simulation:
         self.wait_winner_node_id[i] = winner
 
     def _arm_pose_triggers(self, i: int, pose_node, t_now: float) -> None:
-        """Arm continuous competing-rate WAIT clocks upon entering a POSE node."""
+        """Sample each outgoing Wait once when this copy enters the pose."""
         self._clear_waits(i)
         self.pending_immediate_fired[i] = False
 
@@ -3667,6 +3693,10 @@ class Simulation:
             self._clear_blend_state(prod)
 
             if rspec.mode == REACT_SPLIT and ref_sub >= 0:
+                # Split products keep the corresponding member slots, including
+                # their in-flight color changes, when the substrate disappears.
+                if ref_sub in self.color_changes:
+                    self.color_changes[prod] = self.color_changes[ref_sub].copy()
                 # Preserve the substrate's live conformation/pose (and active blend if mid-blend)
                 matched_pose = self._match_product_pose_index(
                     ref_pose_idx, ref_sub_pose_uids, prod_cast, n_prod_poses
@@ -3698,7 +3728,7 @@ class Simulation:
                 snode = p_brain.node(p_brain.start_node_id)
                 if snode is not None and snode.kind == NODE_POSE:
                     self.node_id[prod] = snode.node_id
-                    self._on_pose_resting(prod, snode, t_now=t_now, substep_t=substep_t, hops=0)
+                    self._on_pose_resting(prod, snode, t_now=t_now, substep_t=substep_t, hops=0, initial=True)
             else:
                 self.node_id[prod] = ""
 
@@ -3800,12 +3830,13 @@ class Simulation:
         """Advance simulation by exactly one frame (``ns_per_frame`` ns)."""
         self.frame += 1
         frame_start_ns = (self.frame - 1) * self.ns_per_frame
+        frame_end_ns = self.frame * self.ns_per_frame
         n_sub = self._substeps
         dt = self.ns_per_frame / float(n_sub)
 
         for s in range(n_sub):
             t_start = frame_start_ns + s * dt
-            t_end = frame_start_ns + (s + 1) * dt
+            t_end = frame_end_ns if s + 1 == n_sub else frame_start_ns + (s + 1) * dt
             substep_t = min(1.0 - 1e-9, (s + 0.5) / float(n_sub))
 
             # 1. Brownian rigid-body diffusion for all active independent bodies
@@ -3825,10 +3856,10 @@ class Simulation:
             # 3. Continuous geometric proximity & orientation evaluation
             self._evaluate_proximities(t_end, dt, substep_t)
 
-            # 4. Continuous competing-rate Wait evaluation
+            # 4. Competing Wait timers
             self._evaluate_waits(t_start, t_end)
 
-        self.time_ns = self.frame * self.ns_per_frame
+        self.time_ns = frame_end_ns
 
     def _snapshot(self) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, List[str]]:
         partner_of = np.full(self.n, -1, dtype=np.int32)
@@ -3910,6 +3941,11 @@ class Simulation:
             warnings=list(self.warnings),
             substeps_per_frame=self._substeps,
             funnel=funnel_copy,
+            color_changes={
+                i: [ColorChange(c.frame - skipped_frames, c.pose_uid, c.color_uid, c.duration)
+                    for c in changes if c.frame < skipped_frames + f_count]
+                for i, changes in self.color_changes.items()
+            },
         )
 
     def run(self) -> SimResult:

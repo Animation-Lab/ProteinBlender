@@ -10,11 +10,12 @@ import logging
 import math
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
-from bpy.types import Operator
+from bpy.props import BoolProperty, CollectionProperty, EnumProperty, IntProperty, StringProperty
+from bpy.types import Operator, PropertyGroup
 from mathutils import Vector
 
 from . import bake, docking, geometry
+from ..core import pose_colors
 
 logger = logging.getLogger(__name__)
 
@@ -204,12 +205,12 @@ def _resolve_tree_and_node(context, tree_name, node_name):
     return tree, node
 
 
-def _apply_pose_uid_to_templates(context, pose_uid):
+def _apply_pose_uid_to_templates(context, pose_uid, color_uid):
     """Apply ``pose_uid`` to live scene template puppets (used by Test on Puppet)."""
     scene = context.scene
     for idx, pose in enumerate(getattr(scene, "pose_library", ())):
         if pose.uid == pose_uid:
-            bpy.ops.proteinblender.apply_pose(pose_index=idx)
+            bpy.ops.proteinblender.apply_pose(pose_index=idx, color_uid=color_uid)
             try:
                 from ..panels import pose_library_panel
                 fn = getattr(pose_library_panel, "apply_anchor_relative", None)
@@ -341,7 +342,7 @@ TEST_SNAPSHOT_KEY = "pb_sim_test_puppet_snapshot"
 
 
 def _snapshot_puppet_transforms(context, puppet_id):
-    """``[{name, matrix_basis}]`` for a puppet's controller and member objects."""
+    """Capture the transforms and appearance that Test on Puppet can change."""
     scene = context.scene
     objs = []
     ctrl = geometry.find_puppet_controller(scene, puppet_id)
@@ -356,6 +357,7 @@ def _snapshot_puppet_transforms(context, puppet_id):
     return [
         {
             "name": o.name,
+            "appearance": pose_colors.snapshot_appearance(o),
             "matrix_basis": [[float(o.matrix_basis[r][c]) for c in range(4)] for r in range(4)],
             "matrix_parent_inverse": [[float(o.matrix_parent_inverse[r][c]) for c in range(4)] for r in range(4)],
         }
@@ -374,6 +376,10 @@ def _restore_puppet_transforms(context, records):
             obj.matrix_parent_inverse = Matrix(rec["matrix_parent_inverse"])
         if rec.get("matrix_basis"):
             obj.matrix_basis = Matrix(rec["matrix_basis"])
+        if rec.get("appearance"):
+            pose_colors.restore_appearance(obj, rec["appearance"])
+    from ..core.outliner_colors import sync_outliner_colors
+    sync_outliner_colors(context)
     try:
         context.view_layer.update()
     except Exception:
@@ -384,11 +390,22 @@ def _restore_puppet_transforms(context, records):
 # 1. Create / Cast / Workspace Operators
 # ---------------------------------------------------------------------------
 
+class PB_SimCreatePuppetChoice(PropertyGroup):
+    """One puppet checkbox row inside the Create Agent Simulation dialog."""
+    puppet_id: StringProperty(name="Puppet ID", default="")
+    name: StringProperty(name="Puppet", default="")
+    include: BoolProperty(
+        name="Include",
+        description="Include this puppet in the new Agent Simulation",
+        default=True,
+    )
+
+
 class PB_OT_sim_create_simulation(Operator):
     """Initialize an Agent Simulation box and cast (or load a worked example)"""
     bl_idname = "pb_sim.create_simulation"
     bl_label = "Create Agent Simulation"
-    bl_description = "Spawn a Simulation Box around selected puppets or load a worked example"
+    bl_description = "Choose puppets to include in a new Simulation Box or load a worked example"
     bl_options = {'REGISTER', 'UNDO'}
 
     example: EnumProperty(
@@ -403,28 +420,51 @@ class PB_OT_sim_create_simulation(Operator):
         default="SCENE",
         options={'SKIP_SAVE'},
     )
+    puppets: CollectionProperty(
+        type=PB_SimCreatePuppetChoice,
+        name="Puppets",
+        description="Scene puppets to include in the simulation cast",
+        options={'SKIP_SAVE'},
+    )
+
+    def _populate_puppets(self, scene):
+        self.puppets.clear()
+        for it in _all_scene_puppets(scene):
+            row = self.puppets.add()
+            row.puppet_id = str(it.item_id)
+            row.name = str(it.name)
+            row.include = True
 
     def invoke(self, context, event):
+        self._populate_puppets(context.scene)
         if bpy.app.background:
             return self.execute(context)
-        return context.window_manager.invoke_props_dialog(self, width=340)
+        return context.window_manager.invoke_props_dialog(self, width=360)
 
     def draw(self, context):
         layout = self.layout
         layout.prop(self, "example")
         if self.example == "SCENE":
-            sel = _selected_scene_puppets(context)
-            all_p = _all_scene_puppets(context.scene)
-            chosen = sel if sel else all_p
             box = layout.box()
-            if chosen:
-                box.label(text=f"Will include {len(chosen)} puppet(s):", icon='ARMATURE_DATA')
-                for it in chosen[:8]:
-                    box.label(text=f"  • {it.name}")
-                if len(chosen) > 8:
-                    box.label(text=f"  ... and {len(chosen) - 8} more")
+            if len(self.puppets):
+                included = sum(1 for row in self.puppets if row.include)
+                box.label(
+                    text=f"Include Puppets ({included}/{len(self.puppets)}):",
+                    icon='ARMATURE_DATA',
+                )
+                col = box.column(align=True)
+                for row in self.puppets:
+                    col.prop(row, "include", text=row.name)
+                if included == 0:
+                    box.label(
+                        text="No puppets checked - an empty box will be created.",
+                        icon='INFO',
+                    )
             else:
-                box.label(text="No puppets in scene yet — an empty box will be created.", icon='INFO')
+                box.label(
+                    text="No puppets in scene yet - an empty box will be created.",
+                    icon='INFO',
+                )
 
     def execute(self, context):
         from . import props
@@ -441,7 +481,16 @@ class PB_OT_sim_create_simulation(Operator):
 
         scene = context.scene
         s = props.settings(scene)
-        chosen = _selected_scene_puppets(context) or _all_scene_puppets(scene)
+        all_puppets = _all_scene_puppets(scene)
+        if len(self.puppets):
+            by_id = {str(it.item_id): it for it in all_puppets}
+            chosen = [
+                by_id[row.puppet_id]
+                for row in self.puppets
+                if row.include and row.puppet_id in by_id
+            ]
+        else:
+            chosen = list(all_puppets)
         chosen_ids = [str(it.item_id) for it in chosen]
 
         _add_puppets_to_cast(context, chosen)
@@ -617,10 +666,13 @@ class PB_OT_sim_return_to_pb_workspace(Operator):
 # ---------------------------------------------------------------------------
 
 class PB_OT_sim_simulate(Operator):
-    """Run the offline simulation and bake native Blender 5.0+ slotted Actions"""
+    """Run the offline simulation and store a compressed playback cache"""
     bl_idname = "pb_sim.simulate"
     bl_label = "Simulate"
-    bl_description = "Run deterministic Brownian + brain simulation and bake keyframes"
+    bl_description = (
+        "Run deterministic Brownian + brain simulation with compressed cached "
+        "playback (no keyframes in Dope Sheet; use Bake Keyframes when needed)"
+    )
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
@@ -635,21 +687,71 @@ class PB_OT_sim_simulate(Operator):
 
         s = props.settings(context.scene)
         _refresh_outliner_and_panels(context)
-        self.report({'INFO'}, f"Simulation baked: {s.summary}")
+        self.report({'INFO'}, f"Simulation ready: {s.summary}")
+        return {'FINISHED'}
+
+
+class PB_OT_sim_bake_keyframes(Operator):
+    """Write native Blender keyframes from the cached simulation trajectory"""
+    bl_idname = "pb_sim.bake_keyframes"
+    bl_label = "Bake Keyframes"
+    bl_description = (
+        "Write native Blender Actions from the cached simulation for motion "
+        "blur, Graph Editor edits, or standalone .blend export"
+    )
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from . import cache
+
+        try:
+            count = cache.bake_keyframes(context.scene)
+        except Exception as exc:
+            logger.exception("Failed to bake simulation keyframes")
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+        _refresh_outliner_and_panels(context)
+        self.report({'INFO'}, f"Baked simulation into {count} Action(s).")
+        return {'FINISHED'}
+
+
+class PB_OT_sim_unbake_keyframes(Operator):
+    """Remove baked simulation Actions and return to compressed cached playback"""
+    bl_idname = "pb_sim.unbake_keyframes"
+    bl_label = "Remove Keyframes"
+    bl_description = (
+        "Remove baked simulation Actions and play back from the compressed "
+        "cache to keep the Dope Sheet clean and the .blend file small"
+    )
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from . import cache
+
+        try:
+            removed = cache.unbake_keyframes(context.scene)
+        except Exception as exc:
+            logger.exception("Failed to remove baked simulation keyframes")
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+
+        _refresh_outliner_and_panels(context)
+        self.report({'INFO'}, f"Removed {removed} simulation Action(s); using cached playback.")
         return {'FINISHED'}
 
 
 class PB_OT_sim_clear(Operator):
-    """Remove baked simulation copies and restore hidden template originals"""
+    """Remove simulation copies, cache, and actions and restore hidden template originals"""
     bl_idname = "pb_sim.clear"
     bl_label = "Clear Simulation"
-    bl_description = "Delete baked simulation copies/actions and restore hidden originals"
+    bl_description = "Delete simulation copies, cache, and actions and restore hidden originals"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         bake.clear(context.scene)
         _refresh_outliner_and_panels(context)
-        self.report({'INFO'}, "Cleared baked simulation and restored originals.")
+        self.report({'INFO'}, "Cleared simulation and restored originals.")
         return {'FINISHED'}
 
 
@@ -1382,9 +1484,11 @@ class PB_OT_sim_test_on_puppet(Operator):
         label = node.label or node.name
         pose_uid = getattr(node, "pose_uid", "") or ""
         if pose_uid:
-            pose = _apply_pose_uid_to_templates(context, pose_uid)
+            pose = _apply_pose_uid_to_templates(context, pose_uid, node.color_uid)
             p_name = pose.name if pose is not None else pose_uid
-            self._append_log(s, f"Pose: {p_name} ({label})")
+            selected = pose_colors.variant(pose, node.color_uid)
+            color = selected.name if selected else "Captured" if node.color_uid == pose_colors.CAPTURED else ""
+            self._append_log(s, f"Pose: {p_name} ({label})" + (f" · {color}" if color else ""))
         else:
             self._append_log(s, f"Node: {label}")
 
@@ -1394,10 +1498,16 @@ class PB_OT_sim_test_on_puppet(Operator):
             return
         records = []
         seen = set()
-        for c in s.cast:
-            if getattr(c, "is_derived_product", False) or not c.puppet_id:
-                continue
-            for rec in _snapshot_puppet_transforms(context, c.puppet_id):
+        puppet_ids = {c.puppet_id for c in s.cast if not c.is_derived_product and c.puppet_id}
+        # Applying a multi-puppet pose for preview also touches partners
+        # that may no longer have their own entry in the cast.
+        used = {n.pose_uid for c in s.cast if c.brain for n in c.brain.nodes
+                if n.bl_idname == "PBNodePose" and n.pose_uid}
+        for pose in scene.pose_library:
+            if pose.uid in used:
+                puppet_ids.update(filter(None, pose.puppet_ids.split(",")))
+        for pid in sorted(puppet_ids):
+            for rec in _snapshot_puppet_transforms(context, pid):
                 if rec["name"] not in seen:
                     seen.add(rec["name"])
                     records.append(rec)
@@ -1549,7 +1659,7 @@ class PB_OT_sim_test_on_puppet(Operator):
             s.test_puppet_active = False
             s.test_puppet_node_id = ""
             self._append_log(s, "Stopped Test on Puppet")
-            self.report({'INFO'}, "Stopped Test on Puppet and restored template transforms.")
+            self.report({'INFO'}, "Restored template transforms and colors.")
             return {'FINISHED'}
 
         item, tree = self._resolve_cast_and_tree(context)
@@ -1803,6 +1913,7 @@ class PB_OT_sim_load_example(Operator):
 # ---------------------------------------------------------------------------
 
 CLASSES = (
+    PB_SimCreatePuppetChoice,
     PB_OT_sim_create_simulation,
     PB_OT_sim_add_selected_puppets,
     PB_OT_sim_remove_cast,
@@ -1810,6 +1921,8 @@ CLASSES = (
     PB_OT_sim_open_brain_editor,
     PB_OT_sim_return_to_pb_workspace,
     PB_OT_sim_simulate,
+    PB_OT_sim_bake_keyframes,
+    PB_OT_sim_unbake_keyframes,
     PB_OT_sim_clear,
     PB_OT_sim_box_action,
     PB_OT_sim_estimate_wait,

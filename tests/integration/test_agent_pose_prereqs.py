@@ -287,6 +287,33 @@ def test_pose_uids_are_backfilled_and_found(scene):
     assert panel.backfill_pose_uids(scene) == 0
 
 
+def test_create_pose_button_requires_a_puppet(scene):
+    """The button stays visible and follows puppet availability, even with no selection."""
+    from unittest.mock import Mock
+
+    def button_enabled():
+        panel = Mock()
+        row = panel.layout.box.return_value.row.return_value
+        row.enabled = True  # Blender's default for a new row
+        _panel().PROTEINBLENDER_PT_pose_library.draw(panel, bpy.context)
+        assert row.operator.call_args.args[0] == "proteinblender.create_pose"
+        return row.enabled
+
+    assert not button_enabled()
+    mid = H.import_local("1ubq.pdb", "1ubq")
+    H.scene_manager_module().build_outliner_hierarchy(bpy.context)
+    header = scene.outliner_items.add()
+    header.item_type = "PUPPET"
+    header.item_id = "puppets_separator"
+    assert not button_enabled()
+
+    pid = _make_puppet(mid, 1, "Partner")
+    _deselect_everything()
+    assert button_enabled()
+    assert bpy.ops.proteinblender.delete_puppet(puppet_id=pid) == {'FINISHED'}
+    assert not button_enabled()
+
+
 def test_create_pose_ticks_only_the_selected_puppets(scene, enzyme_and_partner):
     _hb, _ub, enzyme, partner = enzyme_and_partner
     panel = _panel()

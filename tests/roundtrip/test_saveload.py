@@ -192,6 +192,8 @@ def test_saveload_roundtrip(name, tmp_path):
     if name == "pose_library":
         # The reopened thumbnail's pixels and full-size preview were checked.
         assert payload.get("pose_thumbnail_checked"), payload.keys()
+    if name == "agent_sim":
+        assert payload.get("pose_colors_checked"), payload.keys()
 
 
 @pytest.mark.roundtrip

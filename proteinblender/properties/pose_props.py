@@ -1,9 +1,10 @@
 """Pose properties for scene-level pose management"""
 
 import bpy
-from bpy.props import (StringProperty, IntProperty, BoolProperty, FloatProperty,
+from bpy.props import (StringProperty, IntProperty, BoolProperty, FloatProperty, EnumProperty,
                        FloatVectorProperty, CollectionProperty, PointerProperty)
 from bpy.types import PropertyGroup
+from ..core import pose_colors
 
 
 class PuppetTransform(PropertyGroup):
@@ -125,6 +126,14 @@ class ScenePose(PropertyGroup):
     
     # Transforms for all objects in the puppets
     transforms: CollectionProperty(type=PuppetTransform)
+
+    # The original colors stay on the transforms, including in old files.
+    # Variants store only swatches, never a second copy of the conformation.
+    color_variants: CollectionProperty(type=pose_colors.PoseColorVariant)
+    color_uid: StringProperty(default=pose_colors.CAPTURED)
+    color_choice: EnumProperty(
+        name="Pose color", description="Colors to use when applying this pose",
+        items=pose_colors.choice_items, get=pose_colors.choice_get, set=pose_colors.choice_set)
 
     # Shapes of the filaments these puppets hold, as JSON keyed by molecule id:
     # each one's bend rig and the numbers its copies are placed from

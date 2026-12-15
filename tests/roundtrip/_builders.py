@@ -1132,10 +1132,37 @@ def build_agent_simulation():
     s.seed = 7
     assert bpy.ops.pb_sim.edit_brain("EXEC_DEFAULT", cast_uid=s.cast[0].uid) == {"FINISHED"}
     assert s.cast[0].brain is not None, "PBBrainTree was not created on cast item"
+    s.frame_start = 1
+    s.skip_idle_wait = False
+    for i, (label, rgba) in enumerate((("Inactive", (0, 0, 1, 1)), ("Active", (1, 0, 0, 1)))):
+        _chain_rows(mid)[0].row_color = rgba
+        assert bpy.ops.proteinblender.save_pose_color(pose_index=i, label=label) == {"FINISHED"}
+        scene.frame_set(1 if i == 0 else 4)
+        assert bpy.ops.proteinblender.keyframe_pose_color(
+            pose_index=i, color_transition="GRADUAL" if i else "INSTANT", color_frames=6) == {"FINISHED"}
+    scene.frame_set(1)
+    for node in s.cast[0].brain.nodes:
+        if node.bl_idname == "PBNodePose":
+            pose = next(p for p in scene.pose_library if p.uid == node.pose_uid)
+            node.color_choice = pose.color_uid
+            node.color_transition = "INSTANT" if node.start_here else "GRADUAL"
+            node.color_frames = 6
+        elif node.bl_idname == "PBNodeWait":
+            if node.inputs[0].links[0].from_node.start_here:
+                node.wait_mode = "FIXED"
+                node.wait_frames = 3
+            else:
+                # A fresh Wait should reopen with its new default mode, even
+                # when the artist only edited the bounds.
+                node.wait_min_frames, node.wait_max_frames = 20, 30
     assert bpy.ops.pb_sim.simulate("EXEC_DEFAULT") == {"FINISHED"}
     assert s.output_collection is not None, "baked output collection missing"
     assert len(s.output_collection.children) > 0, "per-cast child collections missing"
     assert len(s.output_collection.all_objects) > 0, "baked copies missing"
+    copies = [o for o in s.output_collection.all_objects if o.type == 'POINTCLOUD']
+    assert len(copies) == 2
+    assert all(o.color[2] > 0.99 for o in copies)
+    scene["pb_rt_pose_colors"] = _chain_rows(mid)[0].object_name
 
 
 def build_ecorv_cleavage():

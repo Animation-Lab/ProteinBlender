@@ -389,6 +389,171 @@ def _mat_close(a: Matrix, b: Matrix, tol: float = 1e-4) -> bool:
 # 1. M1: ADK articulation, 1AKE crystal RMSD, oriented box, seed & handler parity
 # ---------------------------------------------------------------------------
 
+def test_wait_modes_keep_saved_values_and_default_to_a_bounded_range():
+    tree = bpy.data.node_groups.new("Wait labels", "PBBrainTree")
+    wait = tree.nodes.new("PBNodeWait")
+    modes = wait.bl_rna.properties["wait_mode"].enum_items
+    assert {m.identifier: (m.value, m.name) for m in modes if m.identifier} == {
+        "HALF_LIFE": (0, "Exponential"), "FIXED": (1, "Fixed"), "RANDOM": (2, "Random")}
+    assert (wait.wait_mode, wait.wait_min_frames, wait.wait_max_frames) == ("RANDOM", 1, 40)
+    # Older files may have no explicit mode at all.
+    wait.property_unset("wait_mode")
+    assert wait.wait_mode == "HALF_LIFE"
+    wait.wait_frames = 7.5
+    wait.wait_mode = "RANDOM"
+    wait.wait_min_frames = 50
+    assert (wait.wait_min_frames, wait.wait_max_frames) == (50, 50)
+    wait.wait_max_frames = 8
+    assert (wait.wait_min_frames, wait.wait_max_frames) == (8, 8)
+    wait.wait_min_frames = 0
+    assert wait.wait_min_frames == 1
+    wait.wait_mode = "FIXED"
+    assert wait.wait_frames == 7.5
+
+
+def test_wait_controls_fit_legacy_width_and_follow_mode(scene):
+    tree = bpy.data.node_groups.new("Wait controls", "PBBrainTree")
+    wait = tree.nodes.new("PBNodeWait")
+    wait.width = 140  # saved width before Random ranges
+    scene.pb_agent_sim.chemistry_clock_enabled = True
+    scene.pb_agent_sim.chemistry_ms_per_frame = 1
+    controls, labels = {}, []
+
+    class Layout:
+        def column(self, **kw):
+            return self
+
+        def prop(self, node, prop, text):
+            controls[prop] = text
+
+        def label(self, text, **kw):
+            labels.append(text)
+
+    wait.draw_buttons(bpy.context, Layout())
+    assert set(controls) == {"wait_mode", "wait_min_frames", "wait_max_frames"}
+    assert "1\u201340 ms" in labels
+    wait.property_unset("wait_mode")
+    controls.clear()
+    labels.clear()
+    wait.draw_buttons(bpy.context, Layout())
+    assert controls == {"wait_mode": "", "wait_frames": "Median"}
+    assert "40 ms" in labels and any("17.3" in label for label in labels)
+
+
+def test_random_wait_bake_and_staleness(scene, no_thumbnails):
+    """Both range endpoints affect real transitions, and only active inputs invalidate a bake."""
+    from proteinblender.agent_sim import bake, brain_tree, examples
+
+    examples.load_example(bpy.context, "ADK")
+    sim = scene.pb_agent_sim
+    sim.frame_start, sim.frames, sim.seed = 7, 40, 37
+    cast = sim.cast[0]
+    cast.count = 3
+    cast.mobility = cast.tumbling = 0
+    tree = cast.brain
+    for node in tree.nodes:
+        if node.bl_idname == "PBNodePose":
+            node.blend_frames = 0
+        elif node.bl_idname == "PBNodeWait":
+            assert node.wait_mode == "RANDOM"
+            assert node.wait_min_frames > 8  # let the example's pose blend finish
+            node.wait_min_frames, node.wait_max_frames = 2, 4
+    assert bpy.ops.pb_sim.simulate() == {"FINISHED"}
+    timelines = json.loads(sim.node_timeline_json)
+    assert len(timelines) == 3
+    times = [[frame for frame, _ in copy["runs"]] for copy in timelines.values()]
+    assert all(t[0] == 7 and t[-1] >= 43 for t in times)
+    assert {b - a for t in times for a, b in zip(t, t[1:])} == {2, 3, 4}
+    assert len({tuple(t) for t in times}) == 3
+    assert bpy.ops.pb_sim.simulate() == {"FINISHED"}
+    assert json.loads(sim.node_timeline_json) == timelines
+
+    wait = next(n for n in tree.nodes if n.bl_idname == "PBNodeWait")
+    wait.wait_frames = 0  # hidden when Random
+    assert not brain_tree.validate_brain_tree(scene, cast)
+    assert brain_tree.bake_stale_state(scene) == brain_tree.STALE_CURRENT
+    wait.wait_min_frames = 3
+    assert brain_tree.bake_stale_state(scene) == brain_tree.STALE_STALE
+    wait.wait_min_frames = 2
+    wait.wait_max_frames = 5
+    assert brain_tree.bake_stale_state(scene) == brain_tree.STALE_STALE
+    wait.wait_mode = "FIXED"
+    assert any("zero time" in p for p in brain_tree.validate_brain_tree(scene, cast))
+    wait.wait_frames = 8
+    sig = bake.compute_signature(scene)
+    wait.wait_max_frames = 10
+    assert sig == bake.compute_signature(scene)
+
+
+def test_wait_exit_shares_include_ties_and_mixed_modes():
+    from proteinblender.agent_sim import brain_tree
+
+    tree = bpy.data.node_groups.new("Competing waits", "PBBrainTree")
+    for kind, name in (("Pose", "Start"), ("Wait", "A"), ("Wait", "B")):
+        tree.nodes.new("PBNode" + kind).name = name
+    start, a, b = (tree.nodes[name] for name in ("Start", "A", "B"))
+    for wait in (a, b):
+        wait.label = wait.name
+        tree.links.new(start.outputs[0], wait.inputs[0])
+    a.wait_min_frames, a.wait_max_frames = 1, 2
+    b.wait_mode, b.wait_frames = "FIXED", 2
+    # A wins on 1 and shares 2 equally.
+    assert "A 75%" in brain_tree.exit_share_text(start)
+    a.wait_max_frames = 3
+    b.wait_mode = "RANDOM"
+    b.wait_min_frames, b.wait_max_frames = 2, 4
+    # Nine equally likely pairs give A six outright wins plus two half-wins.
+    assert "A 78%" in brain_tree.exit_share_text(start)
+    b.wait_mode, b.wait_frames = "HALF_LIFE", 1
+    # B survives for A's three possible delays with probabilities 1/2, 1/4 and 1/8.
+    assert "A 29%" in brain_tree.exit_share_text(start)
+    b.wait_mode, b.wait_frames = "FIXED", 2.5
+    assert "A 67%" in brain_tree.exit_share_text(start)
+    b.wait_frames = 2
+    c = tree.nodes.new("PBNodeWait")
+    c.wait_mode, c.wait_frames, c.label = "FIXED", 2, "C"
+    tree.links.new(tree.nodes["Start"].outputs[0], c.inputs[0])
+    # A wins on 1, shares a three-way tie on 2 and loses on 3.
+    text = brain_tree.exit_share_text(tree.nodes["Start"])
+    assert all(s in text for s in ("A 44%", "B 28%", "C 28%")), text
+
+
+def test_fixed_wait_loop_on_baked_copy_and_follow_agent(scene, no_thumbnails):
+    """Start on frame 1, close after 12 frames and go back after 8 more."""
+    from proteinblender.agent_sim import brain_tree, examples
+
+    examples.load_example(bpy.context, "ADK")
+    sim = scene.pb_agent_sim
+    sim.frame_start, sim.frames = 1, 36
+    cast = sim.cast[0]
+    cast.count = 1
+    cast.mobility = cast.tumbling = 0
+    tree = cast.brain
+    poses = {}
+    for node in tree.nodes:
+        if node.bl_idname == "PBNodePose":
+            node.blend_frames = 0
+            poses["open" if node.start_here else "closed"] = node.node_id
+        elif node.bl_idname == "PBNodeWait":
+            node.wait_mode = "FIXED"
+            node.wait_frames = {"Wait to Close": 12, "Wait to Open": 8}[node.label]
+
+    assert bpy.ops.pb_sim.simulate() == {"FINISHED"}
+    root, = _baked_roots(scene)
+    assert bpy.ops.pb_sim.follow_agent(action="PICK", agent=root.name) == {"FINISHED"}
+    samples = {}
+    for frame, expected in [(1, "open"), (12, "open"), (13, "closed"), (20, "closed"),
+                            (21, "open"), (33, "closed"), (12, "open")]:
+        scene.frame_set(frame)
+        assert tree.get(brain_tree.KEY_FOLLOW) == poses[expected], frame
+        local = np.array([child.matrix_local for child in root.children])
+        if expected in samples:
+            np.testing.assert_allclose(local, samples[expected], atol=1e-5)
+        else:
+            samples[expected] = local
+    assert not np.allclose(samples["open"], samples["closed"])
+
+
 def test_m1_adk_articulation_box_and_seed(scene, sm, no_thumbnails):
     """ADK (4AKE/1AKE): <0.1 nm Closed LID Cα RMSD, smooth mid-blend articulation,
     identical same-seed F-curves, handler-free playback parity, and rotated/translated
@@ -649,6 +814,16 @@ def test_m2_1efu_worst_case_settle_rmsd_and_release(scene, sm, no_thumbnails, mo
 
     bound_pose = geometry.find_pose_by_uid(scene, dock_pose_uid)
     assert bound_pose is not None
+    bound_color = (0.05, 0.85, 0.3, 1.0)
+    swatches = [dict(name=t.puppet_name, slot_id=t.slot_id, color=bound_color,
+                     enabled=t.puppet_id == efts_cast.puppet_id)
+                for t in bound_pose.transforms if t.has_color and not t.is_controller]
+    assert any(m["enabled"] for m in swatches) and any(not m["enabled"] for m in swatches)
+    pose_index = next(i for i, p in enumerate(scene.pose_library) if p.uid == dock_pose_uid)
+    assert bpy.ops.proteinblender.save_pose_color(
+        pose_index=pose_index, label="Bound", members=swatches) == {"FINISHED"}
+    bound_node = next(n for n in tree.nodes if n.bl_idname == "PBNodePose" and n.pose_uid == dock_pose_uid)
+    bound_node.color_choice = bound_pose.color_uid
     for t in bound_pose.transforms:
         if t.puppet_id == efts_cast.puppet_id and t.is_controller:
             t.capture_offset_nm = 0.65
@@ -725,6 +900,17 @@ def test_m2_1efu_worst_case_settle_rmsd_and_release(scene, sm, no_thumbnails, mo
 
         root_tu = _baked_roots(scene, eftu_uid)[0]
         root_ts = _baked_roots(scene, efts_uid)[0]
+
+        # Only the checked partner switches when the Bound node is reached.
+        anchor = [o for o in _descendants(root_tu) if o.type == 'POINTCLOUD']
+        partner = [o for o in _descendants(root_ts) if o.type == 'POINTCLOUD']
+        assert anchor and partner
+        switch = result.color_changes[1][0].frame
+        assert f_bind < switch < f_release
+        for f in [switch, f_release, switch - 1, switch]:
+            scene.frame_set(1 + f)
+            assert all((tuple(o.color) == pytest.approx(bound_color)) == (f >= switch) for o in partner)
+            assert all(tuple(o.color) != pytest.approx(bound_color) for o in anchor)
 
         # 2a. Anchor-only superposition onto 1efu Chain A -> partner (EF-Ts) Cα RMSD < 0.1 nm!
         scene.frame_set(settled_frame_scene)
@@ -1174,7 +1360,10 @@ def test_m2_render_parity_styles_materials_and_hidden_ligand(
 
             if style in render_styles:
                 # Align frozen copy to exact world matrix of template object and compare silhouettes!
+                from proteinblender.agent_sim import cache as _sim_cache
                 bake.restore_hidden_originals(scene, view_layer=bpy.context.view_layer)
+                if s.output_collection is not None:
+                    s.output_collection[_sim_cache.BAKED_KEYS_PROP] = True
                 root.animation_data_clear()
                 local_in_root = root.matrix_world.inverted() @ frozen_obj.matrix_world
                 root.matrix_world = tmpl_obj.matrix_world @ local_in_root.inverted()
@@ -1211,7 +1400,10 @@ def test_m2_render_parity_styles_materials_and_hidden_ligand(
         assert scene.compositing_node_group is not None, "Illustration outline compositor dropped by bake"
         root_ill = _baked_roots(scene, int(s.cast[0].uid))[0]
         frozen_ill = _first_drawable(root_ill)
+        from proteinblender.agent_sim import cache as _sim_cache
         bake.restore_hidden_originals(scene, view_layer=bpy.context.view_layer)
+        if s.output_collection is not None:
+            s.output_collection[_sim_cache.BAKED_KEYS_PROP] = True
         root_ill.animation_data_clear()
         local_in_root = root_ill.matrix_world.inverted() @ frozen_ill.matrix_world
         root_ill.matrix_world = tmpl_obj.matrix_world @ local_in_root.inverted()
@@ -1924,11 +2116,11 @@ def test_rebake_rollback_ownership_clear_dp1_and_staleness(scene, sm, no_thumbna
     without mutating outliner_items or React keys; compute_signature staleness on every
     input; create_simulation empty selection, remove_cast React purge, test_on_puppet
     unwired FAIL + STOP restore, and Brain Editor equal-count molecular undo resync."""
-    from proteinblender.agent_sim import bake, examples, geometry, props
+    from proteinblender.agent_sim import bake, cache, examples, geometry, props
     from proteinblender.utils import scene_manager as smod
     from proteinblender.utils.animation import get_fcurves_from_action
 
-    # Load EcoRV (compact bake) so we have multiple cast types, derived products, and React keys!
+    # Load EcoRV (compact sim) so we have multiple cast types, derived products, and React visibility!
     examples.load_example(bpy.context, "ECORV")
     s = props.settings(scene)
     cast_by_name = {c.name: c for c in s.cast}
@@ -1944,16 +2136,18 @@ def test_rebake_rollback_ownership_clear_dp1_and_staleness(scene, sm, no_thumbna
 
     assert bpy.ops.pb_sim.simulate("EXEC_DEFAULT") == {"FINISHED"}
     assert s.output_collection is not None
+    assert cache.has_cache(scene) and not cache.is_baked_keyframes(scene)
+    assert not [a for a in bpy.data.actions if a.get(bake.ACTION_TAG)]
 
-    # 7a. Inject exception in bake._build_event_log during rebake -> old bake survives 100% intact!
+    # 7a. Inject exception in bake._build_event_log during re-simulate -> old run survives 100% intact!
     old_coll = s.output_collection
     old_coll_name = old_coll.name
     old_obj_names = sorted(o.name for o in old_coll.all_objects)
-    old_actions = sorted(a.name for a in bpy.data.actions if a.get(bake.ACTION_TAG))
+    old_cache_blob = bytes(old_coll[cache.CACHE_BLOB_PROP])
     old_summary = s.summary
     old_events = s.event_log_json
     old_sig = s.signature
-    assert old_obj_names and old_actions and old_summary
+    assert old_obj_names and old_cache_blob and old_summary
 
     def _boom(*_args, **_kwargs):
         raise RuntimeError("injected late rebake failure")
@@ -1965,13 +2159,13 @@ def test_rebake_rollback_ownership_clear_dp1_and_staleness(scene, sm, no_thumbna
 
     assert s.output_collection == old_coll and old_coll.name == old_coll_name
     assert sorted(o.name for o in s.output_collection.all_objects) == old_obj_names
-    assert sorted(a.name for a in bpy.data.actions if a.get(bake.ACTION_TAG)) == old_actions
+    assert bytes(old_coll[cache.CACHE_BLOB_PROP]) == old_cache_blob
     assert s.summary == old_summary
     assert s.event_log_json == old_events
     assert s.signature == old_sig
 
     # 7b. DP1 per-cast child collections + pb_sim.toggle_visibility without touching
-    #     scene.outliner_items or React per-object visibility F-curves!
+    #     scene.outliner_items or React per-object visibility (cached AND baked)!
     child_by_uid = {
         int(c[bake.CAST_UID_TAG]): c
         for c in s.output_collection.children
@@ -1980,7 +2174,9 @@ def test_rebake_rollback_ownership_clear_dp1_and_staleness(scene, sm, no_thumbna
     assert {enz_uid, dna_uid, p1_uid} <= set(child_by_uid)
 
     outliner_before = [(it.item_id, it.item_type, bool(it.is_selected)) for it in scene.outliner_items]
-    # Snapshot React visibility F-curve keyframes on DNA_P1 root!
+    # Also test optional Bake Keyframes + React visibility F-curve preservation!
+    assert bpy.ops.pb_sim.bake_keyframes("EXEC_DEFAULT") == {"FINISHED"}
+    assert cache.is_baked_keyframes(scene)
     p1_root = _baked_roots(scene, p1_uid)[0]
     def _vis_keys(obj):
         if not (obj.animation_data and obj.animation_data.action):
@@ -1992,7 +2188,7 @@ def test_rebake_rollback_ownership_clear_dp1_and_staleness(scene, sm, no_thumbna
         return sorted(out)
 
     p1_vis_keys_before = _vis_keys(p1_root)
-    assert p1_vis_keys_before, "expected React per-object visibility F-curves on DNA_P1"
+    assert p1_vis_keys_before, "expected React per-object visibility F-curves on DNA_P1 after Bake Keyframes"
 
     p1_coll = child_by_uid[p1_uid]
     p1_lc = _find_layer_collection(bpy.context.view_layer.layer_collection, p1_coll)
@@ -2003,7 +2199,7 @@ def test_rebake_rollback_ownership_clear_dp1_and_staleness(scene, sm, no_thumbna
     assert [(it.item_id, it.item_type, bool(it.is_selected)) for it in scene.outliner_items] == outliner_before
     assert _vis_keys(p1_root) == p1_vis_keys_before
 
-    # Toggle master off/on and restore p1 back to visible.
+    # Toggle master off/on, restore p1 back to visible, and switch back to cached playback.
     master_lc = _find_layer_collection(bpy.context.view_layer.layer_collection, s.output_collection)
     assert bpy.ops.pb_sim.toggle_visibility("EXEC_DEFAULT", cast_uid=-1) == {"FINISHED"}
     assert master_lc.hide_viewport is True and s.output_collection.hide_render is True
@@ -2011,6 +2207,9 @@ def test_rebake_rollback_ownership_clear_dp1_and_staleness(scene, sm, no_thumbna
     assert master_lc.hide_viewport is False and s.output_collection.hide_render is False
     assert bpy.ops.pb_sim.toggle_visibility("EXEC_DEFAULT", cast_uid=p1_uid) == {"FINISHED"}
     assert p1_lc.hide_viewport is False and p1_coll.hide_render is False
+    assert bpy.ops.pb_sim.unbake_keyframes("EXEC_DEFAULT") == {"FINISHED"}
+    assert not cache.is_baked_keyframes(scene)
+    assert not [a for a in bpy.data.actions if a.get(bake.ACTION_TAG)]
 
     # 7c. Ownership-safe pb_sim.clear: artist Camera in output_collection AND tagged generated
     #     object linked into a second Scene must both survive!
@@ -2177,7 +2376,8 @@ def test_rebake_rollback_ownership_clear_dp1_and_staleness(scene, sm, no_thumbna
         finally:
             dom.end = old_end
 
-    # 7h. create_simulation with NOTHING selected includes ALL scene puppets!
+    # 7h. create_simulation uses dialog puppet checkboxes (all checked by default)
+    #     instead of PB Outliner selection!
     H.reset_scene()
     hb = H.import_local("4hhb.pdb", "4hhb_allsel")
     H.scene_manager_module().build_outliner_hierarchy(bpy.context)
@@ -2188,14 +2388,45 @@ def test_rebake_rollback_ownership_clear_dp1_and_staleness(scene, sm, no_thumbna
             it.is_selected = (it.item_id == cid)
         assert bpy.ops.proteinblender.create_puppet("EXEC_DEFAULT", puppet_name=pname) == {"FINISHED"}
 
-    # Deselect EVERYTHING in both outliner and viewport.
+    alpha_id = next(it.item_id for it in scene.outliner_items if it.item_type == "PUPPET" and it.name == "P_Alpha")
+    beta_id = next(it.item_id for it in scene.outliner_items if it.item_type == "PUPPET" and it.name == "P_Beta")
+
+    # Select ONLY P_Alpha in the PB Outliner: default create_simulation still includes ALL puppets.
     for it in scene.outliner_items:
-        it.is_selected = False
+        it.is_selected = (it.item_id == alpha_id)
     for o in bpy.context.view_layer.objects:
         o.select_set(False)
     bpy.context.view_layer.objects.active = None
 
-    assert bpy.ops.pb_sim.create_simulation("EXEC_DEFAULT", example="SCENE") == {"FINISHED"}
+    assert bpy.ops.pb_sim.create_simulation("INVOKE_DEFAULT", example="SCENE") == {"FINISHED"}
     s2 = props.settings(scene)
     assert s2.created is True
     assert {c.name for c in s2.cast} == {"P_Alpha", "P_Beta"}, [c.name for c in s2.cast]
+
+    # Unchecking P_Alpha in the dialog includes ONLY P_Beta even though P_Alpha is selected in Outliner.
+    s2.cast.clear()
+    s2.created = False
+    assert bpy.ops.pb_sim.create_simulation(
+        "EXEC_DEFAULT",
+        example="SCENE",
+        puppets=[
+            {"puppet_id": alpha_id, "name": "P_Alpha", "include": False},
+            {"puppet_id": beta_id, "name": "P_Beta", "include": True},
+        ],
+    ) == {"FINISHED"}
+    assert s2.created is True
+    assert {c.name for c in s2.cast} == {"P_Beta"}, [c.name for c in s2.cast]
+
+    # Unchecking every puppet creates an empty simulation box cleanly.
+    s2.cast.clear()
+    s2.created = False
+    assert bpy.ops.pb_sim.create_simulation(
+        "EXEC_DEFAULT",
+        example="SCENE",
+        puppets=[
+            {"puppet_id": alpha_id, "name": "P_Alpha", "include": False},
+            {"puppet_id": beta_id, "name": "P_Beta", "include": False},
+        ],
+    ) == {"FINISHED"}
+    assert s2.created is True
+    assert len(s2.cast) == 0

@@ -2,6 +2,7 @@
 
 import bpy
 import json
+from functools import lru_cache
 from bpy.types import Operator, PropertyGroup
 from bpy.props import BoolProperty, IntProperty, CollectionProperty, StringProperty, EnumProperty
 from ..utils.scene_manager import ProteinBlenderScene
@@ -9,6 +10,7 @@ from .morphset_operators import PBMorphKeyframeRow, populate_keyframe_rows
 from ..core import morphsets
 from ..core import assembly as assembly_core
 from ..core import filament_animation
+from ..core import pose_colors, pose_color_animation
 from ..utils.chain_utils import get_puppet_member_objects as _resolve_puppet_member_objects
 from ..utils.animation import (
     keyframe_transforms,
@@ -16,6 +18,7 @@ from ..utils.animation import (
     keyframe_color_properties,
     remove_color_keyframes,
     has_color_keyframe,
+    color_key_frames,
     get_fcurves_from_action,
     ensure_quaternion_mode,
     capture_unkeyed_edits,
@@ -54,7 +57,7 @@ def get_keyframe_metadata(controller_obj, frame):
         return None
 
 
-def save_keyframe_metadata(controller_obj, frame, settings):
+def save_keyframe_metadata(controller_obj, frame, settings, color_row=None):
     """Save keyframe settings to controller object as custom property.
 
     Args:
@@ -62,21 +65,7 @@ def save_keyframe_metadata(controller_obj, frame, settings):
         frame: The frame number to save metadata for
         settings: PuppetKeyframeSettings object with checkbox states
     """
-    if not controller_obj:
-        return
-
-    # Get existing metadata or create new dictionary
-    if 'pb_keyframe_metadata' in controller_obj:
-        try:
-            metadata_str = controller_obj['pb_keyframe_metadata']
-            metadata = json.loads(metadata_str)
-        except (json.JSONDecodeError, KeyError, TypeError):
-            metadata = {}
-    else:
-        metadata = {}
-
-    # Store settings for this frame
-    metadata[str(frame)] = {
+    data = {
         'use_puppet': settings.use_puppet,
         'location': settings.keyframe_location,
         'rotation': settings.keyframe_rotation,
@@ -84,8 +73,24 @@ def save_keyframe_metadata(controller_obj, frame, settings):
         'pose': settings.keyframe_pose,
         'color': settings.keyframe_color,
     }
+    if settings.keyframe_color and color_row and color_row.color_choice != "CURRENT":
+        choice = color_row.color_choice
+        if choice == "KEYED":
+            choice = color_row["saved_choice"]
+        pose_uid, uid = choice.split("/", 1)
+        data.update(color_pose_uid=pose_uid, color_uid=uid)
+        data.update((k, getattr(color_row, k)) for k in pose_color_animation.TIMING_FIELDS)
+    store_keyframe_metadata(controller_obj, frame, data)
 
-    # Save back to object as custom property (automatically saved in .blend file)
+
+def store_keyframe_metadata(controller_obj, frame, data):
+    if not controller_obj:
+        return
+    try:
+        metadata = json.loads(controller_obj.get('pb_keyframe_metadata', '{}'))
+    except (ValueError, TypeError):
+        metadata = {}
+    metadata[str(frame)] = data
     controller_obj['pb_keyframe_metadata'] = json.dumps(metadata)
 
 
@@ -536,6 +541,9 @@ def get_keyframe_frames(context, targets=None):
             # Color and size keys sit on the group's node tree, not the object.
             from ..core.hetero_groups import keyed_frames
             frames.update(keyed_frames(obj))
+        if kind == 'PUPPET':
+            for member in get_puppet_member_objects(context, _item_id):
+                frames.update(color_key_frames(member))
     return sorted(frames)
 
 
@@ -612,6 +620,61 @@ def delete_keyframe_metadata(controller_obj, frame):
 # ============================================================================
 # Property Groups and Operators
 # ============================================================================
+
+@lru_cache(maxsize=256)
+def _color_menu(choices):
+    return [("CURRENT", "Current colors", "Key the displayed colors", 'COLOR', 0)] + [
+        (uid, label, "Start a color change at this frame", 'COLOR', i)
+        for i, (uid, label) in enumerate(choices, 1)]
+
+
+def _key_color_items(self, context):
+    choices = []
+    if "saved_choice" in self:
+        choices.append(("KEYED", "Keyed colors"))
+    for pose in (context or bpy.context).scene.pose_library:
+        if not pose.uid or self.name not in pose.puppet_ids.split(","):
+            continue
+        for uid, label, *_ in pose_colors.choice_items(pose, context):
+            included = pose_colors.palette(pose, uid)
+            if any(t.puppet_id == self.name and t.slot_id in included for t in pose.transforms):
+                choices.append((f"{pose.uid}/{uid}", f"{pose.name} · {label}"))
+    return _color_menu(tuple(choices))
+
+
+def _library_colors(scene, puppet_id, choice):
+    pose_uid, _, uid = choice.partition("/")
+    pose = next((p for p in scene.pose_library if p.uid == pose_uid), None)
+    if pose is None or (uid != pose_colors.CAPTURED and not pose_colors.variant(pose, uid)):
+        return {}
+    return {obj: color for _, obj, color in pose_colors.targets(scene, pose, uid, puppet_id)}
+
+
+def _restore_color_choice(context, row, objects, frame, settings):
+    """Editing a transform must not silently recolor an older animation."""
+    choice = settings["color_pose_uid"] + "/" + settings["color_uid"]
+    saved = pose_color_animation.keyed_colors(objects, frame)
+    if not saved:
+        return
+    if saved != _library_colors(context.scene, row.name, choice):
+        # Keep the original link for subsequent edits and expose both options
+        # when a saved swatch has changed or disappeared.
+        row["saved_choice"] = choice
+        row["saved_frame"] = frame
+        choice = "KEYED"
+    row.color_choice = choice
+    for key in pose_color_animation.TIMING_FIELDS:
+        setattr(row, key, settings[key])
+
+
+class PBPoseColorKeyframeRow(pose_colors.ColorTiming, PropertyGroup):
+    """Optional, keyed by puppet ID. Keep scripted puppet_items compatible.
+
+    Blender requires every field in collection rows passed to bpy.ops. This
+    menu is transient. Its stored metadata uses the two UIDs, never an index.
+    """
+    color_choice: EnumProperty(name="Color", items=_key_color_items)
+
 
 class PuppetKeyframeSettings(PropertyGroup):
     """Property group for puppet keyframe settings"""
@@ -724,6 +787,7 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
         min=1
     )
 
+    pose_color_items: CollectionProperty(type=PBPoseColorKeyframeRow)
     morph_items: CollectionProperty(type=PBMorphKeyframeRow)
     hetero_items: CollectionProperty(type=PBHeteroKeyframeRow)
     hetero_folders: CollectionProperty(type=PBLigandsKeyframeFolder)
@@ -772,6 +836,7 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
 
         # Clear previous items
         self.puppet_items.clear()
+        self.pose_color_items.clear()
 
         # Set frame to current frame
         self.frame_number = scene.frame_current
@@ -785,6 +850,8 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
                     if item.controller_object_name:
                         puppet_item = self.puppet_items.add()
                         puppet_item.puppet_id = item.item_id
+                        color_row = self.pose_color_items.add()
+                        color_row.name = item.item_id
                         puppet_item.puppet_name = item.name
                         puppet_item.controller_object_name = item.controller_object_name
 
@@ -800,9 +867,11 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
                             puppet_item.keyframe_scale = existing_settings.get('scale', True)
                             puppet_item.keyframe_color = existing_settings.get('color', True)
                             puppet_item.keyframe_pose = existing_settings.get('pose', True)
-
                             # Validate metadata against actual F-Curves
                             domain_objects = self.get_puppet_objects(context, item.item_id)
+                            if existing_settings.get("color_pose_uid"):
+                                _restore_color_choice(context, color_row, domain_objects,
+                                                      self.frame_number, existing_settings)
                             discrepancies = validate_keyframe_metadata(
                                 controller_obj, domain_objects, self.frame_number, existing_settings
                             )
@@ -1105,6 +1174,14 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
                     row.label(text="", icon='BLANK1')  # brownian column placeholder
                     row.label(text="", icon='BLANK1')  # settings column placeholder
 
+                if is_puppet and item.use_puppet and item.keyframe_color:
+                    source = self.pose_color_items.get(item.puppet_id)
+                    if source and len(_key_color_items(source, context)) > 1:
+                        colors = box.split(factor=0.43, align=True) if source.color_choice != 'CURRENT' else box.row()
+                        colors.prop(source, "color_choice", text="", icon='COLOR')
+                        if source.color_choice != 'CURRENT':
+                            pose_colors.draw_timing(colors.row(align=True), source)
+
         layout.separator()
 
         # Select all/none buttons
@@ -1134,6 +1211,21 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
         if not selected_puppets and not selected_morphs and not selected_groups:
             self.report({'WARNING'}, "Nothing selected to keyframe")
             return {'CANCELLED'}
+
+        color_poses = {}
+        keyed_pose_colors = set()
+        for item in selected_puppets:
+            source = self.pose_color_items.get(item.puppet_id)
+            if source and item.keyframe_color and source.color_choice != 'CURRENT':
+                if source.color_choice == "KEYED":
+                    objects = self.get_puppet_objects(context, item.puppet_id)
+                    colors = pose_color_animation.keyed_colors(objects, source["saved_frame"])
+                else:
+                    colors = _library_colors(scene, item.puppet_id, source.color_choice)
+                if not colors:
+                    self.report({'WARNING'}, f"Choose a color again for '{item.puppet_name}'")
+                    return {'CANCELLED'}
+                color_poses[item.puppet_id] = (colors, source)
 
         if selected_morphs:
             try:
@@ -1352,6 +1444,11 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
                         if bend_objs:
                             total_keyframed += 1
 
+            if puppet_id in color_poses:
+                colors, source = color_poses[puppet_id]
+                pose_color_animation.key_colors(context, colors, self.frame_number, source)
+                keyed_pose_colors.update(obj.name for obj in colors)
+
             # Keyframe domain relative transforms (local space) based on pose checkbox
             for domain_obj in domain_objects:
                 if puppet_item.keyframe_pose:
@@ -1365,7 +1462,7 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
                 
                 # Keyframe color if requested (skip DNA/RNA builder strands, whose
                 # per-base colors live in vertex attributes, not a uniform color node).
-                if domain_obj.get("pb_is_nucleic_acid", False):
+                if puppet_id in color_poses or domain_obj.get("pb_is_nucleic_acid", False):
                     pass
                 elif puppet_item.keyframe_color:
                     # Keyframe the actual geometry node color inputs
@@ -1391,7 +1488,8 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
         for puppet_item in self.puppet_items:
             controller_obj = bpy.data.objects.get(puppet_item.controller_object_name)
             if controller_obj:
-                save_keyframe_metadata(controller_obj, self.frame_number, puppet_item)
+                save_keyframe_metadata(controller_obj, self.frame_number, puppet_item,
+                                       self.pose_color_items.get(puppet_item.puppet_id))
                 print(f"💾 Saved keyframe metadata for '{puppet_item.puppet_name}' at frame {self.frame_number}")
 
                 # Handle Brownian motion settings
@@ -1458,15 +1556,18 @@ class PROTEINBLENDER_OT_create_keyframe(Operator):
                 keyed = 0
                 for obj in objects:
                     done.add(obj.name)
+                    # A ligand may also be a member of a keyed puppet.
+                    # Its explicit pose choice owns the color for this frame.
+                    group_color = obj.name not in keyed_pose_colors
                     hetero_groups.delete_keyframes(
                         obj, self.frame_number,
                         visibility=not item.keyframe_visibility,
-                        color=not item.keyframe_color,
+                        color=group_color and not item.keyframe_color,
                         size=not item.keyframe_size)
                     keyed += bool(hetero_groups.keyframe(
                         obj, self.frame_number,
                         visibility=item.keyframe_visibility,
-                        color=item.keyframe_color,
+                        color=group_color and item.keyframe_color,
                         size=item.keyframe_size))
                 if keyed:
                     keyframed_puppets.append(item.name)

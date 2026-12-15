@@ -361,11 +361,32 @@ class PROTEINBLENDER_UL_outliner(UIList):
                    icon='GREASEPENCIL', emboss=False).item_id = item.item_id
         elif item.item_type == 'SYMMETRY':
             molecule_id = symmetry_molecule_id(item)
+            scene_manager = ProteinBlenderScene.get_instance()
+            molecule = scene_manager.molecules.get(molecule_id)
 
-            # Two blanks stand in for a protein row's Duplicate and Edit Pivot,
-            # so the pencil and the trash sit in the same columns on every row.
+            from ..core import symmetry_axis_handle, symmetry_builder
+            is_generated = (
+                molecule is not None
+                and symmetry_builder.built_symmetry_kind(molecule) is not None
+            )
+
+            # Duplicate slot stays blank; Edit Pivot slot holds the Edit Axis
+            # toggle on generated symmetries so the pencil and trash line up
+            # with protein and chain rows.
             if not menu:
                 row.label(text="", icon='BLANK1')
+            if is_generated:
+                editing = symmetry_axis_handle.has_axis_handle(molecule)
+                axis_op = row.operator(
+                    "molecule.toggle_symmetry_axis_handle",
+                    text=("Done Editing Axis" if editing else "Edit Axis") if menu else "",
+                    icon='ORIENTATION_GIMBAL',
+                    emboss=True if menu else editing,
+                    depress=editing,
+                )
+                if axis_op:
+                    axis_op.molecule_id = molecule_id
+            elif not menu:
                 row.label(text="", icon='BLANK1')
 
             # Edit pencil - the one way into an assembly. It reopens the

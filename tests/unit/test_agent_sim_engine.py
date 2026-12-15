@@ -551,6 +551,53 @@ def test_wait_fixed_and_physical_ns_override():
 
 
 @pytest.mark.unit
+def test_random_wait_uniform_inclusive_frames_and_seed():
+    """Every integer in 30..40 is equally likely, even at a fractional entry time."""
+    cfg = S.SimConfig(cast=(_sphere_cast("A"),), box=S.BoxSpec(size_nm=(20, 20, 20)),
+                      ns_per_frame=0.25, seed=15)
+    wait = S.NodeSpec("w", S.NODE_WAIT, wait_mode=S.WAIT_RANDOM,
+                      wait_min_frames=30, wait_max_frames=40)
+    sim = E.Simulation(cfg)
+    deadlines = np.array([sim._sample_wait_deadline(wait, 0.125) for _ in range(55_000)])
+    delays, counts = np.unique((deadlines - 0.125) / 0.25, return_counts=True)
+    np.testing.assert_array_equal(delays, np.arange(30, 41))
+    # 5,000 expected per bucket, standard deviation below 68.
+    assert np.all(np.abs(counts - 5000) < 400), counts
+    repeat = E.Simulation(cfg)
+    assert np.array_equal(deadlines[:100], [repeat._sample_wait_deadline(wait, 0.125)
+                                            for _ in range(100)])
+    np.testing.assert_array_equal(sim.motion_rng.random(20), repeat.motion_rng.random(20))
+
+
+@pytest.mark.unit
+def test_random_wait_equal_bounds_and_invalid_ranges():
+    cfg = S.SimConfig(cast=(_sphere_cast("A"),), box=S.BoxSpec(size_nm=(20, 20, 20)),
+                      ns_per_frame=0.5)
+    sim = E.Simulation(cfg)
+    wait = S.NodeSpec("w", S.NODE_WAIT, wait_mode=S.WAIT_RANDOM,
+                      wait_min_frames=4, wait_max_frames=4)
+    assert sim._sample_wait_deadline(wait, 1.25) == 3.25
+    for lo, hi in [(0, 2), (7, 3), (1.5, 4), (1, 3.75)]:
+        with pytest.raises(ValueError, match="Random"):
+            sim._sample_wait_deadline(S.NodeSpec("w", S.NODE_WAIT, wait_mode=S.WAIT_RANDOM,
+                                                 wait_min_frames=lo, wait_max_frames=hi), 0)
+
+
+@pytest.mark.unit
+def test_random_wait_never_slips_past_max_on_a_fractional_clock():
+    """A one-frame range must fire on every frame, even after hundreds of loops."""
+    brain = S.BrainSpec("Loop", "p", {
+        "p": S.NodeSpec("p", S.NODE_POSE, pose_index=0, blend_frames=0, outputs=("w",)),
+        "w": S.NodeSpec("w", S.NODE_WAIT, wait_mode=S.WAIT_RANDOM, wait_max_frames=1,
+                        outputs=("p",)),
+    })
+    cfg = S.SimConfig(cast=(_sphere_cast("A", mobility=0, tumbling=0, brain=brain),),
+                      box=S.BoxSpec(size_nm=(20, 20, 20)), ns_per_frame=42.3, frames=500)
+    events = E.Simulation(cfg).run().events
+    assert [e.frame for e in events if e.kind == "WAIT_WIN"] == list(range(1, 500))
+
+
+@pytest.mark.unit
 def test_gillespie_competing_rates_equals_wait_then_chance():
     """Racing half-lives h/p and h/(1-p) equals Wait(h) -> Chance(p) in time & split."""
     h = 10.0
@@ -1146,10 +1193,12 @@ def test_settle_modes_rmsd_shared_blend_and_es_timer_after_settle():
                     settle_frames=settle_frames, max_settle_nm=max_nm, max_settle_deg=max_deg,
                     outputs=("es",)
                 ),
-                "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=1, outputs=("w_es",)),
+                "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=1, outputs=("w_es",),
+                                 pose_uid="es", color_uid="active", color_frames=4),
                 "w_es": S.NodeSpec(node_id="w_es", kind=S.NODE_WAIT, wait_mode=S.WAIT_FIXED, wait_frames=5.0, outputs=("rel",)),
                 "rel": S.NodeSpec(node_id="rel", kind=S.NODE_RELEASE, outputs=("done",)),
-                "done": S.NodeSpec(node_id="done", kind=S.NODE_POSE, pose_index=0, blend_frames=0),
+                "done": S.NodeSpec(node_id="done", kind=S.NODE_POSE, pose_index=0, blend_frames=0,
+                                   pose_uid="free", color_uid="inactive"),
             },
         )
         cfg = S.SimConfig(
@@ -1186,6 +1235,10 @@ def test_settle_modes_rmsd_shared_blend_and_es_timer_after_settle():
     rel_fr = [e.frame for e in res_fr.events if e.kind == "RELEASE"]
     assert es_enter == [7]   # frame 1 bind + 6 settle frames = frame 7
     assert rel_fr == [12]    # frame 7 ES entry + 5 wait frames = frame 12!
+    # Color goes to the held partner only while it belongs to this complex.
+    active = S.ColorChange(7, "es", "active", 4)
+    assert res_fr.color_changes == {0: [active, S.ColorChange(12, "free", "inactive", 0)],
+                                    1: [active]}
     # Check shared blend_u progressed smoothly during settle frames 2..6
     us = [float(res_fr.pose_blend_u[f, 0]) for f in range(2, 7)]
     assert all(0.0 < u < 1.0 for u in us)
@@ -1209,6 +1262,7 @@ def test_settle_modes_rmsd_shared_blend_and_es_timer_after_settle():
     assert not any(e.kind == "BIND" for e in res_cap.events)
     assert any(e.kind == "SETTLE_BLOCKED" for e in res_cap.events)
     assert res_cap.funnel["prox"]["blocked"] == 1
+    assert res_cap.color_changes == {}
 
 
 @pytest.mark.unit
@@ -1747,10 +1801,12 @@ def test_skip_idle_wait_finds_encounter_and_handles_no_encounter():
         name="E",
         start_node_id="free",
         nodes={
-            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("prox",)),
+            "free": S.NodeSpec(node_id="free", kind=S.NODE_POSE, pose_index=0, outputs=("prox",),
+                               pose_uid="free", color_uid="idle", color_frames=12),
             "prox": S.NodeSpec(node_id="prox", kind=S.NODE_PROXIMITY, dock_id="d", outputs=("bind", "")),
             "bind": S.NodeSpec(node_id="bind", kind=S.NODE_BIND, settle_mode=S.SETTLE_HOLD, outputs=("es",)),
-            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0),
+            "es": S.NodeSpec(node_id="es", kind=S.NODE_POSE, pose_index=0,
+                             pose_uid="es", color_uid="active", color_frames=8),
         },
     )
     # 1. Encounter happens cleanly after idle diffusion -> skipped_frames > 0 & lead-in preserved!
@@ -1777,6 +1833,13 @@ def test_skip_idle_wait_finds_encounter_and_handles_no_encounter():
     # If skipped_frames > 0, first BIND event must sit right at lead_frames = round(30 * 0.30) = 9
     if res_hit.skipped_frames > 0:
         assert first_f == 9
+    # The starting color survives the trim, and the fade remains aligned
+    # with the visible pose event, even though both nodes use pose index 0.
+    entered = next(e.frame for e in res_hit.events if e.kind == "POSE" and e.node_id == "es")
+    assert res_hit.color_changes[0] == [
+        S.ColorChange(-res_hit.skipped_frames, "free", "idle", 0),
+        S.ColorChange(entered, "es", "active", 8),
+    ]
 
     # 2. Impossible encounter (mobility = 0.0 in spacious box) -> preserves Frame 0 walk, encounter_found=False
     cfg_miss = S.SimConfig(
@@ -1796,6 +1859,7 @@ def test_skip_idle_wait_finds_encounter_and_handles_no_encounter():
     assert res_miss.encounter_found is False
     assert res_miss.skipped_frames == 0
     assert res_miss.position_nm.shape == (15, 2, 3)
+    assert res_miss.color_changes == {0: [S.ColorChange(0, "free", "idle", 0)]}
 
 
 # ===========================================================================
@@ -2195,7 +2259,8 @@ def test_react_split_live_transform_and_pose_continuity():
     sub_brain = S.BrainSpec(
         name="DNA_b",
         start_node_id="bent",
-        nodes={"bent": S.NodeSpec(node_id="bent", kind=S.NODE_POSE, pose_index=1)},
+        nodes={"bent": S.NodeSpec(node_id="bent", kind=S.NODE_POSE, pose_index=1,
+                                  pose_uid="bent", color_uid="original")},
     )
     two_poses = (np.zeros((1, 3), dtype=np.float64), np.array([[0.1, 0.0, 0.0]], dtype=np.float64))
     cfg = S.SimConfig(
@@ -2251,6 +2316,9 @@ def test_react_split_live_transform_and_pose_continuity():
     # Conformation / pose continuity preserved (pose 1, NOT reset to 0!)
     assert int(sim.pose_index[p1_idx]) == 1
     assert int(sim.pose_index[p2_idx]) == 1
+    assert sim.color_changes[p1_idx] == sim.color_changes[p2_idx] == [
+        S.ColorChange(0, "bent", "original", 0)]
+    assert sim.color_changes[p1_idx] is not sim.color_changes[p2_idx]
 
     # --- Part B: Flipped 2-fold capture -> P1 and P2 swap with < 1e-6 nm discontinuity ---
     dock_2f = S.DockSpec(

@@ -305,151 +305,80 @@ def delete_transform_keyframes_in_range(objects, start_frame, end_frame, step=1)
             delete_transform_keyframes(obj, f)
 
 
+def color_key_sockets(obj):
+    """The actual RGB and opacity inputs keyed by the Animation panel."""
+    if obj.get("pb_hetero_group"):
+        from ..core.hetero_groups import color_sockets
+        return color_sockets(obj)
+    from ..core.visual_style import POSE_ELEMENTS, find_style_node
+    style = find_style_node(obj)
+    if style is None:
+        return []
+    combine = style.id_data.nodes.get("Custom Combine Color")
+    sockets = ([combine.inputs[c] for c in ("Red", "Green", "Blue")]
+               if combine is not None else [])
+    material = style.inputs.get("Material")
+    mat = material.default_value if material else None
+    if mat and mat.node_tree:
+        shader = next((n for n in mat.node_tree.nodes if n.type == 'BSDF_PRINCIPLED'), None)
+        if shader:
+            sockets.append(shader.inputs["Alpha"])
+    if POSE_ELEMENTS in style.id_data.nodes:
+        sockets.append(style.id_data.nodes[POSE_ELEMENTS].inputs[0])
+    return sockets
+
+
+def color_curves(obj):
+    """Yield (RGBA component index, F-curve, owning animation data)."""
+    for index, socket in enumerate(color_key_sockets(obj)):
+        ad = socket.id_data.animation_data
+        if not ad or not ad.action:
+            continue
+        path = socket.path_from_id("default_value")
+        for curve in get_fcurves_from_action(ad.action, ad):
+            if curve.data_path == path:
+                # Ligands colored by element use one RGBA vector socket.
+                channel = curve.array_index if socket.type == 'RGBA' else index
+                if socket.name == "Alpha":
+                    channel = 3
+                elif socket.name == "Factor":
+                    channel = 4
+                yield channel, curve, ad
+
+
+def color_key_frames(obj):
+    return {int(round(k.co.x)) for _, curve, _ in color_curves(obj)
+            for k in curve.keyframe_points if k.type != 'GENERATED'}
+
+
 def keyframe_color_properties(obj, frame):
-    """Keyframe color properties for MolecularNodes/ProteinBlender domains."""
-    mod = None
-    for modifier in obj.modifiers:
-        if modifier.type == 'NODES':
-            mod = modifier
-            break
-
-    if not mod or not mod.node_group:
-        return False
-
-    node_tree = mod.node_group
-    keyframed_rgb = False
-    keyframed_alpha = False
-
-    # Look for the Custom Combine Color node
-    for node in node_tree.nodes:
-        if node.name == "Custom Combine Color" and node.type == 'COMBINE_COLOR':
-            try:
-                node.inputs['Red'].keyframe_insert("default_value", frame=frame)
-                node.inputs['Green'].keyframe_insert("default_value", frame=frame)
-                node.inputs['Blue'].keyframe_insert("default_value", frame=frame)
-                keyframed_rgb = True
-            except Exception as e:
-                print(f"Error keyframing RGB nodes for {obj.name}: {e}")
-            break
-    
-    # Keyframe alpha in Style node
-    style_node = None
-    for node in node_tree.nodes:
-        if node.type == 'GROUP' and node.node_tree and 'Style' in node.node_tree.name:
-            style_node = node
-            break
-
-    if style_node:
-        material_input = style_node.inputs.get("Material")
-        if material_input and material_input.default_value:
-            mat = material_input.default_value
-            if mat.node_tree:
-                for mat_node in mat.node_tree.nodes:
-                    if mat_node.type == 'BSDF_PRINCIPLED':
-                        try:
-                            mat_node.inputs['Alpha'].keyframe_insert("default_value", frame=frame)
-                            keyframed_alpha = True
-                        except Exception as e:
-                            print(f"Error keyframing alpha for {obj.name}: {e}")
-                        break
-                        
-    return keyframed_rgb or keyframed_alpha
+    """Key the displayed colors with ordinary Blender interpolation."""
+    from ..core.pose_color_animation import manual_key_changed
+    sockets = color_key_sockets(obj)
+    for socket in sockets:
+        socket.keyframe_insert("default_value", frame=frame)
+    manual_key_changed(obj, frame)
+    return bool(sockets)
 
 
 def remove_color_keyframes(obj, frame):
-    """Remove color keyframes from MolecularNodes/ProteinBlender domains."""
-    mod = None
-    for modifier in obj.modifiers:
-        if modifier.type == 'NODES':
-            mod = modifier
-            break
-
-    if not mod or not mod.node_group:
+    """Remove a color key, including any support keys owned by that change."""
+    from ..core.pose_color_animation import delete_change, manual_key_changed
+    if delete_change(obj, frame):
+        return True
+    if not has_color_keyframe(obj, frame):
         return False
-
-    node_tree = mod.node_group
-    removed = False
-
-    # RGB
-    for node in node_tree.nodes:
-        if node.name == "Custom Combine Color" and node.type == 'COMBINE_COLOR':
-            try:
-                node.inputs['Red'].keyframe_delete("default_value", frame=frame)
-                node.inputs['Green'].keyframe_delete("default_value", frame=frame)
-                node.inputs['Blue'].keyframe_delete("default_value", frame=frame)
-                removed = True
-            except:
-                pass
-            break
-
-    # Alpha
-    style_node = None
-    for node in node_tree.nodes:
-        if node.type == 'GROUP' and node.node_tree and 'Style' in node.node_tree.name:
-            style_node = node
-            break
-
-    if style_node:
-        material_input = style_node.inputs.get("Material")
-        if material_input and material_input.default_value:
-            mat = material_input.default_value
-            if mat.node_tree:
-                for mat_node in mat.node_tree.nodes:
-                    if mat_node.type == 'BSDF_PRINCIPLED':
-                        try:
-                            mat_node.inputs['Alpha'].keyframe_delete("default_value", frame=frame)
-                            removed = True
-                        except:
-                            pass
-                        break
-    return removed
+    for socket in color_key_sockets(obj):
+        try:
+            socket.keyframe_delete("default_value", frame=frame)
+        except RuntimeError:
+            pass
+    manual_key_changed(obj, frame)
+    return True
 
 
 def has_color_keyframe(obj, frame):
-    """Check if a color keyframe exists at the specified frame."""
-    mod = None
-    for modifier in obj.modifiers:
-        if modifier.type == 'NODES':
-            mod = modifier
-            break
-
-    if not mod or not mod.node_group:
-        return False
-
-    node_tree = mod.node_group
-
-    # Check Custom Combine Color node for RGB keyframes
-    for node in node_tree.nodes:
-        if node.name == "Custom Combine Color" and node.type == 'COMBINE_COLOR':
-            if node_tree.animation_data and node_tree.animation_data.action:
-                fcurves = get_fcurves_from_action(node_tree.animation_data.action, node_tree.animation_data)
-                for fcurve in fcurves:
-                    if node.name in fcurve.data_path:
-                        for kf in fcurve.keyframe_points:
-                            if abs(kf.co.x - frame) < 0.01:
-                                return True
-            break
-
-    # Also check material alpha keyframes
-    style_node = None
-    for node in node_tree.nodes:
-        if node.type == 'GROUP' and node.node_tree and 'Style' in node.node_tree.name:
-            style_node = node
-            break
-
-    if style_node:
-        material_input = style_node.inputs.get("Material")
-        if material_input and material_input.default_value:
-            mat = material_input.default_value
-            if mat.node_tree:
-                if mat.node_tree.animation_data and mat.node_tree.animation_data.action:
-                    fcurves = get_fcurves_from_action(mat.node_tree.animation_data.action, mat.node_tree.animation_data)
-                    for fcurve in fcurves:
-                        if 'Alpha' in fcurve.data_path:
-                            for kf in fcurve.keyframe_points:
-                                if abs(kf.co.x - frame) < 0.01:
-                                    return True
-    return False
+    return frame in color_key_frames(obj)
 
 
 def refresh_timeline():

@@ -6,6 +6,7 @@ import bpy
 from bpy.types import Panel, Operator, PropertyGroup
 from bpy.props import StringProperty, IntProperty, BoolProperty
 from datetime import datetime
+from ..core import pose_colors
 
 
 def get_puppet_protein_object(context, puppet_id):
@@ -406,8 +407,6 @@ def capture_puppet(context, pose, puppet_id):
     its own transform when there is no controller), with its color, and the
     controller itself relative to its protein.
     """
-    from ..core.visual_style import get_object_color
-
     item = _puppet_item(context, puppet_id)
     puppet_name = item.name if item else puppet_id
     controller_obj = (bpy.data.objects.get(item.controller_object_name)
@@ -428,15 +427,10 @@ def capture_puppet(context, pose, puppet_id):
             transform.location = obj.location.copy()
             transform.rotation_euler = obj.rotation_euler.copy()
             transform.scale = obj.scale.copy()
-        if obj.get("pb_is_nucleic_acid", False):
-            # DNA/RNA builder strands store per-base colors on vertex attributes,
-            # not a uniform GN color node; skip uniform color capture.
-            transform.has_color = False
-        else:
-            color = get_object_color(obj)
-            transform.has_color = bool(color)
-            if color:
-                transform.color = color
+        color = pose_colors.read_color(obj)
+        transform.has_color = color is not None
+        if color is not None:
+            transform.color = color
     capture_controller_transform(context, pose, puppet_id, controller_obj)
 
 
@@ -911,6 +905,15 @@ class PROTEINBLENDER_OT_apply_pose(Operator):
     bl_options = {'REGISTER', 'UNDO'}
     
     pose_index: IntProperty(name="Pose Index", default=0)
+    color_uid: StringProperty(name="Color ID", options={'HIDDEN', 'SKIP_SAVE'})
+    colors_only: BoolProperty(name="Colors only", default=False, options={'SKIP_SAVE'})
+
+    @classmethod
+    def description(cls, context, properties):
+        if properties.colors_only:
+            return "Apply only the selected colors, leaving the puppets where they are"
+        return "Restore this pose's positions and selected colors"
+
     use_anchor_relative: BoolProperty(
         name="Keep Dock",
         description=("Place partner puppets relative to the anchor (first) puppet "
@@ -934,6 +937,22 @@ class PROTEINBLENDER_OT_apply_pose(Operator):
 
         pose = scene.pose_library[self.pose_index]
         backfill_slot_ids(scene, pose)
+        try:
+            colors = pose_colors.palette(pose, self.color_uid or pose.color_uid)
+        except ValueError as exc:
+            self.report({'WARNING'}, str(exc))
+            return {'CANCELLED'}
+        from ..core.outliner_colors import sync_outliner_colors
+        if self.colors_only:
+            changes = list(pose_colors.targets(scene, pose, self.color_uid or pose.color_uid))
+            if not changes:
+                self.report({'WARNING'}, "No matching colorable members in this pose")
+                return {'CANCELLED'}
+            for _, obj, rgba in changes:
+                pose_colors.apply_color(obj, rgba)
+            sync_outliner_colors(context)
+            return {'FINISHED'}
+
         rows_by_id = {it.item_id: it for it in scene.outliner_items
                       if "_ref_" not in it.item_id}
         applied_count = 0
@@ -1059,9 +1078,8 @@ class PROTEINBLENDER_OT_apply_pose(Operator):
                         print(f"  Applied absolute transform - new location: {list(obj.location)}")
 
                     # Apply color if available
-                    if transform.has_color:
-                        from ..core.visual_style import apply_color_to_object
-                        apply_color_to_object(obj, transform.color)
+                    if transform.slot_id in colors:
+                        pose_colors.apply_color(obj, colors[transform.slot_id])
 
                     applied_count += 1
                 else:
@@ -1076,6 +1094,8 @@ class PROTEINBLENDER_OT_apply_pose(Operator):
         context.view_layer.update()
         filaments = apply_filaments(pose)
         dna_bends = apply_dna_bends(pose)
+        if colors:
+            sync_outliner_colors(context)
         message = f"Applied pose '{pose.name}' ({applied_count}/{len(pose.transforms)} objects"
         if filaments:
             message += f", {filaments} filament shape{'s' if filaments > 1 else ''}"
@@ -1089,7 +1109,7 @@ class PROTEINBLENDER_OT_capture_pose(Operator):
     """Update pose with current puppet positions"""
     bl_idname = "proteinblender.capture_pose"
     bl_label = "Capture Pose"
-    bl_description = "Update this pose with the current positions of its puppets"
+    bl_description = "Update positions and Captured colors. Named colors stay unchanged"
     bl_options = {'REGISTER', 'UNDO'}
     
     pose_index: IntProperty(name="Pose Index", default=0)
@@ -1219,9 +1239,10 @@ class PROTEINBLENDER_PT_pose_library(Panel):
         main_box.label(text="Protein Pose Library", icon='ARMATURE_DATA')
         main_box.separator()
         
-        # ALWAYS SHOW THE CREATE BUTTON - NO CONDITIONS
+        has_puppets = bool(_scene_puppets(context))
         header_row = main_box.row()
         header_row.scale_y = 1.2
+        header_row.enabled = has_puppets
         header_row.operator("proteinblender.create_pose", text="Create Pose", icon='ADD')
         
         # Check if pose_library exists
@@ -1234,7 +1255,10 @@ class PROTEINBLENDER_PT_pose_library(Panel):
         if not scene.pose_library or len(scene.pose_library) == 0:
             info_box = main_box.box()
             info_box.label(text="No poses saved yet", icon='INFO')
-            info_box.label(text="Click 'Create Pose' to save puppet positions")
+            if has_puppets:
+                info_box.label(text="Click 'Create Pose' to save puppet positions")
+            else:
+                info_box.label(text="Create a puppet first to save a pose")
             return
         
         main_box.separator()
@@ -1296,6 +1320,27 @@ class PROTEINBLENDER_PT_pose_library(Panel):
                     row.scale_y = 0.7
                     row.label(text=', '.join(puppet_names[i:i + 2]),
                               icon='ARMATURE_DATA' if i == 0 else 'BLANK1')
+
+            if any(t.has_color for t in pose.transforms) or pose.color_variants:
+                colors = pose_col.column(align=True)
+                row = colors.row(align=True)
+                pose_colors.draw_choice(row, pose, pose)
+                add = row.operator("proteinblender.save_pose_color", text="", icon='ADD')
+                add.pose_index = idx
+                if pose_colors.variant(pose, pose.color_uid):
+                    edit = row.operator("proteinblender.save_pose_color", text="", icon='GREASEPENCIL')
+                    edit.pose_index = idx
+                    edit.color_uid = pose.color_uid
+                    remove = row.operator("proteinblender.delete_pose_color", text="", icon='X')
+                    remove.pose_index = idx
+                    remove.color_uid = pose.color_uid
+                row = colors.row(align=True)
+                row.enabled = pose.color_uid != pose_colors.KEEP
+                apply = row.operator("proteinblender.apply_pose", text="Color Only")
+                apply.pose_index = idx
+                apply.colors_only = True
+                key = row.operator("proteinblender.keyframe_pose_color", text="Key Color", icon='KEY_HLT')
+                key.pose_index = idx
 
             # Action buttons
             button_row = pose_col.row(align=True)

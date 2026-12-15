@@ -676,7 +676,7 @@ def _symmetry_source(molecule):
 def _follow_symmetry_source(molecule, built) -> None:
     """After a deletion, clear the symmetry built on what was deleted."""
     from ..core import assembly as assembly_core
-    from ..core import symmetry_axes, symmetry_bend
+    from ..core import symmetry_axes, symmetry_axis_handle, symmetry_bend
 
     if built is None:
         return
@@ -685,10 +685,13 @@ def _follow_symmetry_source(molecule, built) -> None:
     if not left:
         assembly_core.clear_assembly(molecule)
         symmetry_axes.clear_symmetry_axes(molecule)
+        symmetry_axis_handle.remove_axis_handle(molecule)
         symmetry_bend.remove_bend(molecule)
     elif source in members and source not in left:
         # A chain copy's row goes by its first domain's id.
-        assembly_core.record_build_params(molecule, {**params, "source_item_id": left[0]})
+        updated = {**params, "source_item_id": left[0]}
+        assembly_core.record_build_params(molecule, updated)
+        symmetry_axis_handle.sync_axis_handle(molecule, updated)
 
 
 def delete_domains(context, molecule_id, domain_ids, reason="domain deleted") -> bool:
@@ -768,11 +771,12 @@ def delete_molecule_cascade(context, molecule_id) -> bool:
     # would otherwise be left floating in the scene with nothing to bend.
     try:
         from ..core import assembly as assembly_core
-        from ..core import symmetry_axes, symmetry_bend
+        from ..core import symmetry_axes, symmetry_axis_handle, symmetry_bend
         molecule = scene_manager.molecules.get(molecule_id)
         if molecule is not None:
             assembly_core.clear_assembly(molecule)
             symmetry_axes.clear_symmetry_axes(molecule)
+            symmetry_axis_handle.remove_axis_handle(molecule)
             symmetry_bend.remove_bend(molecule)
     except Exception:
         logger.exception("could not clear the assembly of %s", molecule_id)
@@ -1398,6 +1402,11 @@ def _restore_domains_into_wrapper(wrapper, item):
                 obj = bpy.data.objects.get(d_pg.object_name)
             if obj is not None:
                 domain.object = obj
+                # Domain swatches write through this reference. Rebind it to
+                # the graph actually displayed after undo or a file reload.
+                modifier = obj.modifiers.get("DomainNodes")
+                if modifier is not None and modifier.type == 'NODES':
+                    domain.node_group = modifier.node_group
             # Restore visual properties from the Blender object's custom
             # properties (these survive .blend save automatically).
             if obj is not None:

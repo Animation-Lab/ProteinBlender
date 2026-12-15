@@ -131,6 +131,20 @@ def _proteinblender_handlers():
 
 
 @pytest.mark.integration
+def test_docking_reload_preserves_other_load_handlers():
+    """Docking and membrane force fields both define a function named _on_load_post."""
+    from proteinblender.agent_sim import docking
+    from proteinblender.membrane_builder import force_fields
+
+    try:
+        docking.unregister()
+        assert docking._on_load_post not in bpy.app.handlers.load_post
+        assert force_fields._on_load_post in bpy.app.handlers.load_post
+    finally:
+        docking.register()
+
+
+@pytest.mark.integration
 def test_every_required_handler_is_installed_exactly_once():
     problems = _handler_problems()
     assert not problems, "required handler registration mismatch:\n  " + "\n  ".join(problems)

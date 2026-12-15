@@ -67,6 +67,12 @@ from .symmetry_bend_operators import (
     MOLECULE_PB_OT_remove_filament_bend,
     CLASSES as SYMMETRY_BEND_CLASSES,
 )
+from .symmetry_axis_operators import (
+    MOLECULE_PB_OT_toggle_symmetry_axis_handle,
+    MOLECULE_PB_OT_select_symmetry_axis_handle,
+    MOLECULE_PB_OT_reset_symmetry_axis,
+    CLASSES as SYMMETRY_AXIS_CLASSES,
+)
 from .symmetry_dialog import (
     MOLECULE_PB_OT_symmetry_dialog,
     CLASSES as SYMMETRY_DIALOG_CLASSES,
@@ -78,6 +84,7 @@ from .filament_operators import (
 from .subunit_operators import CLASSES as SUBUNIT_CLASSES
 from .domain_splitter import CLASSES as DOMAIN_SPLITTER_CLASSES
 from .outliner_color_picker import CLASSES as OUTLINER_COLOR_CLASSES
+from .pose_color_operators import CLASSES as POSE_COLOR_CLASSES
 from .lighting_operators import CLASSES as LIGHTING_CLASSES
 from .visual_edit import (
     PROTEINBLENDER_OT_edit_protein_visuals,
@@ -85,6 +92,7 @@ from .visual_edit import (
 )
 from .hetero_edit import CLASSES as HETERO_EDIT_CLASSES
 from .keyframe_operators import (
+    PBPoseColorKeyframeRow,
     PBHeteroKeyframeRow,
     PBLigandsKeyframeFolder,
     PuppetKeyframeSettings,  # Must be imported and registered before operators that use it
@@ -112,6 +120,7 @@ CLASSES = (
     *MORPHSET_CLASSES,
     # PropertyGroups must be registered before operators that use them
     PuppetKeyframeSettings,
+    PBPoseColorKeyframeRow,
     PBHeteroKeyframeRow,
     PBLigandsKeyframeFolder,
     # Operators
@@ -172,6 +181,7 @@ CLASSES = (
     # Deposited biological assemblies
     *ASSEMBLY_CLASSES,
     *SYMMETRY_BEND_CLASSES,
+    *SYMMETRY_AXIS_CLASSES,
     # The Symmetry Builder dialog and its in-dialog Apply
     *SYMMETRY_DIALOG_CLASSES,
     # The Filament builder: actin and microtubules, by length
@@ -183,6 +193,7 @@ CLASSES = (
     *VISUAL_EDIT_CLASSES,
     *HETERO_EDIT_CLASSES,
     *OUTLINER_COLOR_CLASSES,
+    *POSE_COLOR_CLASSES,
     *LIGHTING_CLASSES,
     *CONFORMATION_LIBRARY_CLASSES,
 )

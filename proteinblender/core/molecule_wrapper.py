@@ -2758,6 +2758,11 @@ class MoleculeWrapper:
 
         driver = next((link.from_node for link in tree.links
                        if link.to_socket == color_input), None)
+        from .visual_style import POSE_ELEMENTS
+        if driver is not None and driver.name == POSE_ELEMENTS:
+            # A swatch pick overrides the fading element layer at this frame.
+            driver.inputs[0].default_value = 0.0
+            driver = tree.nodes.get("Custom Combine Color")
         if driver is None or driver.name != "Custom Combine Color":
             return False
 

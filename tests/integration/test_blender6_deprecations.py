@@ -100,11 +100,9 @@ def test_alpha_keyframes_are_inserted_and_removed(scene, sm):
     scene.frame_set(7)
     assert _alpha(material) == pytest.approx(0.5), "the key at frame 7 was not stored"
 
-    # Called for the material branch it walks, which is where the deprecated
-    # property used to be read. Its answer for an alpha key is the xfail below.
-    has_color_keyframe(obj, 7)
-
+    assert has_color_keyframe(obj, 7)
     assert remove_color_keyframes(obj, 7)
+    assert not has_color_keyframe(obj, 7)
 
     _set_alpha(material, 0.9)
     scene.frame_set(8)
@@ -112,15 +110,14 @@ def test_alpha_keyframes_are_inserted_and_removed(scene, sm):
     assert _alpha(material) == pytest.approx(0.9), "the key at frame 7 survived removal"
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "has_color_keyframe looks for 'Alpha' in the F-curve data_path, but Blender "
-    "addresses node sockets by index (nodes[\"Principled BSDF\"].inputs[4]."
-    "default_value), so an alpha key is never found and the keyframe indicator "
-    "stays off for a domain keyed only on alpha. Found while covering the "
-    "use_nodes cleanup; not fixed there because it changes visible behaviour."))
 def test_has_color_keyframe_sees_an_alpha_key(scene, sm):
-    from proteinblender.utils.animation import has_color_keyframe, keyframe_color_properties
+    """Blender addresses Alpha by socket index. A neighboring input is unrelated."""
+    from proteinblender.utils.animation import has_color_keyframe
 
     obj = _keyed_domain(sm)
-    assert keyframe_color_properties(obj, 7)
+    mat = _style_material(obj)
+    shader = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    shader.inputs["Roughness"].keyframe_insert("default_value", frame=6)
+    shader.inputs["Alpha"].keyframe_insert("default_value", frame=7)
+    assert not has_color_keyframe(obj, 6)
     assert has_color_keyframe(obj, 7)

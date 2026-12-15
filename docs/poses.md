@@ -14,12 +14,9 @@ Watch the full tutorial:
 [![ProteinBlender Tutorial](https://img.youtube.com/vi/XLPvo1Ax3G4/0.jpg)](https://www.youtube.com/watch?v=XLPvo1Ax3G4 "ProteinBlender Tutorial")
 ## What is a Pose?
 
-A **pose** is a saved snapshot of puppet positions. Poses capture:
-- Location, rotation, and scale of objects in selected puppets
-- Multiple puppets can be included in a single pose
-- Poses can be applied to restore saved positions
-
-Think of poses as "bookmarks" for different protein conformations or arrangements.
+A **pose** saves the position, rotation, scale and available colors of one or more puppets.
+One pose can have several named color choices, such as **Inactive** and **Active**.
+Each choice can affect just one member or a whole complex.
 
 ## Creating a Pose
 
@@ -37,7 +34,7 @@ Before creating poses, you need:
 
 2. **Open Pose Library** panel
 
-3. Click **Create Pose**
+3. Click **Create Pose**. The button is disabled until the scene has a puppet.
 
 4. In the dialog:
    - **Name the pose** (e.g., "Open State", "Bound", "Closed")
@@ -50,11 +47,64 @@ The new pose appears as a card in the Pose Library panel.
 
 ## Understanding Pose Cards
 
-Each pose is displayed as a card showing:
-- **Pose name**
-- **Included puppets** (listed below name)
-- **Screenshot placeholder** (for visual reference)
-- **Action buttons**: Apply, Capture, Delete
+Each card shows a thumbnail of the conformation, its name and the included puppets.
+The color menu starts on **Captured**, the colors saved when you created or updated the pose.
+
+## Saving named colors
+
+1. On the pose card, click **+** beside the color menu. The dialog starts with the current member colors.
+2. Enter a label such as **Inactive**. Click the swatches to choose colors.
+3. Leave only the members you want to recolor checked. For a complex, clear **All members** and check just the substrate. Turn on **One color** to use a single swatch for all checked members.
+4. Click **Save Color**. Repeat for **Active**. The same pose now has both choices.
+
+Choose a label and click **Color Only** to try it without moving any puppets.
+To restore a conformation while keeping the current colors, choose **Keep current** and click **Apply**.
+Use the pencil to edit the swatches or rename a label. A rename keeps Brain references intact.
+The **×** removes a label once no Brain node uses it. Colors already keyed on the timeline keep their values.
+
+For ligands colored by element, the swatch controls carbon and preserves the other element colors.
+DNA/RNA Builder strands keep their per-base coloring.
+
+## Changing color in a Brain
+
+1. Choose the same saved pose on two **Pose** nodes. Select **Inactive** on the starting node and **Active** on the other. You can also create a color directly with the **+** on a node.
+2. Connect the nodes through a **Wait** or the event in your Brain. Pick **Instant** or **Gradual** on the destination node. For a fade, set its duration in **Frames** or playback **Seconds**.
+3. Use **Test on Puppet** to step through the destination colors. **Stop** restores the original appearance. Run **Simulate** to see the timing on each copy.
+
+The starting color is visible on the first frame. Later changes begin when each copy enters the pose.
+For a docking pose this happens after the partner has settled. Only checked members of that complex change.
+The color duration is independent of **Blend** and **Wait**. An interrupted fade continues from the color reached at that frame.
+
+**Keep current** is the default for Brain nodes, including existing files. It leaves the current appearance alone.
+**Captured** uses the pose's original colors. The selection on each node is independent of the pose card.
+After changing a color used in a simulation, run **Simulate** again to refresh the result.
+View the result in **Material Preview** or **Rendered** shading. Simulation colors support ProteinBlender's standard Principled and Illustration materials. Custom materials without a Principled shader keep their existing appearance.
+
+## Timing a Brain
+
+Each simulated copy starts at **Start Here** and follows the wires. To try a loop, set **Blend** to 0 on both poses and connect them like this.
+
+**Open → Wait (Fixed, 12 frames) → Closed → Wait (Fixed, 8 frames) → Back To Open**
+
+Start on frame 1 and run **Simulate**. The copy is open on frames 1–12, closed on 13–20, then open again on 21.
+
+In the Brain editor, choose a copy under **Brain → Follow Agent**. Press **N** if the sidebar is hidden. As you scrub, the yellow highlight stays on the current **Pose** while its timer runs. The text beside **Next Event** shows the event selected in the log. Use **Test on Puppet** to step through individual nodes by hand.
+
+### Choosing a Wait
+
+- **Random** is the default for new Wait nodes. Each copy picks a delay once per visit. Every whole number from **Min Frames** to **Max Frames** is equally likely, including both ends. If you move one limit past the other, the other follows.
+- **Fixed** uses the same duration on every visit. Setting both Random limits to the same number also gives an exact delay.
+- Under **Advanced**, **Exponential** uses a median. Half the delays last longer, with no upper limit. Waits saved with the previous **Random** or **Half Life** setting open as **Exponential** and keep their timing. Select **Random** to give them a frame range.
+
+With **Random** set to **1–40**, the timer has a 25% chance of finishing within 10 frames, 50% within 20, and 100% within 40. If the pose starts on scene frame 1, the next pose can start as early as frame 2 or as late as frame 41. Choose **30–40** for a longer pause. Each of the 11 possible delays has the same chance.
+
+A **Wait** starts when the copy enters the pose. A 12-frame wait with a 4-frame **Blend** leaves 8 frames at the finished pose. A shorter wait can interrupt a blend. Set **Min Frames** longer than **Blend** to leave time at the finished pose.
+
+Two **Wait** nodes connected directly to the same **Pose** start together. The first timer to finish takes its branch. Tied timers share the chance equally. The percentages on the pose compare just the timers. For very large ranges or many branches, the editor shows **First timer wins** to keep the graph responsive. Another trigger, such as a nearby partner, can also end the pose early.
+
+To run two waits in sequence, put a **Pose** between them. Both nodes can use the same saved pose with different colors.
+
+Run **Simulate** again after changing a timer or wire to update the baked animation. With the same scene, settings and **Seed**, you get the same sequence. Change the seed to try a different run.
 
 ## Applying a Pose
 
@@ -62,21 +112,21 @@ To restore a saved pose:
 
 1. Find the pose card in the Pose Library panel
 2. Click the **Apply** button
-3. All puppets in the pose snap to their saved positions
+3. All puppets in the pose snap to their saved positions and the selected colors are applied
 
 This is useful for:
 - Switching between conformational states
 - Returning to a reference position
 - Creating keyframes at specific poses
 
-## Updating a Pose (Capture)
+## Updating a Pose
 
 If you've adjusted puppet positions and want to update an existing pose:
 
 1. **Position puppets** as desired
 2. Find the pose card you want to update
-3. Click the **Capture** button
-4. Current positions overwrite the saved positions
+3. Click **Update**
+4. Current positions and **Captured** colors replace the previous snapshot. Named colors stay saved.
 
 ## Deleting a Pose
 
@@ -105,7 +155,10 @@ Create multiple poses to represent different states:
 
 ## Poses and Animation
 
-Poses are designed to work with keyframe animation:
+For a color change on its own, select a label on the pose card and click **Key Color** at the starting frame.
+Choose **Instant** or set a **Gradual** transition in frames or seconds. See [Timing a color change](keyframes.html#color) for a worked example.
+
+To animate a change in conformation, key the positions of the puppets.
 
 1. Create poses for key conformations
 2. Apply a pose
@@ -172,9 +225,8 @@ To share poses between files, you would need to manually recreate them.
 
 ### Partial Pose Application
 
-Currently, poses apply all included puppets at once. To apply only some puppets:
-1. Create separate poses for different puppet groups
-2. Apply poses selectively
+**Apply** restores the positions of all included puppets. Use separate poses to move different groups independently.
+For selective recoloring, save a label with just the desired members checked, then use **Color Only** or **Key Color** on that same pose.
 
 ### Pose Interpolation
 

@@ -9,6 +9,7 @@ NOTE: no postponed (future) annotations here - Blender reads the
 property annotations on the node/socket/tree classes at registration time.
 """
 
+from functools import lru_cache
 import json
 import math
 import time
@@ -26,6 +27,7 @@ from bpy.app.handlers import persistent
 from bpy.types import Menu, Node, NodeSocket, NodeTree, Operator, Panel
 
 from . import spec
+from ..core import pose_colors
 
 TREE_TYPE = "PBBrainTree"
 SOCKET_TYPE = "PBFlowSocket"
@@ -230,8 +232,14 @@ def _tree_fingerprint(tree):
             parent.name if parent is not None else "",
             frame_seq,
             getattr(node, "node_id", ""), getattr(node, "pose_uid", ""),
+            getattr(node, "color_uid", ""), getattr(node, "color_transition", ""),
+            getattr(node, "color_unit", ""), getattr(node, "color_frames", 0),
+            getattr(node, "color_seconds", 0.0),
             bool(getattr(node, "start_here", False)), int(getattr(node, "blend_frames", 0)),
-            getattr(node, "wait_mode", ""), float(getattr(node, "wait_frames", 0.0)),
+            getattr(node, "wait_mode", ""),
+            (node.wait_min_frames, node.wait_max_frames)
+            if getattr(node, "wait_mode", "") == spec.WAIT_RANDOM
+            else float(getattr(node, "wait_frames", 0.0)),
             getattr(node, "dock_pose_uid", ""), getattr(node, "partner_slot", ""),
             round(float(getattr(node, "capture_offset_nm", 0.0)), 4),
             round(float(getattr(node, "capture_rotation_deg", 0.0)), 4),
@@ -267,7 +275,7 @@ def _scene_sim_fingerprint(scene):
         for c in s.cast
     )
     pose_sig = tuple(
-        (p.uid, p.name, p.puppet_ids)
+        (p.uid, p.name, p.puppet_ids, tuple(v.uid for v in p.color_variants))
         for p in getattr(scene, "pose_library", ())
     )
     box = s.box
@@ -275,7 +283,7 @@ def _scene_sim_fingerprint(scene):
         box.name if box is not None else "",
         tuple(round(float(v), 4) for row in box.matrix_world for v in row) if box is not None else (),
         tuple(round(float(v), 4) for v in s.box_size_nm),
-        s.wall_mode,
+        s.wall_mode, scene.render.fps, scene.render.fps_base,
         int(s.frame_start), int(s.frames), round(float(s.ns_per_frame), 6), int(s.seed),
         bool(s.skip_idle_wait), bool(s.hide_originals),
         bool(s.chemistry_clock_enabled), round(float(s.chemistry_ms_per_frame), 6),
@@ -891,6 +899,11 @@ def apply_node_colors(tree):
 # Dynamic enums (pose pickers, partner slot, Back To target)
 # ---------------------------------------------------------------------------
 def _cache(key, items):
+    # An enum getter can run again while Blender is drawing the items it
+    # just requested. Replacing an equal list would free its label strings.
+    previous = _ENUM_CACHE.get(key)
+    if previous == items:
+        return previous
     _ENUM_CACHE[key] = items
     return items
 
@@ -978,12 +991,23 @@ def _partner_set(self, value):
             return
 
 
+def _pose_node_label(node, pose):
+    """Two nodes may use the same conformation with different colors."""
+    name = node.label or (pose.name if pose is not None else node.name)
+    variant = pose_colors.variant(pose, node.color_uid)
+    if variant:
+        return f"{name} · {variant.name}"
+    if node.color_uid == pose_colors.CAPTURED:
+        return f"{name} · Captured"
+    return name
+
+
 def _target_items(self, context):
     items = [("NONE", "Choose a Pose node\u2026", "", 'QUESTION', 0)]
     scene = _scene(context)
     for node in _sort_nodes(pose_nodes(self.id_data)):
         pose = find_pose(scene, node.pose_uid)
-        label = node.label or (pose.name if pose is not None else node.name)
+        label = _pose_node_label(node, pose)
         icon = pose_icon(pose)
         items.append((node.node_id, label, f"Jump back to {label}", icon if icon else 'ARMATURE_DATA', len(items)))
     return _cache(("target", self.id_data.name, self.name), items)
@@ -1003,6 +1027,13 @@ def _target_set(self, value):
 
 
 def _redraw_update(self, context):
+    tag_brain_redraw()
+
+
+def _pose_update(self, context):
+    if (self.color_uid not in {pose_colors.KEEP, pose_colors.CAPTURED}
+            and not pose_colors.variant(find_pose(_scene(context), self.pose_uid), self.color_uid)):
+        self.color_uid = pose_colors.KEEP
     tag_brain_redraw()
 
 
@@ -1139,8 +1170,8 @@ class PBBrainNodeBase:
         return op
 
 
-class PBNodePose(PBBrainNodeBase, Node):
-    """A resting conformation: blends in, then holds while its triggers race"""
+class PBNodePose(pose_colors.ColorTiming, PBBrainNodeBase, Node):
+    """Enter a pose and start its Wait timers as the blend begins"""
 
     bl_idname = "PBNodePose"
     bl_label = "Pose"
@@ -1148,7 +1179,13 @@ class PBNodePose(PBBrainNodeBase, Node):
     bl_width_default = 230
 
     node_id: StringProperty(default="")
-    pose_uid: StringProperty(name="Pose", default="", update=_redraw_update)
+    pose_uid: StringProperty(name="Pose", default="", update=_pose_update)
+    # Existing Brains have no color instructions. Their frozen copies should
+    # retain all original materials, including per-element and custom shaders.
+    color_uid: StringProperty(default=pose_colors.KEEP, update=_redraw_update)
+    color_choice: EnumProperty(
+        name="Color", description="Color to switch to when entering this node",
+        items=pose_colors.choice_items, get=pose_colors.choice_get, set=pose_colors.choice_set)
     pose_choice: EnumProperty(
         name="Pose", description="Saved pose this node rests in",
         items=_pose_choice_items, get=_pose_choice_get, set=_pose_choice_set)
@@ -1156,7 +1193,7 @@ class PBNodePose(PBBrainNodeBase, Node):
         name="Start Here", description="Every copy starts in this pose",
         default=False, update=_start_here_update)
     blend_frames: IntProperty(
-        name="Blend Time", description="Frames taken to blend into this pose",
+        name="Blend Time", description="Frames to blend into this pose. Outgoing Wait timers run during the blend",
         default=10, min=0, max=500)
 
     def init(self, context):
@@ -1170,7 +1207,7 @@ class PBNodePose(PBBrainNodeBase, Node):
         if self.label:
             return self.label
         pose = find_pose(_scene(), self.pose_uid)
-        return pose.name if pose is not None else "Pose"
+        return _pose_node_label(self, pose) if pose is not None else "Pose"
 
     def draw_buttons(self, context, layout):
         scene = _scene(context)
@@ -1189,33 +1226,70 @@ class PBNodePose(PBBrainNodeBase, Node):
         row = layout.row(align=True)
         row.prop(self, "start_here", toggle=True, icon='PLAY' if self.start_here else 'BLANK1')
         row.prop(self, "blend_frames", text="Blend")
+        if pose is not None and (pose.color_variants or any(t.has_color for t in pose.transforms)):
+            colors = layout.column(align=True)
+            row = colors.row(align=True)
+            pose_colors.draw_choice(row, pose, self)
+            add = row.operator("proteinblender.save_pose_color", text="", icon='ADD')
+            add.pose_index = next(i for i, p in enumerate(scene.pose_library) if p.uid == self.pose_uid)
+            add.tree_name = self.id_data.name
+            add.node_id = self.node_id
+            if self.color_uid != pose_colors.KEEP:
+                pose_colors.draw_timing(colors, self)
         share = exit_share_text(self)
         if share:
             layout.label(text=share, icon='FORCE_HARMONIC')
         self._follow_badge(layout)
 
 
+def _wait_min_update(self, context):
+    if self.wait_min_frames > self.wait_max_frames:
+        self.wait_max_frames = self.wait_min_frames
+    tag_brain_redraw()
+
+
+def _wait_max_update(self, context):
+    if self.wait_max_frames < self.wait_min_frames:
+        self.wait_min_frames = self.wait_max_frames
+    tag_brain_redraw()
+
+
 class PBNodeWait(PBBrainNodeBase, Node):
-    """A dwell: half-life (random, exponential) or a fixed number of frames"""
+    """Start a timer on entering a pose and follow Then when it finishes"""
 
     bl_idname = "PBNodeWait"
     bl_label = "Wait"
     bl_icon = 'TIME'
+    bl_width_default = 190
 
     node_id: StringProperty(default="")
     wait_mode: EnumProperty(
         name="Mode",
         items=[
-            (spec.WAIT_HALF_LIFE, "Half-life", "Random dwell; half of the copies leave by this time"),
-            (spec.WAIT_FIXED, "Fixed", "Always exactly this many frames"),
+            ("", "Timing", "", 4),
+            (spec.WAIT_RANDOM, "Random",
+             "Each copy picks a new delay on each visit. Every whole frame from minimum to maximum is equally likely", 2),
+            (spec.WAIT_FIXED, "Fixed", "Wait exactly this many frames on every visit", 1),
+            ("", "Advanced", "", 3),
+            (spec.WAIT_HALF_LIFE, "Exponential",
+             "Half the delays last longer than the median. There is no maximum", 0),
         ],
+        # Older files can omit the mode entirely. Preserve their default and
+        # stored enum numbers, and set Random explicitly only on creation.
         default=spec.WAIT_HALF_LIFE, update=_redraw_update)
     wait_frames: FloatProperty(
-        name="Frames", description="Half-life or fixed duration, in frames",
+        name="Frames", description="Time from entering the pose. Exact for Fixed, median for Exponential",
         default=40.0, min=0.0, max=1000000.0)
+    wait_min_frames: IntProperty(
+        name="Minimum Frames", description="Earliest this timer can finish after entering the pose, inclusive",
+        default=1, min=1, max=1000000, update=_wait_min_update)
+    wait_max_frames: IntProperty(
+        name="Maximum Frames", description="Latest this timer can finish after entering the pose, inclusive",
+        default=40, min=1, max=1000000, update=_wait_max_update)
 
     def init(self, context):
         self.node_id = _new_node_id()
+        self.wait_mode = spec.WAIT_RANDOM
         self._flow_in()
         self._flow_out("Then")
 
@@ -1223,16 +1297,28 @@ class PBNodeWait(PBBrainNodeBase, Node):
         return self.label or "Wait"
 
     def draw_buttons(self, context, layout):
-        layout.prop(self, "wait_mode", expand=True)
-        layout.prop(self, "wait_frames", text="Half-life (frames)" if self.wait_mode == spec.WAIT_HALF_LIFE else "Frames")
+        layout.prop(self, "wait_mode", text="")
         s = _settings(_scene(context))
-        if s is not None and s.chemistry_clock_enabled and self.wait_frames > 0:
-            ms = self.wait_frames * s.chemistry_ms_per_frame
-            if self.wait_mode == spec.WAIT_HALF_LIFE:
-                rate = LN2 / (ms / 1000.0)
-                layout.label(text=f"t\u00bd {ms:.3g} ms \u2248 k {rate:.3g} s\u207b\u00b9", icon='INFO')
-            else:
+        scale = s.chemistry_ms_per_frame if s is not None and s.chemistry_clock_enabled else 0
+        if self.wait_mode == spec.WAIT_RANDOM:
+            col = layout.column(align=True)
+            col.prop(self, "wait_min_frames", text="Min Frames")
+            col.prop(self, "wait_max_frames", text="Max Frames")
+            if scale:
+                lo, hi = self.wait_min_frames * scale, self.wait_max_frames * scale
+                layout.label(text=f"{lo:.3g}\u2013{hi:.3g} ms", icon='INFO')
+        else:
+            exponential = self.wait_mode == spec.WAIT_HALF_LIFE
+            label = "Median Frames" if self.width >= 175 else "Median"
+            layout.prop(self, "wait_frames", text=label if exponential else "Frames")
+            if exponential and self.wait_frames > 0:
+                layout.label(text="50% take longer")
+            if scale and self.wait_frames > 0:
+                ms = self.wait_frames * scale
                 layout.label(text=f"{ms:.3g} ms", icon='INFO')
+                if exponential:
+                    rate = LN2 / (ms / 1000.0)
+                    layout.label(text=f"k \u2248 {rate:.3g} s\u207b\u00b9")
         self._follow_badge(layout)
 
 
@@ -1342,7 +1428,7 @@ class PBNodeChance(PBBrainNodeBase, Node):
                 h = src.wait_frames
                 col = layout.column(align=True)
                 col.scale_y = 0.8
-                col.label(text="Same as two racing half-lives:", icon='INFO')
+                col.label(text="Equivalent waits", icon='INFO')
                 pass_h = f"{h / p:.3g}" if p > 0 else "never"
                 fail_h = f"{h / (1.0 - p):.3g}" if p < 1 else "never"
                 col.label(text=f"Pass {pass_h} fr, Fail {fail_h} fr")
@@ -1495,7 +1581,7 @@ class PBNodeBackTo(PBBrainNodeBase, Node):
         if target is None:
             return "Back To \u2026"
         pose = find_pose(_scene(), target.pose_uid)
-        name = target.label or (pose.name if pose is not None else target.name)
+        name = _pose_node_label(target, pose)
         return f"Back To {name}"
 
     def draw_buttons(self, context, layout):
@@ -1566,30 +1652,72 @@ def _branch_name(wait):
     return wait.name
 
 
+@lru_cache(maxsize=128)
+def _wait_shares(clocks):
+    """First-finish probabilities for (mode, minimum, maximum) timers in frames.
+
+    Fixed timers have a single possible finish time, possibly fractional.
+    Exponential timers use their median and can never tie a discrete timer.
+    Cache only numbers and strings so redraws never retain Blender data.
+    """
+    rates = [LN2 / max(lo, 1e-9) if mode == spec.WAIT_HALF_LIFE else 0.0
+             for mode, lo, hi in clocks]
+    rate = sum(rates)
+    discrete = [(i, lo, hi) for i, (mode, lo, hi) in enumerate(clocks)
+                if mode != spec.WAIT_HALF_LIFE]
+    shares = [0.0] * len(clocks)
+    if discrete:
+        first = min(lo for _, lo, hi in discrete)
+        last = min(hi for _, lo, hi in discrete)
+        # Keep drawing responsive even for million-frame ranges or large graphs.
+        if first > last or (last - first + 1) * len(discrete) ** 3 > 100_000:
+            return ()
+        # Only the final deadline can be fractional (the first Fixed timer).
+        for step in range(math.ceil(last - first) + 1):
+            t = min(first + step, last)
+            chances = {}
+            for i, lo, hi in discrete:
+                if t < lo:
+                    continue
+                # Unconditional chances of finishing now and strictly later.
+                mass = 1.0 / (hi - lo + 1)
+                now = mass if lo == hi or t == int(t) else 0.0
+                later = (hi - math.floor(t)) * mass if lo != hi else 0.0
+                chances[i] = now, later
+            for i, (now, _) in chances.items():
+                if not now:
+                    continue
+                # With k other timers tied for first place, each wins 1/(k+1).
+                ties = [1.0]
+                for j, (same, later) in chances.items():
+                    if j == i:
+                        continue
+                    ties.append(0.0)
+                    for k in range(len(ties) - 1, 0, -1):
+                        ties[k] = later * ties[k] + same * ties[k - 1]
+                    ties[0] *= later
+                shares[i] += math.exp(-rate * t) * now * sum(p / (k + 1) for k, p in enumerate(ties))
+    if rate:
+        # Whenever a continuous clock wins, its identity is proportional to its rate.
+        remaining = max(0.0, 1.0 - sum(shares))
+        for i, r in enumerate(rates):
+            shares[i] += remaining * r / rate
+    return tuple(shares)
+
+
 def exit_share_text(pose_node):
     """'Unbind 25%, Commit 75%' when 2+ Wait wires race out of a Pose."""
     children = next_nodes(pose_node.id_data, pose_node)
     waits = [n for n in children if n.bl_idname == "PBNodeWait"]
     if len(waits) < 2:
         return ""
-    fixed = [w for w in waits if w.wait_mode == spec.WAIT_FIXED]
-    names = [_branch_name(w) for w in waits]
-    if fixed:
-        shortest = min(fixed, key=lambda w: w.wait_frames)
-        others = [w for w in waits if w.wait_mode == spec.WAIT_HALF_LIFE]
-        if not others:
-            return f"{names[waits.index(shortest)]} always wins"
-        # Probability each half-life wait fires before the fixed timer.
-        total = sum(LN2 / max(w.wait_frames, 1e-9) for w in others)
-        p_any = 1.0 - math.exp(-total * shortest.wait_frames)
-        parts = [f"{names[waits.index(w)]} {100.0 * p_any * (LN2 / max(w.wait_frames, 1e-9)) / total:.0f}%"
-                 for w in others]
-        parts.append(f"{names[waits.index(shortest)]} {100.0 * (1.0 - p_any):.0f}%")
-        return ", ".join(parts)
-    rates = [LN2 / max(w.wait_frames, 1e-9) for w in waits]
-    total = sum(rates)
+    shares = _wait_shares(tuple(
+        (w.wait_mode, w.wait_min_frames, w.wait_max_frames) if w.wait_mode == spec.WAIT_RANDOM
+        else (w.wait_mode, w.wait_frames, w.wait_frames) for w in waits))
     extra = " (+ encounters)" if any(n.bl_idname == "PBNodeProximity" for n in children) else ""
-    return ", ".join(f"{name} {100.0 * r / total:.0f}%" for name, r in zip(names, rates)) + extra
+    if not shares:
+        return "First timer wins" + extra
+    return ", ".join(f"{_branch_name(w)} {100.0 * p:.0f}%" for w, p in zip(waits, shares)) + extra
 
 
 def _cast_name(scene, uid):
@@ -1909,6 +2037,9 @@ def compile_brain_tree(scene, cast_item, cast_index_map, pose_index_map, docks_o
             kw["pose_uid"] = node.pose_uid
             kw["pose_index"] = _pose_index(pose_index_map, cast_item.uid, node.pose_uid)
             kw["blend_frames"] = int(node.blend_frames)
+            if node.color_uid != pose_colors.KEEP:
+                kw["color_uid"] = node.color_uid
+                kw["color_frames"] = pose_colors.duration_frames(scene, node)
             frame = node.parent
             if frame is not None and frame.bl_idname == "NodeFrame":
                 kw["sequence_group"] = frame.name
@@ -1916,7 +2047,11 @@ def compile_brain_tree(scene, cast_item, cast_index_map, pose_index_map, docks_o
         elif idn == "PBNodeWait":
             kw["outputs"] = tuple(out["NEXT"][:1])
             kw["wait_mode"] = node.wait_mode
-            kw["wait_frames"] = float(node.wait_frames)
+            if node.wait_mode == spec.WAIT_RANDOM:
+                kw["wait_min_frames"] = node.wait_min_frames
+                kw["wait_max_frames"] = node.wait_max_frames
+            else:
+                kw["wait_frames"] = float(node.wait_frames)
         elif idn == "PBNodeProximity":
             kw["outputs"] = (first(out["PASS"]), first(out["FAIL"]))
             pose = find_pose(scene, node.dock_pose_uid)
@@ -2042,10 +2177,16 @@ def validate_brain_tree(scene, cast_item):
                 problems.append(f"Pose node '{label}' uses a pose that was deleted")
             elif own and own not in pose_puppet_ids(pose):
                 problems.append(f"pose '{pose.name}' does not include {name}")
+            elif (node.color_uid not in {pose_colors.KEEP, pose_colors.CAPTURED}
+                  and not pose_colors.variant(pose, node.color_uid)):
+                problems.append(f"Choose a color again on '{label}' (saved color missing)")
         elif idn == "PBNodeWait":
             if ups and not any(u.bl_idname == "PBNodePose" for u in ups):
                 problems.append(f"Wait '{label}' must come straight after a Pose")
-            if node.wait_frames <= 0:
+            if node.wait_mode == spec.WAIT_RANDOM:
+                if not 1 <= node.wait_min_frames <= node.wait_max_frames:
+                    problems.append(f"Wait '{label}' needs a valid range starting at one frame or more")
+            elif node.wait_frames <= 0:
                 problems.append(f"Wait '{label}' has zero time")
             if not out["NEXT"]:
                 problems.append(f"Wait '{label}' leads nowhere")

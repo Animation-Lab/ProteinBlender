@@ -39,13 +39,14 @@ def _built_settings(scene, molecule):
     built = built_symmetry_settings(scene, molecule)
     return dict(
         count=built["count"], rise=built["rise"], twist=built["twist"],
-        axis=built["axis"], **symmetry_builder.lattice_settings(built))
+        axis=built["axis"], centre=built["centre"],
+        **symmetry_builder.lattice_settings(built))
 
 
 def _path_settings(settings):
     """The part of the lattice that decides how long its path is."""
     return {key: settings[key]
-            for key in ("count", "rise", "axis", "strands", "stagger")}
+            for key in ("count", "rise", "axis", "centre", "strands", "stagger")}
 
 
 def _refresh_ui(context):

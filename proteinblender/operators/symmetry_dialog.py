@@ -36,7 +36,13 @@ from bpy.props import BoolProperty, EnumProperty, IntProperty, StringProperty
 from bpy.types import Operator
 
 from ..core import assembly as assembly_core
-from ..core import bend_rig, symmetry_axes, symmetry_bend, symmetry_builder
+from ..core import (
+    bend_rig,
+    symmetry_axes,
+    symmetry_axis_handle,
+    symmetry_bend,
+    symmetry_builder,
+)
 from ..utils.scene_manager import ProteinBlenderScene, resolve_active_molecule_id
 from .assembly_operators import (
     apply_symmetry_settings,
@@ -493,6 +499,7 @@ class MOLECULE_PB_OT_symmetry_dialog(Operator):
         # the one thing a new build never inherits from the last one.
         context.scene.pb_symmetry_shrink_plus = 0
         context.scene.pb_symmetry_shrink_minus = 0
+        context.scene.pb_symmetry_centre = (0.0, 0.0, 0.0)
         if molecule is not None:
             stored = assembly_core.built_build_params(molecule)
             if stored:
@@ -593,6 +600,10 @@ class MOLECULE_PB_OT_symmetry_dialog(Operator):
         axis_row.label(text="Axis")
         axis_row.prop(scene, "pb_symmetry_axis", text="")
 
+        centre_row = col.row(align=True)
+        centre_row.label(text="Center")
+        centre_row.prop(scene, "pb_symmetry_centre", text="")
+
         if kind == "H":
             self._draw_ends(layout, scene)
 
@@ -684,6 +695,44 @@ class MOLECULE_PB_OT_symmetry_dialog(Operator):
             caution.label(text=f"Realizing {copies} copies may be slow",
                           icon='ERROR')
 
+        if symmetry_builder.built_symmetry_kind(molecule) is not None:
+            axis_actions = tools.row(align=True)
+            editing_axis = symmetry_axis_handle.has_axis_handle(molecule)
+            if editing_axis:
+                sel_op = axis_actions.operator(
+                    "molecule.select_symmetry_axis_handle",
+                    text="Select Axis", icon='ORIENTATION_GIMBAL')
+                sel_op.molecule_id = molecule.identifier
+                hide_op = axis_actions.operator(
+                    "molecule.toggle_symmetry_axis_handle",
+                    text="Hide Axis", icon='X')
+                hide_op.molecule_id = molecule.identifier
+            else:
+                move_op = axis_actions.operator(
+                    "molecule.toggle_symmetry_axis_handle",
+                    text="Move / Rotate Axis", icon='ORIENTATION_GIMBAL')
+                move_op.molecule_id = molecule.identifier
+
+            built = built_symmetry_settings(scene, molecule)
+            is_custom = symmetry_axis_handle.axes_differ(
+                built["axis"], built["centre"],
+                symmetry_axis_handle.DEFAULT_AXIS,
+                symmetry_axis_handle.DEFAULT_CENTRE)
+            reset_row = axis_actions.row(align=True)
+            reset_row.enabled = is_custom
+            reset_op = reset_row.operator(
+                "molecule.reset_symmetry_axis",
+                text="Reset" if editing_axis else "Reset Axis",
+                icon='LOOP_BACK')
+            reset_op.molecule_id = molecule.identifier
+
+            if editing_axis:
+                axis_hint = tools.row()
+                axis_hint.enabled = False
+                axis_hint.label(
+                    text="Press OK, then drag (G) or rotate (R) the axis handle",
+                    icon='INFO')
+
         # Folded away until asked for, so that opening the dialog to change a
         # count does not mean reading past a cutaway and a bend to reach OK.
         header, cut = tools.panel_prop(self, "show_cutaway")
@@ -755,7 +804,8 @@ class MOLECULE_PB_OT_symmetry_dialog(Operator):
         departure = symmetry_bend.bend_departure(
             molecule,
             count=built["count"], rise=built["rise"], twist=built["twist"],
-            axis=built["axis"], **symmetry_builder.lattice_settings(built))
+            axis=built["axis"], centre=built["centre"],
+            **symmetry_builder.lattice_settings(built))
 
         # The nodes cannot be reached through an open dialog.
         status = box.row()

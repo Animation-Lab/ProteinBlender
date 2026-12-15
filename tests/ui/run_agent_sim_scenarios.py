@@ -538,7 +538,8 @@ def s2_wire_cycle_for_auto_repair():
 
     n_w = tree.nodes.new('PBNodeWait')
     n_w.location = (280.0, 0.0)
-    n_w.wait_frames = 10.0
+    assert n_w.wait_mode == 'RANDOM' and (n_w.wait_min_frames, n_w.wait_max_frames) == (1, 40)
+    n_w.wait_max_frames = 10
     w_name = n_w.name
 
     n_b = tree.nodes.new('PBNodePose')
@@ -675,6 +676,111 @@ def s2_test_on_puppet_unwired_fail_and_restore():
         diff = matrix_max_diff(obj.matrix_world, before)
         assert diff < 1e-4, f'Test on Puppet STOP failed to restore {name} (max matrix diff={diff:.6f})'
     return f'Test on Puppet verified: unwired FAIL stayed at gate; PASS shifted {shift:.2f} BU; STOP restored exact transforms'
+
+
+def s2_colors_on_one_pose():
+    """Exercise the share-one-pose workflow in the actual Brain editor."""
+    from proteinblender.agent_sim import props
+    scene = bpy.context.scene
+    tree = props.cast_by_uid(scene, data['s1_adk_uid']).brain
+    idx = next(i for i, p in enumerate(scene.pose_library) if p.uid == data['s2_pose_a_uid'])
+    data['pose_index'] = idx
+    pose = scene.pose_library[idx]
+    start, end = [next(n for n in tree.nodes if n.label == f'Pose {x}') for x in ('A', 'B')]
+    end.pose_uid = start.pose_uid
+    start.label = end.label = ''
+    with area_override('NODE_EDITOR'):
+        for node, label, rgba in [(start, 'Inactive', (0.03, 0.3, 0.90, 1)),
+                                  (end, 'Active', (1, 0.12, 0.05, 1))]:
+            swatches = [dict(name=t.puppet_name, slot_id=t.slot_id, color=rgba, enabled=True)
+                        for t in pose.transforms if t.has_color and not t.is_controller]
+            assert swatches
+            assert bpy.ops.proteinblender.save_pose_color(
+                pose_index=idx, label=label, tree_name=tree.name, node_id=node.node_id,
+                members=swatches) == {'FINISHED'}
+            assert node.color_uid == pose.color_variants[-1].uid
+        end.color_transition = 'GRADUAL'
+        end.color_unit = 'SECONDS'
+        end.color_seconds = 0.5
+        pose.color_choice = end.color_uid
+        assert start.color_choice != end.color_choice
+    frame_brain_editor()
+    tag_all_areas()
+
+
+def s2_open_color_dialog():
+    capture('02a_pose_color_nodes.png')
+    idx = data['pose_index']
+    pose = bpy.context.scene.pose_library[idx]
+    with area_override('NODE_EDITOR'):
+        assert bpy.ops.proteinblender.save_pose_color(
+            'INVOKE_DEFAULT', pose_index=idx, color_uid=pose.color_uid) == {'RUNNING_MODAL'}
+
+
+def s2_open_key_dialog():
+    idx = data['pose_index']
+    assert len(bpy.context.scene.pose_library[idx].color_variants) == 2
+    with area_override('PROPERTIES'):
+        assert bpy.ops.proteinblender.keyframe_pose_color(
+            'INVOKE_DEFAULT', pose_index=idx, color_transition='GRADUAL',
+            color_frames=12) == {'RUNNING_MODAL'}
+
+
+def s2_reopen_color_key():
+    from proteinblender.operators.keyframe_operators import PROTEINBLENDER_OT_create_keyframe
+    idx = data['pose_index']
+    pose = bpy.context.scene.pose_library[idx]
+    with area_override('PROPERTIES'):
+        assert bpy.ops.proteinblender.keyframe_pose_color(
+            pose_index=idx, color_transition='GRADUAL', color_frames=12) == {'FINISHED'}
+        assert bpy.ops.proteinblender.create_keyframe('INVOKE_DEFAULT') == {'RUNNING_MODAL'}
+        op = PROTEINBLENDER_OT_create_keyframe._active_instance
+        item = next(i for i in op.puppet_items if i.puppet_id == data['s1_adk_pid'])
+        assert item.use_puppet and item.keyframe_color and not item.keyframe_pose
+        color = op.pose_color_items[item.puppet_id]
+        assert color.color_choice == f'{pose.uid}/{pose.color_uid}'
+        assert color.color_transition == 'GRADUAL' and color.color_frames == 12
+
+
+def s2_capture_cancel(filename):
+    capture(filename)
+    press_escape()
+
+
+def s2_edit_motion_after_color_change():
+    """Editing a location should leave the old fade intact after a palette edit."""
+    from proteinblender.operators.keyframe_operators import PROTEINBLENDER_OT_create_keyframe
+    scene = bpy.context.scene
+    pose = scene.pose_library[data['pose_index']]
+    swatch = pose.color_variants[-1].members[0]
+    data['saved_target'] = tuple(swatch.color)
+    data['color_frame'] = scene.frame_current
+    swatch.color = (0, 1, 0, 1)
+    with area_override('PROPERTIES'):
+        assert bpy.ops.proteinblender.create_keyframe('INVOKE_DEFAULT') == {'RUNNING_MODAL'}
+        op = PROTEINBLENDER_OT_create_keyframe._active_instance
+        item = next(i for i in op.puppet_items if i.puppet_id == data['s1_adk_pid'])
+        item.keyframe_location = True
+
+
+def s2_confirm_motion():
+    window = g['active_window']()
+    window.event_simulate(type='RET', value='PRESS')
+    window.event_simulate(type='RET', value='RELEASE')
+
+
+def s2_check_original_fade():
+    from proteinblender.core import pose_colors
+    from proteinblender.operators.keyframe_operators import get_keyframe_metadata
+    scene = bpy.context.scene
+    pose = scene.pose_library[data['pose_index']]
+    row = next(it for it in scene.outliner_items if it.item_id == data['s1_adk_pid'])
+    controller = bpy.data.objects[row.controller_object_name]
+    assert get_keyframe_metadata(controller, data['color_frame'])['location']
+    scene.frame_set(data['color_frame'] + 12)
+    _, obj, _ = next(pose_colors.targets(scene, pose, pose.color_uid))
+    actual = pose_colors.read_color(obj)
+    assert max(abs(a-b) for a, b in zip(actual, data['saved_target'])) < 1e-5, actual
 
 
 # ===========================================================================
@@ -1216,6 +1322,17 @@ g['steps'][:] = [
     ('S2: settle fix_tree timer 2', idle),
     ('S2: verify cycle auto-converted to PBNodeBackTo', s2_verify_cycle_converted_to_back_to),
     ('S2: Test on Puppet START/FAIL/PASS/STOP', s2_test_on_puppet_unwired_fail_and_restore),
+    ('S2: use one pose with two colors', s2_colors_on_one_pose),
+    ('S2: redraw color nodes', idle),
+    ('S2: open Edit Color', s2_open_color_dialog),
+    ('S2: cancel Edit Color', lambda: s2_capture_cancel('02b_edit_pose_color.png')),
+    ('S2: open Key Color', s2_open_key_dialog),
+    ('S2: cancel Key Color', lambda: s2_capture_cancel('02c_key_pose_color.png')),
+    ('S2: reopen a timed key in Create/Edit Keyframe', s2_reopen_color_key),
+    ('S2: cancel Create/Edit Keyframe', lambda: s2_capture_cancel('02d_edit_color_key.png')),
+    ('S2: edit motion after updating a color', s2_edit_motion_after_color_change),
+    ('S2: confirm the location key', s2_confirm_motion),
+    ('S2: verify original keyed colors', s2_check_original_fade),
     # S3: EcoRV Dock Edit banner, VIEW3D header, GPU overlay, DP2 Whole Protein, PREVIEW_WORST, CANCEL
     ('S3: load EcoRV example & open Brain Editor', s3_load_ecorv_and_open_brains),
     *wait_for('EcoRV Agent Brains ready', s1_is_agent_brains_ready, max_ticks=60),

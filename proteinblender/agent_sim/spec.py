@@ -26,6 +26,7 @@ NODE_RELEASE = "RELEASE"
 NODE_BACK_TO = "BACK_TO"
 
 WAIT_FIXED = "FIXED"
+WAIT_RANDOM = "RANDOM"
 WAIT_HALF_LIFE = "HALF_LIFE"
 
 SETTLE_AUTO = "AUTO"
@@ -121,7 +122,7 @@ class NodeSpec:
 
     # WAIT parameters
     wait_mode: str = WAIT_HALF_LIFE
-    wait_frames: float = 40.0         # frames (Fixed duration or Half-life)
+    wait_frames: float = 40.0         # Fixed duration or Exponential median
     wait_physical_ns: Optional[float] = None  # optional explicit physical clock override
 
     # PROXIMITY parameters
@@ -145,6 +146,14 @@ class NodeSpec:
 
     # BACK_TO parameters
     target_node_id: str = ""          # stable node_id of a POSE node
+
+    # Optional POSE appearance. Appended to keep positional specs compatible.
+    color_uid: str = ""               # empty = keep the current appearance
+    color_frames: int = 0             # independent of conformation blend time
+
+    # RANDOM waits sample once per visit, including both endpoints.
+    wait_min_frames: int = 1
+    wait_max_frames: int = 40
 
 
 @dataclass(frozen=True)
@@ -236,6 +245,15 @@ class EventRecord:
     consumed_agents: Tuple[int, ...] = ()
 
 
+@dataclass(frozen=True)
+class ColorChange:
+    """A committed pose entry. Negative frames carry fades across Skip Idle Wait."""
+    frame: int
+    pose_uid: str
+    color_uid: str
+    duration: int
+
+
 @dataclass
 class SimResult:
     """Deterministic output of ``engine.Simulation.run()``."""
@@ -258,3 +276,4 @@ class SimResult:
     # Funnel counts keyed by proximity/chance node_id:
     # {node_id: {"contacts": int, "oriented": int, "bound": int, "blocked": int, "failed_chance": int}}
     funnel: Dict[str, Dict[str, int]] = field(default_factory=dict)
+    color_changes: Dict[int, List[ColorChange]] = field(default_factory=dict)

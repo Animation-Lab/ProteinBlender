@@ -627,7 +627,12 @@ def _dict_to_rna(struct, data):
 
 def _serialize_pose(pose):
     data = _rna_to_dict(pose)
+    data.pop("color_choice", None)  # menu index is derived from color_uid
     data["__transforms__"] = [_rna_to_dict(t) for t in pose.transforms]
+    data["__colors__"] = [
+        (_rna_to_dict(v), [_rna_to_dict(m) for m in v.members])
+        for v in pose.color_variants
+    ]
     return data
 
 
@@ -637,6 +642,13 @@ def _deserialize_pose(pose, data):
     for tdata in data.get("__transforms__", ()):
         t = pose.transforms.add()
         _dict_to_rna(t, tdata)
+    if "__colors__" in data:
+        pose.color_variants.clear()
+        for settings, members in data["__colors__"]:
+            variant = pose.color_variants.add()
+            _dict_to_rna(variant, settings)
+            for member in members:
+                _dict_to_rna(variant.members.add(), member)
 
 
 def _pose_index(scene, uid):
@@ -2907,7 +2919,10 @@ def unregister():
         (bpy.app.handlers.depsgraph_update_post, _on_depsgraph_update_post),
     ):
         for h in list(handler_list):
-            if h == fn or getattr(h, "__name__", "") == fn.__name__:
+            # A reload can leave the old function installed. Other modules
+            # also have an _on_load_post, so match its owner as well.
+            if (getattr(h, "__module__", "") == fn.__module__
+                    and getattr(h, "__name__", "") == fn.__name__):
                 try:
                     handler_list.remove(h)
                 except ValueError:

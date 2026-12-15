@@ -86,11 +86,22 @@ The **Pose** option works with your saved poses:
 
 ### Color
 
-Animate color changes:
+To time a color change without moving the puppet, use **Key Color** on a [pose card](poses.html#saving-named-colors).
 
-1. At keyframe 1: Set the color from the item's pencil button, check Color, create keyframe
-2. At keyframe 60: Set different color, check Color, create keyframe
-3. Domain smoothly transitions between colors
+1. At frame 1, choose **Inactive** on the card and use **Key Color** with **Instant**.
+2. At frame 30, choose **Active** and use **Key Color** with **Gradual** and **12 Frames**.
+3. Scrub the timeline. The color holds until frame 30, reaches the midpoint at frame 36 and finishes at frame 42.
+
+**Instant** switches on the chosen frame. **Gradual** starts there and fades linearly.
+**Seconds** uses the scene's playback rate, rounded to the nearest whole frame with a minimum of one frame.
+At 24 fps, **0.5 Seconds** takes 12 frames.
+
+To combine a color change with motion, open **Create/Edit Keyframe**, select your puppet, check **Color** and choose a pose and label from the menu under its row.
+The pose and transform checkboxes still control movement independently.
+Choose **Current colors** to key the colors you set in the outliner with Blender's usual interpolation.
+
+Edit or delete a timed change at its starting frame in the Animation panel. ProteinBlender manages the supporting keys for the fade or hold.
+Each change stores a copy of the colors. If you later edit or delete a label, **Create/Edit Keyframe** shows **Keyed colors** so you can adjust motion or timing while keeping the original colors. To use an updated swatch, select its label again at the starting frame.
 
 ## Advanced Animation Workflows
 
@@ -273,9 +284,10 @@ Once you're happy with the animation:
 
 ### Color Doesn't Animate
 
-- Color keyframes affect geometry node inputs
-- Make sure Color option is checked when keyframing
-- Verify domain has material
+- Check the result in **Material Preview** or **Rendered** shading.
+- **Gradual** starts at the previous color. Scrub forward by the specified duration to see the target color.
+- In **Create/Edit Keyframe**, check **Color** and select the intended label. On a pose card, **Key Color** does this directly.
+- If a simulation is hiding the puppet, clear its bake to see the original puppet's timeline keys. For a simulated copy, choose a color on its [Brain node](poses.html#changing-color-in-a-brain) and run **Simulate** again.
 
 ## Next Steps
 

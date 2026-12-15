@@ -1832,10 +1832,8 @@ def keyframe(obj, frame, *, visibility=False, color=False, size=False) -> int:
         obj.keyframe_insert("hide_render", frame=frame)
         keyed += 1
     if color:
-        sockets = color_sockets(obj)
-        for socket in sockets:
-            socket.keyframe_insert("default_value", frame=frame)
-        keyed += bool(sockets)
+        from ..utils.animation import keyframe_color_properties
+        keyed += keyframe_color_properties(obj, frame)
     if size:
         socket = _size_socket(obj)
         if socket is not None:
@@ -1851,11 +1849,16 @@ def delete_keyframes(obj, frame, *, visibility=True, color=True, size=True) -> N
         targets += [(obj, "hide_viewport"), (obj, "hide_render")]
     tree = _tree(obj)
     if color and tree is not None:
+        # The active inputs may carry a pose fade. Its generated endpoints
+        # belong to the starting key, even on a frame with other channels.
+        from ..utils.animation import remove_color_keyframes
+        remove_color_keyframes(obj, frame)
+        # Also clear old keys left behind by a change of coloring mode.
         node = tree.nodes.get(COLOR_NODE)
-        if node is not None and "Carbon" in node.inputs:
+        if not by_element(obj) and node is not None and "Carbon" in node.inputs:
             targets.append((node.inputs["Carbon"], "default_value"))
         solid = _solid_node(tree)
-        if solid is not None:
+        if by_element(obj) and solid is not None:
             targets += [(solid.inputs[c], "default_value") for c in ("Red", "Green", "Blue")]
     if size:
         socket = _size_socket(obj)
@@ -1881,7 +1884,7 @@ def keyed_frames(obj) -> set:
             if owner != obj and "PB Group" not in fcurve.data_path:
                 continue
             frames.update(int(round(k.co[0])) for k in fcurve.keyframe_points
-                          if k.type != 'JITTER')
+                          if k.type not in {'JITTER', 'GENERATED'})
     return frames
 
 

@@ -275,6 +275,11 @@ def get_object_style(obj):
     return None
 
 
+# An optional animated layer over the domain's RGB controls keeps the
+# original element colors visible until the first pose color change.
+POSE_ELEMENTS = "PB Pose Elements"
+
+
 def color_sockets(obj):
     """The sockets holding a domain's color, on whichever node drives it.
 
@@ -304,6 +309,8 @@ def color_sockets(obj):
     if driver is None:
         return None
 
+    if driver.name == POSE_ELEMENTS:
+        driver = tree.nodes["Custom Combine Color"]
     if driver.name == "Custom Combine Color":
         return [driver.inputs[channel]
                 for channel in ("Red", "Green", "Blue")
@@ -407,7 +414,7 @@ def get_object_color(obj):
     return default_color
 
 
-def apply_color_to_object(obj, color, *, sync_morphsets=True):
+def apply_color_to_object(obj, color, *, sync_morphsets=True, select=True):
     """Apply color to a molecular object through its geometry nodes and set material transparency"""
     # Apply transparency to the Style node's Material input
     if len(color) >= 4:
@@ -498,8 +505,13 @@ def apply_color_to_object(obj, color, *, sync_morphsets=True):
         for link in links_to_remove:
             node_tree.links.remove(link)
         
-        # Create new connection
-        node_tree.links.new(combine_color_node.outputs["Color"], color_input)
+        # A hand-picked color overrides the element layer at this frame.
+        elements = node_tree.nodes.get(POSE_ELEMENTS)
+        if elements:
+            elements.inputs[0].default_value = 0
+            node_tree.links.new(elements.outputs[2], color_input)
+        else:
+            node_tree.links.new(combine_color_node.outputs["Color"], color_input)
     
     # Ensure atoms/geometry is still connected
     if atoms_input and current_atoms_connection:
@@ -518,8 +530,8 @@ def apply_color_to_object(obj, color, *, sync_morphsets=True):
     if hasattr(obj.data, 'update_tag'):
         obj.data.update_tag()
     
-    # Ensure object stays selected
-    obj.select_set(True)
+    if select:
+        obj.select_set(True)
     if sync_morphsets and obj.get('pb_morphset_owner'):
         from .morphsets import sync_color
         sync_color(bpy.context.scene, obj, color)
