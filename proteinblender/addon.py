@@ -211,6 +211,11 @@ def register() -> None:
     from .operators import symmetry_bend_operators
     symmetry_bend_operators.register_handlers()
 
+    # Register the handlers that keep a generated symmetry following its
+    # draggable/rotatable symmetry axis handle.
+    from .operators import symmetry_axis_operators
+    symmetry_axis_operators.register_handlers()
+
     # A filament's keyed numbers, and the handler that plays them back.
     from .core import filament_animation
     filament_animation.register()
@@ -313,6 +318,13 @@ def unregister() -> None:
         symmetry_bend_operators.unregister_handlers()
     except Exception as e:
         logger.debug(f"Failed to unregister filament bend handler: {e}")
+
+    # Unregister the symmetry axis handle follow handlers
+    try:
+        from .operators import symmetry_axis_operators
+        symmetry_axis_operators.unregister_handlers()
+    except Exception as e:
+        logger.debug(f"Failed to unregister symmetry axis handlers: {e}")
 
     # Remove the File > Import entry
     try:

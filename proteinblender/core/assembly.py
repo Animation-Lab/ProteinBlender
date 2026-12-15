@@ -616,11 +616,20 @@ def point_clouds_of(molecule):
     return found
 
 
-def _cloud_pivot(mesh):
-    attribute = mesh.attributes.get("pivot")
-    if attribute is None or not len(attribute.data):
-        return (0.0, 0.0, 0.0)
-    return tuple(attribute.data[0].vector)
+def _object_pivot(obj) -> np.ndarray:
+    """``obj``'s pivot in canonical mesh space, or zero when it has none.
+
+    Read off the object's modifier rather than off the point cloud's ``pivot``
+    attribute: a filament shrunk away to zero copies empties its point cloud,
+    so the cloud has no vertex left to recover the pivot from when copies
+    return.
+    """
+    from . import domain_space
+
+    try:
+        return np.array(domain_space.get_pivot(obj), dtype=float)
+    except Exception:
+        return np.zeros(3)
 
 
 def update_operator_points(molecule, operators, sites=None) -> bool:
@@ -667,7 +676,7 @@ def update_operator_points(molecule, operators, sites=None) -> bool:
 
     numbered = list(sites) if sites is not None else list(range(len(operators)))
     for obj, mesh in meshes:
-        _write_points(mesh, operators, _cloud_pivot(mesh), sites,
+        _write_points(mesh, operators, _object_pivot(obj), sites,
                       _tints(molecule, obj, numbered), _hidden(molecule, obj, numbered),
                       _styles(molecule, obj, numbered))
     return True
@@ -892,12 +901,7 @@ def _build_points_object(obj, molecule, assembly_id, operators, sites=None):
     Miss that term and every copy is offset by the pivot, which for a domain
     is nowhere near the origin.
     """
-    from . import domain_space
-
-    try:
-        pivot = np.array(domain_space.get_pivot(obj), dtype=float)
-    except Exception:
-        pivot = np.zeros(3)
+    pivot = _object_pivot(obj)
 
     name = f".pb_assembly_{molecule.identifier}_{assembly_id}_{obj.name}"
 

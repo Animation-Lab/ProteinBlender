@@ -544,12 +544,13 @@ def _retire_what_followed_the_assembly(context, molecule, result) -> None:
     assembly that is now gone. The colors and hiding live on in the realized
     copies; the realized proteins were copied from this one, so they are
     cleared too."""
-    from ..core import subunit_colors, symmetry_axes, symmetry_bend
+    from ..core import subunit_colors, symmetry_axes, symmetry_axis_handle, symmetry_bend
     from ..utils.scene_manager import ProteinBlenderScene, build_outliner_hierarchy
 
     if symmetry_bend.has_bend(molecule):
         symmetry_bend.remove_bend(molecule)
     symmetry_axes.clear_symmetry_axes(molecule)
+    symmetry_axis_handle.remove_axis_handle(molecule)
     molecules = ProteinBlenderScene.get_instance().molecules
     for done in [molecule, *(molecules.get(uid) for uid in result.proteins)]:
         if done is not None:

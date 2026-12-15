@@ -170,16 +170,17 @@ def filament_length(count: int, rise: float, strands: int = 1,
     return span * WORLD_SCALE
 
 
-def _axis_origin(owner):
+def _axis_origin(owner, centre=(0.0, 0.0, 0.0)):
     """Where the filament's axis passes, in the bend curve's own space.
 
     Not the owner's origin. The operators turn copies about a line through
-    the origin of the structure's own coordinates, and a molecule is drawn
-    about its pivot instead: the atom at ``co`` appears at ``co - pivot`` in
-    the owner's space (``core.domain_space``), so the axis appears at
-    ``-pivot``. The pivot sits in the middle of the subunit, which for a
-    microtubule is out in the wall of the tube - a path started there runs
-    along one protofilament while the tube bends about a line 112 A away.
+    ``centre`` (defaulting to the origin) of the structure's own coordinates,
+    and a molecule is drawn about its pivot instead: the atom at ``co`` appears
+    at ``co - pivot`` in the owner's space (``core.domain_space``), so the axis
+    appears at ``centre * WORLD_SCALE - pivot``. The pivot sits in the middle
+    of the subunit, which for a microtubule is out in the wall of the tube - a
+    path started there runs along one protofilament while the tube bends about
+    a line 112 A away.
 
     The curve copies the owner's location and rotation but not its scale, so
     the scale is applied here.
@@ -189,12 +190,13 @@ def _axis_origin(owner):
     from . import domain_space
 
     pivot = domain_space.get_pivot(owner)
-    return Vector(-p * s for p, s in zip(pivot, owner.scale))
+    return Vector((float(c) * WORLD_SCALE - p) * s
+                  for c, p, s in zip(centre, pivot, owner.scale))
 
 
 def add_bend(molecule, count: int, rise: float, axis=(0.0, 0.0, 1.0),
              n_points: int = bend_rig.RES_DEFAULT, strands: int = 1,
-             stagger: float = 0.0):
+             stagger: float = 0.0, centre=(0.0, 0.0, 0.0)):
     """Build the curve and its control nodes along the filament's own axis.
 
     The curve starts where the axis does (:func:`_axis_origin`) and runs the
@@ -217,7 +219,7 @@ def add_bend(molecule, count: int, rise: float, axis=(0.0, 0.0, 1.0),
     curve_obj = bend_rig.create_curve(
         SPEC, owner, f"{owner.name}{CURVE_SUFFIX}",
         bend_rig.straight_points(length, n=n_points, direction=axis,
-                                 origin=_axis_origin(owner)))
+                                 origin=_axis_origin(owner, centre)))
     bend_rig.create_nodes(SPEC, owner, curve_obj, n_points)
     _scale_node_handles(molecule, length)
     return curve_obj
@@ -499,6 +501,7 @@ def filament_copies(molecule, settings: dict, depsgraph=None):
         rise=float(settings.get("rise", 0.0)),
         twist=float(settings.get("twist", 0.0)),
         axis=tuple(settings.get("axis", (0.0, 0.0, 1.0))),
+        centre=tuple(settings.get("centre", (0.0, 0.0, 0.0))),
         **lattice)
     sites = symmetry_builder.kept_sites(
         count, lattice["strands"], **symmetry_builder.shrink_settings(settings))
@@ -509,7 +512,8 @@ def filament_copies(molecule, settings: dict, depsgraph=None):
 def bend_departure(molecule, count: int, rise: float, twist: float,
                    axis=(0.0, 0.0, 1.0), strands: int = 1,
                    stagger: float = 0.0,
-                   strand_twist: Optional[float] = None) -> float:
+                   strand_twist: Optional[float] = None,
+                   centre=(0.0, 0.0, 0.0)) -> float:
     """How far the bent filament's last subunit sits from where straight put it.
 
     In Angstrom. Used to tell "there is a bend rig" apart from "the rig is
@@ -520,8 +524,10 @@ def bend_departure(molecule, count: int, rise: float, twist: float,
     if not has_bend(molecule):
         return 0.0
     lattice = dict(strands=strands, stagger=stagger, strand_twist=strand_twist)
-    bent = bent_helical_operators(molecule, count, rise, twist, axis, **lattice)
-    straight = symmetry_builder.helical(count, rise, twist, axis, **lattice)
+    bent = bent_helical_operators(molecule, count, rise, twist, axis,
+                                  centre=centre, **lattice)
+    straight = symmetry_builder.helical(count, rise, twist, axis,
+                                        centre=centre, **lattice)
     if not bent or not straight:
         return 0.0
     return float(np.linalg.norm(bent[-1][1] - straight[-1][1]))

@@ -67,6 +67,12 @@ from .symmetry_bend_operators import (
     MOLECULE_PB_OT_remove_filament_bend,
     CLASSES as SYMMETRY_BEND_CLASSES,
 )
+from .symmetry_axis_operators import (
+    MOLECULE_PB_OT_toggle_symmetry_axis_handle,
+    MOLECULE_PB_OT_select_symmetry_axis_handle,
+    MOLECULE_PB_OT_reset_symmetry_axis,
+    CLASSES as SYMMETRY_AXIS_CLASSES,
+)
 from .symmetry_dialog import (
     MOLECULE_PB_OT_symmetry_dialog,
     CLASSES as SYMMETRY_DIALOG_CLASSES,
@@ -172,6 +178,7 @@ CLASSES = (
     # Deposited biological assemblies
     *ASSEMBLY_CLASSES,
     *SYMMETRY_BEND_CLASSES,
+    *SYMMETRY_AXIS_CLASSES,
     # The Symmetry Builder dialog and its in-dialog Apply
     *SYMMETRY_DIALOG_CLASSES,
     # The Filament builder: actin and microtubules, by length

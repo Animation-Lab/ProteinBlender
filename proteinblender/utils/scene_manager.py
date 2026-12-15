@@ -675,7 +675,7 @@ def _symmetry_source(molecule):
 def _follow_symmetry_source(molecule, built) -> None:
     """After a deletion, clear the symmetry built on what was deleted."""
     from ..core import assembly as assembly_core
-    from ..core import symmetry_axes, symmetry_bend
+    from ..core import symmetry_axes, symmetry_axis_handle, symmetry_bend
 
     if built is None:
         return
@@ -684,10 +684,13 @@ def _follow_symmetry_source(molecule, built) -> None:
     if not left:
         assembly_core.clear_assembly(molecule)
         symmetry_axes.clear_symmetry_axes(molecule)
+        symmetry_axis_handle.remove_axis_handle(molecule)
         symmetry_bend.remove_bend(molecule)
     elif source in members and source not in left:
         # A chain copy's row goes by its first domain's id.
-        assembly_core.record_build_params(molecule, {**params, "source_item_id": left[0]})
+        updated = {**params, "source_item_id": left[0]}
+        assembly_core.record_build_params(molecule, updated)
+        symmetry_axis_handle.sync_axis_handle(molecule, updated)
 
 
 def delete_domains(context, molecule_id, domain_ids, reason="domain deleted") -> bool:
@@ -767,11 +770,12 @@ def delete_molecule_cascade(context, molecule_id) -> bool:
     # would otherwise be left floating in the scene with nothing to bend.
     try:
         from ..core import assembly as assembly_core
-        from ..core import symmetry_axes, symmetry_bend
+        from ..core import symmetry_axes, symmetry_axis_handle, symmetry_bend
         molecule = scene_manager.molecules.get(molecule_id)
         if molecule is not None:
             assembly_core.clear_assembly(molecule)
             symmetry_axes.clear_symmetry_axes(molecule)
+            symmetry_axis_handle.remove_axis_handle(molecule)
             symmetry_bend.remove_bend(molecule)
     except Exception:
         logger.exception("could not clear the assembly of %s", molecule_id)

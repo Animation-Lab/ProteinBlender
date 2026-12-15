@@ -172,13 +172,47 @@ def _drawn(molecule):
 
 def test_both_ends_shrinking_meet_in_the_middle():
     molecule = _build("ACTIN", 27.5)
+    before = _centres(molecule, "A")
     _edit(molecule, shrink_plus=4, shrink_minus=5)
     assert _drawn(molecule) == 1
     _edit(molecule, shrink_plus=5, shrink_minus=5)
     assert _drawn(molecule) == 0
-    # And back: nothing was lost on the way.
+    # And back: nothing was lost on the way, including subunit placement.
     _edit(molecule, shrink_plus=0, shrink_minus=0)
     assert _drawn(molecule) == 10
+    after = _centres(molecule, "A")
+    assert len(after) == len(before)
+    _matched(after, before)
+
+
+def test_shrinking_a_microtubule_all_the_way_and_restoring_keeps_its_tube_radius():
+    """Shrinking to zero copies empties the point cloud; restoring must keep the pivot."""
+    chains = _tubulin_chains()
+    molecule = _build("MICROTUBULE", 25.0)
+    before = _centres(molecule, chains["alpha"])
+    assert len(before) == 39
+
+    # Shrink past max from the plus end so zero copies remain, then restore.
+    _edit(molecule, shrink_plus=6)
+    assert _drawn(molecule) == 0
+
+    _edit(molecule, shrink_plus=1)
+    partial = _centres(molecule, chains["alpha"])
+    assert len(partial) == 26
+    _matched(partial, before)
+
+    _edit(molecule, shrink_plus=0)
+    restored = _centres(molecule, chains["alpha"])
+    assert len(restored) == 39
+    _matched(restored, before)
+
+    # Same round-trip from the minus end.
+    _edit(molecule, shrink_minus=3)
+    assert _drawn(molecule) == 0
+    _edit(molecule, shrink_minus=0)
+    restored_minus = _centres(molecule, chains["alpha"])
+    assert len(restored_minus) == 39
+    _matched(restored_minus, before)
 
 
 def test_shrinking_leaves_the_bend_path_alone():
@@ -222,6 +256,28 @@ def test_a_keyed_shrink_plays_back_as_a_shrinking_filament():
     assert _drawn(molecule) == 2
     scene.frame_set(1)
     assert _drawn(molecule) == 10
+
+
+def test_a_keyed_microtubule_shrink_through_zero_restores_its_tube_radius():
+    """Playback through a frame with zero copies must not collapse the tube on return."""
+    scene = bpy.context.scene
+    chains = _tubulin_chains()
+    molecule = _build("MICROTUBULE", 25.0)
+    before = _centres(molecule, chains["alpha"])
+    assert len(before) == 39
+
+    scene.frame_set(1)
+    assert _key(molecule, 1) == {'FINISHED'}
+    scene.frame_set(11)
+    _edit(molecule, shrink_plus=3)
+    assert _key(molecule, 11) == {'FINISHED'}
+
+    scene.frame_set(11)
+    assert _drawn(molecule) == 0
+    scene.frame_set(1)
+    restored = _centres(molecule, chains["alpha"])
+    assert len(restored) == 39
+    _matched(restored, before)
 
 
 def test_a_shrunk_filament_realizes_only_what_is_left():

@@ -484,6 +484,12 @@ def register():
         default=(0.0, 0.0, 1.0), size=3, subtype="XYZ",
         update=_symmetry_setting_changed,
     )
+    bpy.types.Scene.pb_symmetry_centre = FloatVectorProperty(
+        name="Center",
+        description="Point in Angstrom that the symmetry axis passes through",
+        default=(0.0, 0.0, 0.0), size=3, subtype="XYZ",
+        update=_symmetry_setting_changed,
+    )
     bpy.types.Scene.pb_subunit_color = FloatVectorProperty(
         name="Subunit Color",
         description=("The color of the selected subunits. Change it to paint "
@@ -553,7 +559,7 @@ def unregister():
         del bpy.types.Scene.pb_outliner_menu_index
     
     # Safe unregistration with try/except blocks
-    for name in ("pb_cutaway_offset", "pb_cutaway_normal", "pb_bend_nodes", "pb_symmetry_axis", "pb_symmetry_twist", "pb_symmetry_rise",
+    for name in ("pb_cutaway_offset", "pb_cutaway_normal", "pb_bend_nodes", "pb_symmetry_centre", "pb_symmetry_axis", "pb_symmetry_twist", "pb_symmetry_rise",
                  "pb_symmetry_strand_twist", "pb_symmetry_stagger", "pb_symmetry_strands", "pb_symmetry_length",
                  "pb_symmetry_shrink_plus", "pb_symmetry_shrink_minus",
                  "pb_subunit_color", "pb_subunit_strength", "pb_subunit_hide", "pb_subunit_style",

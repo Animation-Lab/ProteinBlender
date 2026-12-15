@@ -27,6 +27,9 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+#: MolecularNodes stores structures at 1/100 scale (1 Angstrom = 0.01 BU).
+WORLD_SCALE = 0.01
+
 #: Prefix for every axis object, so they can be found and removed again.
 AXIS_PREFIX = ".pb_symmetry_axis_"
 
@@ -164,7 +167,26 @@ def clear_symmetry_axes(molecule) -> int:
     return removed
 
 
-def show_symmetry_axes(molecule, operators, centre=(0.0, 0.0, 0.0)) -> List[bpy.types.Object]:
+def _world_axis_frame(molecule, centre=(0.0, 0.0, 0.0), reference=None):
+    """Map canonical PDB ``centre`` (Angstrom) and orientation into world space."""
+    from mathutils import Quaternion, Vector
+
+    ref = reference if reference is not None else getattr(molecule, "object", None)
+    point = Vector(tuple(float(v) * WORLD_SCALE for v in centre))
+    if ref is None:
+        return point, Quaternion()
+
+    from . import domain_space
+    try:
+        world_point = domain_space.local_to_world(ref, point)
+        world_rot = ref.matrix_world.to_quaternion()
+    except Exception:
+        return point, Quaternion()
+    return world_point, world_rot
+
+
+def show_symmetry_axes(molecule, operators, centre=(0.0, 0.0, 0.0),
+                       reference=None) -> List[bpy.types.Object]:
     """Build one object per symmetry axis. Replaces any already present."""
     from mathutils import Vector
 
@@ -177,6 +199,7 @@ def show_symmetry_axes(molecule, operators, centre=(0.0, 0.0, 0.0)) -> List[bpy.
     length = _structure_extent(molecule)
     radius = max(length * 0.004, 0.002)
     collection = _collection_for(molecule)
+    world_centre, world_rot = _world_axis_frame(molecule, centre, reference)
 
     created = []
     for index, axis in enumerate(axes):
@@ -184,17 +207,53 @@ def show_symmetry_axes(molecule, operators, centre=(0.0, 0.0, 0.0)) -> List[bpy.
         mesh = _cylinder_mesh(name, length, radius)
         obj = bpy.data.objects.new(name, mesh)
 
-        # The cylinder is built along Z, so rotate Z onto the axis.
-        obj.rotation_mode = "QUATERNION"
-        obj.rotation_quaternion = Vector((0.0, 0.0, 1.0)).rotation_difference(
+        # The cylinder is built along Z, so rotate Z onto the axis in the
+        # reference object's world frame.
+        local_rot = Vector((0.0, 0.0, 1.0)).rotation_difference(
             Vector(axis.direction))
-        obj.location = Vector(centre)
+        obj.rotation_mode = "QUATERNION"
+        obj.rotation_quaternion = world_rot @ local_rot
+        obj.location = world_centre
         obj["pb_symmetry_fold"] = axis.fold
 
         collection.objects.link(obj)
         created.append(obj)
 
     return created
+
+
+def update_shown_axes_transforms(molecule, operators, centre=(0.0, 0.0, 0.0),
+                                 reference=None) -> bool:
+    """Move already-shown axis objects in place (safe inside depsgraph callbacks)."""
+    from mathutils import Vector
+
+    existing = symmetry_axis_objects(molecule)
+    if not existing:
+        return False
+    axes = axes_of(operators)
+    if not axes:
+        return False
+
+    world_centre, world_rot = _world_axis_frame(molecule, centre, reference)
+    by_name = {obj.name: obj for obj in existing}
+    matched = []
+    for index, axis in enumerate(axes):
+        name = f"{AXIS_PREFIX}{molecule.identifier}_{axis.label}_{index}"
+        obj = by_name.get(name)
+        if obj is not None:
+            matched.append((obj, axis))
+    if len(matched) != len(axes):
+        if len(existing) != len(axes):
+            return False
+        matched = list(zip(sorted(existing, key=lambda o: o.name), axes))
+
+    for obj, axis in matched:
+        local_rot = Vector((0.0, 0.0, 1.0)).rotation_difference(
+            Vector(axis.direction))
+        obj.rotation_mode = "QUATERNION"
+        obj.rotation_quaternion = world_rot @ local_rot
+        obj.location = world_centre
+    return True
 
 
 def _collection_for(molecule):
