@@ -1,38 +1,38 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2026-12-17T05:43:14+00:00",
+  "generated_at": "2026-12-18T05:11:05+00:00",
   "summary": {
-    "views": 74,
-    "visitors": 19,
-    "clones": 654,
-    "cloners": 206
+    "views": 72,
+    "visitors": 20,
+    "clones": 666,
+    "cloners": 214
   },
   "all_time": {
-    "views": 1505,
-    "visitors": 744,
-    "clones": 7193,
-    "cloners": 2949,
-    "days_tracked": 274
+    "views": 1506,
+    "visitors": 745,
+    "clones": 7290,
+    "cloners": 2988,
+    "days_tracked": 275
   },
   "current_day": {
+    "date": "2026-12-16",
+    "views": 1,
+    "visitors": 1,
+    "clones": 97,
+    "cloners": 39
+  },
+  "previous_day": {
     "date": "2026-12-15",
     "views": 2,
     "visitors": 1,
     "clones": 47,
     "cloners": 24
   },
-  "previous_day": {
-    "date": "2026-12-14",
-    "views": 34,
-    "visitors": 1,
-    "clones": 101,
-    "cloners": 26
-  },
   "delta_since_previous_day": {
-    "views": -32,
+    "views": -1,
     "visitors": 0,
-    "clones": -54,
-    "cloners": -2
+    "clones": 50,
+    "cloners": 15
   },
   "referrers": [
     {
@@ -60,7 +60,7 @@
     {
       "path": "/Animation-Lab/ProteinBlender/releases",
       "title": "/releases",
-      "count": 16,
+      "count": 15,
       "uniques": 4
     },
     {
@@ -88,12 +88,6 @@
       "uniques": 1
     },
     {
-      "path": "/Animation-Lab/ProteinBlender/releases/tag/1.1.0",
-      "title": "/releases/tag/1.1.0",
-      "count": 2,
-      "uniques": 2
-    },
-    {
       "path": "/Animation-Lab/ProteinBlender/blob/main/docs/installation.md",
       "title": "/blob/main/docs/installation.md",
       "count": 2,
@@ -115,6 +109,12 @@
       "path": "/Animation-Lab/ProteinBlender/edit/main/docs/index.md",
       "title": "/edit/main/docs/index.md",
       "count": 2,
+      "uniques": 1
+    },
+    {
+      "path": "/Animation-Lab/ProteinBlender/blame/main/docs/index.md",
+      "title": "/blame/main/docs/index.md",
+      "count": 1,
       "uniques": 1
     }
   ]
