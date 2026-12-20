@@ -1,38 +1,38 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2026-12-19T05:00:23+00:00",
+  "generated_at": "2026-12-20T04:51:15+00:00",
   "summary": {
-    "views": 62,
+    "views": 55,
     "visitors": 15,
-    "clones": 648,
-    "cloners": 209
+    "clones": 563,
+    "cloners": 202
   },
   "all_time": {
-    "views": 1510,
-    "visitors": 746,
-    "clones": 7315,
-    "cloners": 2999,
-    "days_tracked": 276
+    "views": 1511,
+    "visitors": 747,
+    "clones": 7332,
+    "cloners": 3006,
+    "days_tracked": 277
   },
   "current_day": {
+    "date": "2026-12-18",
+    "views": 1,
+    "visitors": 1,
+    "clones": 17,
+    "cloners": 7
+  },
+  "previous_day": {
     "date": "2026-12-17",
     "views": 4,
     "visitors": 1,
     "clones": 25,
     "cloners": 11
   },
-  "previous_day": {
-    "date": "2026-12-16",
-    "views": 1,
-    "visitors": 1,
-    "clones": 97,
-    "cloners": 39
-  },
   "delta_since_previous_day": {
-    "views": 3,
+    "views": -3,
     "visitors": 0,
-    "clones": -72,
-    "cloners": -28
+    "clones": -8,
+    "cloners": -4
   },
   "referrers": [
     {
@@ -42,11 +42,6 @@
     },
     {
       "referrer": "Google",
-      "count": 1,
-      "uniques": 1
-    },
-    {
-      "referrer": "cea.talkspirit.com",
       "count": 1,
       "uniques": 1
     }
@@ -61,8 +56,8 @@
     {
       "path": "/Animation-Lab/ProteinBlender/releases",
       "title": "/releases",
-      "count": 12,
-      "uniques": 2
+      "count": 6,
+      "uniques": 3
     },
     {
       "path": "/Animation-Lab/ProteinBlender/blob/main/docs/index.md",
