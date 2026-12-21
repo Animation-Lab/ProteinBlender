@@ -1,38 +1,38 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2026-12-20T04:51:15+00:00",
+  "generated_at": "2026-12-21T05:26:11+00:00",
   "summary": {
-    "views": 55,
+    "views": 52,
     "visitors": 15,
-    "clones": 563,
-    "cloners": 202
+    "clones": 555,
+    "cloners": 200
   },
   "all_time": {
-    "views": 1511,
-    "visitors": 747,
-    "clones": 7332,
-    "cloners": 3006,
-    "days_tracked": 277
+    "views": 1513,
+    "visitors": 749,
+    "clones": 7356,
+    "cloners": 3016,
+    "days_tracked": 278
   },
   "current_day": {
+    "date": "2026-12-19",
+    "views": 2,
+    "visitors": 2,
+    "clones": 24,
+    "cloners": 10
+  },
+  "previous_day": {
     "date": "2026-12-18",
     "views": 1,
     "visitors": 1,
     "clones": 17,
     "cloners": 7
   },
-  "previous_day": {
-    "date": "2026-12-17",
-    "views": 4,
-    "visitors": 1,
-    "clones": 25,
-    "cloners": 11
-  },
   "delta_since_previous_day": {
-    "views": -3,
-    "visitors": 0,
-    "clones": -8,
-    "cloners": -4
+    "views": 1,
+    "visitors": 1,
+    "clones": 7,
+    "cloners": 3
   },
   "referrers": [
     {
@@ -44,20 +44,19 @@
       "referrer": "Google",
       "count": 1,
       "uniques": 1
+    },
+    {
+      "referrer": "github.com",
+      "count": 1,
+      "uniques": 1
     }
   ],
   "popular_paths": [
     {
       "path": "/Animation-Lab/ProteinBlender",
       "title": "Overview",
-      "count": 15,
-      "uniques": 10
-    },
-    {
-      "path": "/Animation-Lab/ProteinBlender/releases",
-      "title": "/releases",
-      "count": 6,
-      "uniques": 3
+      "count": 17,
+      "uniques": 12
     },
     {
       "path": "/Animation-Lab/ProteinBlender/blob/main/docs/index.md",
@@ -70,6 +69,12 @@
       "title": "/blob/main/docs/poses.md",
       "count": 4,
       "uniques": 1
+    },
+    {
+      "path": "/Animation-Lab/ProteinBlender/releases",
+      "title": "/releases",
+      "count": 3,
+      "uniques": 3
     },
     {
       "path": "/Animation-Lab/ProteinBlender/blob/main/docs/puppets.md",
