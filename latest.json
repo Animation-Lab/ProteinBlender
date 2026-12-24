@@ -1,44 +1,44 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2026-12-23T05:52:49+00:00",
+  "generated_at": "2026-12-24T05:56:39+00:00",
   "summary": {
-    "views": 58,
-    "visitors": 19,
+    "views": 59,
+    "visitors": 20,
     "clones": 546,
-    "cloners": 196
+    "cloners": 197
   },
   "all_time": {
-    "views": 1520,
-    "visitors": 754,
-    "clones": 7400,
-    "cloners": 3036,
-    "days_tracked": 280
+    "views": 1522,
+    "visitors": 756,
+    "clones": 7415,
+    "cloners": 3043,
+    "days_tracked": 281
   },
   "current_day": {
+    "date": "2026-12-22",
+    "views": 2,
+    "visitors": 2,
+    "clones": 15,
+    "cloners": 7
+  },
+  "previous_day": {
     "date": "2026-12-21",
     "views": 3,
     "visitors": 2,
     "clones": 27,
     "cloners": 13
   },
-  "previous_day": {
-    "date": "2026-12-20",
-    "views": 4,
-    "visitors": 3,
-    "clones": 17,
-    "cloners": 7
-  },
   "delta_since_previous_day": {
     "views": -1,
-    "visitors": -1,
-    "clones": 10,
-    "cloners": 6
+    "visitors": 0,
+    "clones": -12,
+    "cloners": -6
   },
   "referrers": [
     {
       "referrer": "animation-lab.github.io",
-      "count": 7,
-      "uniques": 6
+      "count": 8,
+      "uniques": 7
     },
     {
       "referrer": "github.com",
@@ -55,8 +55,8 @@
     {
       "path": "/Animation-Lab/ProteinBlender",
       "title": "Overview",
-      "count": 22,
-      "uniques": 16
+      "count": 24,
+      "uniques": 18
     },
     {
       "path": "/Animation-Lab/ProteinBlender/blob/main/docs/index.md",
@@ -65,16 +65,16 @@
       "uniques": 1
     },
     {
-      "path": "/Animation-Lab/ProteinBlender/releases",
-      "title": "/releases",
-      "count": 4,
-      "uniques": 4
-    },
-    {
       "path": "/Animation-Lab/ProteinBlender/blob/main/docs/poses.md",
       "title": "/blob/main/docs/poses.md",
       "count": 4,
       "uniques": 1
+    },
+    {
+      "path": "/Animation-Lab/ProteinBlender/releases",
+      "title": "/releases",
+      "count": 3,
+      "uniques": 3
     },
     {
       "path": "/Animation-Lab/ProteinBlender/blob/main/docs/puppets.md",
