@@ -1,44 +1,44 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2026-12-28T06:10:56+00:00",
+  "generated_at": "2026-12-29T06:58:35+00:00",
   "summary": {
-    "views": 58,
+    "views": 25,
     "visitors": 19,
-    "clones": 531,
-    "cloners": 173
+    "clones": 480,
+    "cloners": 158
   },
   "all_time": {
-    "views": 1527,
-    "visitors": 761,
-    "clones": 7576,
-    "cloners": 3097,
-    "days_tracked": 286
+    "views": 1528,
+    "visitors": 762,
+    "clones": 7626,
+    "cloners": 3107,
+    "days_tracked": 287
   },
   "current_day": {
+    "date": "2026-12-28",
+    "views": 1,
+    "visitors": 1,
+    "clones": 50,
+    "cloners": 10
+  },
+  "previous_day": {
     "date": "2026-12-27",
     "views": 2,
     "visitors": 2,
     "clones": 18,
     "cloners": 9
   },
-  "previous_day": {
-    "date": "2026-12-26",
-    "views": 1,
-    "visitors": 1,
-    "clones": 23,
-    "cloners": 10
-  },
   "delta_since_previous_day": {
-    "views": 1,
-    "visitors": 1,
-    "clones": -5,
-    "cloners": -1
+    "views": -1,
+    "visitors": -1,
+    "clones": 32,
+    "cloners": 1
   },
   "referrers": [
     {
       "referrer": "animation-lab.github.io",
-      "count": 7,
-      "uniques": 6
+      "count": 6,
+      "uniques": 5
     },
     {
       "referrer": "github.com",
@@ -55,20 +55,8 @@
     {
       "path": "/Animation-Lab/ProteinBlender",
       "title": "Overview",
-      "count": 23,
+      "count": 21,
       "uniques": 17
-    },
-    {
-      "path": "/Animation-Lab/ProteinBlender/blob/main/docs/index.md",
-      "title": "/blob/main/docs/index.md",
-      "count": 6,
-      "uniques": 1
-    },
-    {
-      "path": "/Animation-Lab/ProteinBlender/blob/main/docs/poses.md",
-      "title": "/blob/main/docs/poses.md",
-      "count": 4,
-      "uniques": 1
     },
     {
       "path": "/Animation-Lab/ProteinBlender/releases",
@@ -77,38 +65,8 @@
       "uniques": 3
     },
     {
-      "path": "/Animation-Lab/ProteinBlender/blob/main/docs/puppets.md",
-      "title": "/blob/main/docs/puppets.md",
-      "count": 3,
-      "uniques": 1
-    },
-    {
-      "path": "/Animation-Lab/ProteinBlender/blob/main/docs/installation.md",
-      "title": "/blob/main/docs/installation.md",
-      "count": 2,
-      "uniques": 1
-    },
-    {
-      "path": "/Animation-Lab/ProteinBlender/blob/main/docs/keyframes.md",
-      "title": "/blob/main/docs/keyframes.md",
-      "count": 2,
-      "uniques": 1
-    },
-    {
-      "path": "/Animation-Lab/ProteinBlender/blob/main/docs/membranes.md",
-      "title": "/blob/main/docs/membranes.md",
-      "count": 2,
-      "uniques": 1
-    },
-    {
-      "path": "/Animation-Lab/ProteinBlender/edit/main/docs/index.md",
-      "title": "/edit/main/docs/index.md",
-      "count": 2,
-      "uniques": 1
-    },
-    {
-      "path": "/Animation-Lab/ProteinBlender/blame/main/docs/index.md",
-      "title": "/blame/main/docs/index.md",
+      "path": "/Animation-Lab/ProteinBlender/graphs/commit-activity",
+      "title": "/graphs/commit-activity",
       "count": 1,
       "uniques": 1
     }
