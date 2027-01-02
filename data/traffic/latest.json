@@ -1,38 +1,38 @@
 {
   "repo": "Animation-Lab/ProteinBlender",
-  "generated_at": "2027-01-01T06:42:03+00:00",
+  "generated_at": "2027-01-02T05:58:21+00:00",
   "summary": {
-    "views": 26,
-    "visitors": 21,
-    "clones": 396,
-    "cloners": 122
+    "views": 33,
+    "visitors": 22,
+    "clones": 390,
+    "cloners": 121
   },
   "all_time": {
-    "views": 1532,
-    "visitors": 766,
-    "clones": 7686,
-    "cloners": 3134,
-    "days_tracked": 289
+    "views": 1543,
+    "visitors": 768,
+    "clones": 7705,
+    "cloners": 3142,
+    "days_tracked": 290
   },
   "current_day": {
+    "date": "2026-12-31",
+    "views": 11,
+    "visitors": 2,
+    "clones": 19,
+    "cloners": 8
+  },
+  "previous_day": {
     "date": "2026-12-30",
     "views": 3,
     "visitors": 3,
     "clones": 29,
     "cloners": 12
   },
-  "previous_day": {
-    "date": "2026-12-29",
-    "views": 1,
-    "visitors": 1,
-    "clones": 31,
-    "cloners": 15
-  },
   "delta_since_previous_day": {
-    "views": 2,
-    "visitors": 2,
-    "clones": -2,
-    "cloners": -3
+    "views": 8,
+    "visitors": -1,
+    "clones": -10,
+    "cloners": -4
   },
   "referrers": [
     {
@@ -55,8 +55,14 @@
     {
       "path": "/Animation-Lab/ProteinBlender",
       "title": "Overview",
-      "count": 21,
-      "uniques": 17
+      "count": 20,
+      "uniques": 18
+    },
+    {
+      "path": "/Animation-Lab/ProteinBlender/blob/main/proteinblender/blender_manifest.toml",
+      "title": "/blob/main/proteinblender/blender_manifest.toml",
+      "count": 3,
+      "uniques": 1
     },
     {
       "path": "/Animation-Lab/ProteinBlender/blob/main/docs/index.md",
@@ -71,8 +77,32 @@
       "uniques": 2
     },
     {
+      "path": "/Animation-Lab/ProteinBlender/blob/main/pyproject.toml",
+      "title": "/blob/main/pyproject.toml",
+      "count": 2,
+      "uniques": 1
+    },
+    {
+      "path": "/Animation-Lab/ProteinBlender/blob/main/README.md",
+      "title": "/blob/main/README.md",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "path": "/Animation-Lab/ProteinBlender/blob/main/proteinblender/dependency_fallback.py",
+      "title": "/blob/main/proteinblender/dependency_fallback.py",
+      "count": 1,
+      "uniques": 1
+    },
+    {
       "path": "/Animation-Lab/ProteinBlender/graphs/commit-activity",
       "title": "/graphs/commit-activity",
+      "count": 1,
+      "uniques": 1
+    },
+    {
+      "path": "/Animation-Lab/ProteinBlender/tree/main/proteinblender",
+      "title": "/tree/main/proteinblender",
       "count": 1,
       "uniques": 1
     }
